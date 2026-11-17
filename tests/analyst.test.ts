@@ -24,6 +24,7 @@ import {
   type Review,
 } from '../src/pipelines/rihua/types.js';
 import { fakeClock } from './helpers/clock.js';
+import { createStubDesignerNode } from './helpers/stub-nodes.js';
 import { createPlanProvider, createScriptedProvider } from './helpers/fake-llm-provider.js';
 
 const TOPIC = '洗衣凝珠在年轻家庭市场的产品机会';
@@ -212,7 +213,7 @@ describe('Analyst 节点：空数据必须产出带缺口的可用产物（R-ERR
   });
 });
 
-describe('Analyst × 状态机：COLLECTING 之后进入 ANALYZING', () => {
+describe('Analyst × 状态机：COLLECTING 之后经 ANALYZING 进入 DESIGNING', () => {
   let rootDir: string;
 
   beforeEach(() => {
@@ -223,7 +224,7 @@ describe('Analyst × 状态机：COLLECTING 之后进入 ANALYZING', () => {
     fs.rmSync(rootDir, { recursive: true, force: true });
   });
 
-  it('plan → scout → analyst 后状态为 ANALYZING，analysis/ 两件产物齐备', async () => {
+  it('plan → scout → analyst 后状态为 DESIGNING，analysis/ 两件产物齐备', async () => {
     const stubScout: NodeDefinition = {
       name: 'scout',
       dataSchema: z.array(ReviewSchema),
@@ -248,11 +249,12 @@ describe('Analyst × 状态机：COLLECTING 之后进入 ANALYZING', () => {
         createPlanNode({ provider: createPlanProvider() }),
         stubScout,
         createAnalystNode({ provider }),
+        createStubDesignerNode(),
       ],
       clock: fakeClock(),
     });
 
-    expect(state.state).toBe('ANALYZING');
+    expect(state.state).toBe('DESIGNING');
     expect(state.checkpoints.analyst?.status).toBe('ok');
     expect(state.checkpoints.analyst?.outputPath).toBe('analysis/insights.md');
     const taskDir = path.join(rootDir, 'task-1');

@@ -109,6 +109,40 @@ export const AnalystOutputSchema = z.object({
 });
 export type AnalystOutput = z.infer<typeof AnalystOutputSchema>;
 
+/** 架构 §8.1：Designer 的需求卡片（features.json 的元素，也是 prd.md 的需求清单）。 */
+export const FeaturePrioritySchema = z.enum(['P0', 'P1', 'P2']);
+export const FeatureSchema = z.object({
+  id: z.string().min(1),
+  name: z.string().min(1),
+  description: z.string().min(1),
+  priority: FeaturePrioritySchema,
+  userStory: z.string().min(1),
+  acceptanceCriteria: z.array(z.string().min(1)).min(1),
+  /** 追溯来源洞察 id（M2-5 引用覆盖率消费；数据缺口降级时允许为空）。 */
+  insightIds: z.array(z.string()),
+});
+export type Feature = z.infer<typeof FeatureSchema>;
+
+/**
+ * 架构 §5.2：Designer 的 PRD 契约（prd.md 与 features.json 由同一份数据渲染，
+ * 结构上保证两份产物不会互不相干）。
+ */
+export const PrdSchema = z.object({
+  title: z.string().min(1),
+  background: z.string().min(1),
+  goals: z.array(z.string().min(1)).min(1),
+  nonGoals: z.array(z.string().min(1)).min(1),
+  features: z.array(FeatureSchema),
+  risks: z.array(z.string().min(1)).min(1),
+  metrics: z.array(z.string().min(1)).min(1),
+  prototypeBrief: z.array(z.string().min(1)).min(1),
+});
+export type Prd = z.infer<typeof PrdSchema>;
+
+/** features.json 的落盘形态（按轮次覆盖）。 */
+export const FeaturesFileSchema = z.object({ features: z.array(FeatureSchema) });
+export type FeaturesFile = z.infer<typeof FeaturesFileSchema>;
+
 /** 架构 §4.1：状态枚举。 */
 export const StateNameSchema = z.enum([
   'INIT',

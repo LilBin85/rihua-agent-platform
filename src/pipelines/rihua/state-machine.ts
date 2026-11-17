@@ -1,6 +1,6 @@
 import type { z } from 'zod';
 import { type Clock, Blackboard, systemClock } from './blackboard.js';
-import { FIRST_ROUND, GLOBAL_BUDGET, NODE_OUTPUT_FILE } from './constants.js';
+import { FIRST_ROUND, GLOBAL_BUDGET, nodeOutputFile } from './constants.js';
 import { Ledger } from './ledger.js';
 import type { Guards, NodeName, NodeOutput, StateName, TaskState } from './types.js';
 
@@ -32,11 +32,12 @@ interface Step {
   next: StateName | null;
 }
 
-/** M1 走 plan/scout 两站；M2-2 起接 ANALYZING（架构 §4.1 的前三跳）。 */
+/** M1 走 plan/scout 两站；M2 逐包接上 ANALYZING / DESIGNING（架构 §4.1）。 */
 const STEPS: readonly Step[] = [
   { node: 'plan', from: 'INIT', enter: 'PLANNING', next: 'COLLECTING' },
   { node: 'scout', from: 'PLANNING', enter: 'COLLECTING', next: 'ANALYZING' },
-  { node: 'analyst', from: 'COLLECTING', enter: 'ANALYZING', next: null },
+  { node: 'analyst', from: 'COLLECTING', enter: 'ANALYZING', next: 'DESIGNING' },
+  { node: 'designer', from: 'ANALYZING', enter: 'DESIGNING', next: null },
 ];
 
 /** 终态：续跑时无事可做，直接返回（架构 §8.2）。 */
@@ -251,7 +252,7 @@ async function executeStep(
         status: output.status,
         outputPath: blackboard.relativePathFor(
           definition.name,
-          NODE_OUTPUT_FILE[definition.name],
+          nodeOutputFile(definition.name, ctx.round),
         ),
         usage: output.usage,
         updatedAt: nowIso,

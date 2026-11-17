@@ -1,5 +1,5 @@
 import type { NodeDefinition } from '../../src/pipelines/rihua/state-machine.js';
-import { AnalystOutputSchema } from '../../src/pipelines/rihua/types.js';
+import { AnalystOutputSchema, PrdSchema } from '../../src/pipelines/rihua/types.js';
 
 /**
  * 只占位不产出的 Analyst 桩：状态机 / Scout / Plan 的用例只关心自己那一站，
@@ -16,6 +16,32 @@ export function createStubAnalystNode(): NodeDefinition {
         status: 'ok',
         data: { clusters: [], insights: { summary: '桩数据：Analyst 未参与本用例', insights: [] } },
         usage: ctx.ledger.usageOf('analyst', ctx.clock.now() - startedMs),
+      };
+    },
+  };
+}
+
+/** 只占位不产出的 Designer 桩：状态机 / 上游节点用例只关心自己那一站。 */
+export function createStubDesignerNode(): NodeDefinition {
+  return {
+    name: 'designer',
+    dataSchema: PrdSchema,
+    run: async (ctx) => {
+      const startedMs = ctx.clock.now();
+      return {
+        node: 'designer',
+        status: 'ok',
+        data: {
+          title: '桩数据',
+          background: '桩数据：Designer 未参与本用例',
+          goals: ['桩目标'],
+          nonGoals: ['桩非目标'],
+          features: [],
+          risks: ['桩风险'],
+          metrics: ['桩指标'],
+          prototypeBrief: ['桩原型'],
+        },
+        usage: ctx.ledger.usageOf('designer', ctx.clock.now() - startedMs),
       };
     },
   };

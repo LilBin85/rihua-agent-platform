@@ -8,7 +8,7 @@ import { CLOCK_BASE, fakeClock } from './helpers/clock.js';
 import { GLOBAL_BUDGET, PLAN_FILE, REVIEWS_FILE } from '../src/pipelines/rihua/constants.js';
 import { createPlanNode } from '../src/pipelines/rihua/nodes/plan.js';
 import { createPlanProvider } from './helpers/fake-llm-provider.js';
-import { createStubAnalystNode } from './helpers/stub-nodes.js';
+import { createStubAnalystNode, createStubDesignerNode } from './helpers/stub-nodes.js';
 import {
   runResearch,
   type NodeDefinition,
@@ -71,16 +71,16 @@ describe('状态机：正常路径与守卫（架构 §4.4）', () => {
     fs.rmSync(rootDir, { recursive: true, force: true });
   });
 
-  it('命题 → plan.json → COLLECTING → ANALYZING → reviews.jsonl 落库', async () => {
+  it('命题 → plan.json → COLLECTING → ANALYZING → DESIGNING → reviews.jsonl 落库', async () => {
     const state = await runResearch({
       rootDir,
       taskId: 'task-1',
       topic: TOPIC,
-      nodes: [createPlanNode({ provider: createPlanProvider() }), stubScoutNode(), createStubAnalystNode()],
+      nodes: [createPlanNode({ provider: createPlanProvider() }), stubScoutNode(), createStubAnalystNode(), createStubDesignerNode()],
       clock: fakeClock(),
     });
 
-    expect(state.state).toBe('ANALYZING');
+    expect(state.state).toBe('DESIGNING');
     // 返回态必须是磁盘态：末节点（next === null）不触发转移，其 checkpoint 只能从磁盘读到
     expect(state.checkpoints.plan?.status).toBe('ok');
     expect(state.checkpoints.scout?.status).toBe('ok');
@@ -95,12 +95,13 @@ describe('状态机：正常路径与守卫（架构 §4.4）', () => {
     expect(reviews).toHaveLength(3);
 
     const board = Blackboard.open(rootDir, 'task-1', fakeClock());
-    // 每次转移一条事件：INIT→PLANNING、PLANNING→COLLECTING、COLLECTING→ANALYZING
+    // 每次转移一条事件：INIT→PLANNING、PLANNING→COLLECTING、COLLECTING→ANALYZING、ANALYZING→DESIGNING
     const transitions = board.readEvents().filter((e) => e.name === 'state.transition');
     expect(transitions.map((e) => `${e.from}->${e.to}`)).toEqual([
       'INIT->PLANNING',
       'PLANNING->COLLECTING',
       'COLLECTING->ANALYZING',
+      'ANALYZING->DESIGNING',
     ]);
     expect(transitions.every((e) => e.guards.status && e.guards.budget)).toBe(true);
   });
@@ -121,7 +122,7 @@ describe('状态机：正常路径与守卫（架构 §4.4）', () => {
       rootDir,
       taskId: 'task-1',
       topic: TOPIC,
-      nodes: [failingNode, stubScoutNode(), createStubAnalystNode()],
+      nodes: [failingNode, stubScoutNode(), createStubAnalystNode(), createStubDesignerNode()],
       clock: fakeClock(),
     });
 
@@ -154,7 +155,7 @@ describe('状态机：正常路径与守卫（架构 §4.4）', () => {
       rootDir,
       taskId: 'task-1',
       topic: TOPIC,
-      nodes: [counting(createPlanNode({ provider: createPlanProvider() }), counter), stubScoutNode(), createStubAnalystNode()],
+      nodes: [counting(createPlanNode({ provider: createPlanProvider() }), counter), stubScoutNode(), createStubAnalystNode(), createStubDesignerNode()],
       clock: fakeClock(),
     });
 
@@ -182,7 +183,7 @@ describe('状态机：正常路径与守卫（架构 §4.4）', () => {
       rootDir,
       taskId: 'task-1',
       topic: TOPIC,
-      nodes: [wrongShape, stubScoutNode(), createStubAnalystNode()],
+      nodes: [wrongShape, stubScoutNode(), createStubAnalystNode(), createStubDesignerNode()],
       clock: fakeClock(),
     });
 
@@ -205,7 +206,7 @@ describe('状态机：正常路径与守卫（架构 §4.4）', () => {
       rootDir,
       taskId: 'task-1',
       topic: TOPIC,
-      nodes: [counting(createPlanNode({ provider: createPlanProvider() }), counter), stubScoutNode(), createStubAnalystNode()],
+      nodes: [counting(createPlanNode({ provider: createPlanProvider() }), counter), stubScoutNode(), createStubAnalystNode(), createStubDesignerNode()],
       clock: fakeClock(),
     });
 
@@ -233,6 +234,7 @@ describe('状态机：幂等与续跑（架构 §8.2）', () => {
       counting(createPlanNode({ provider: createPlanProvider() }), planCounter),
       counting(stubScoutNode(), scoutCounter),
       createStubAnalystNode(),
+      createStubDesignerNode(),
     ];
 
     const first = await runResearch({
@@ -242,7 +244,7 @@ describe('状态机：幂等与续跑（架构 §8.2）', () => {
       nodes,
       clock: fakeClock(),
     });
-    expect(first.state).toBe('ANALYZING');
+    expect(first.state).toBe('DESIGNING');
 
     const board = Blackboard.open(rootDir, 'task-1', fakeClock());
     const ledgerLinesAfterFirst = board.readLedgerLines().length;
@@ -255,12 +257,12 @@ describe('状态机：幂等与续跑（架构 §8.2）', () => {
       clock: fakeClock(),
     });
 
-    expect(second.state).toBe('ANALYZING');
+    expect(second.state).toBe('DESIGNING');
     expect(planCounter.count).toBe(1);
     expect(scoutCounter.count).toBe(1);
     expect(board.readLedgerLines()).toHaveLength(ledgerLinesAfterFirst);
-    // plan / scout / analyst 三站都已 checkpoint，重入时各发一条复用事件
-    expect(board.readEvents().filter((e) => e.name === 'node.reused')).toHaveLength(3);
+    // plan / scout / analyst / designer 四站都已 checkpoint，重入时各发一条复用事件
+    expect(board.readEvents().filter((e) => e.name === 'node.reused')).toHaveLength(4);
   });
 
   it('删掉某节点 checkpoint 后重跑：该节点重跑，其余跳过', async () => {
@@ -270,6 +272,7 @@ describe('状态机：幂等与续跑（架构 §8.2）', () => {
       counting(createPlanNode({ provider: createPlanProvider() }), planCounter),
       counting(stubScoutNode(), scoutCounter),
       createStubAnalystNode(),
+      createStubDesignerNode(),
     ];
 
     await runResearch({ rootDir, taskId: 'task-1', topic: TOPIC, nodes, clock: fakeClock() });

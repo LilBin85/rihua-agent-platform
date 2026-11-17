@@ -258,6 +258,42 @@ function dryRunInsightsText(messages: Message[]): string {
   });
 }
 
+/**
+ * --dry-run 的确定性 PRD：从提示词里的洞察 id（`**I-n**`）取引用，保证 features
+ * 与 prd.md 的追溯关系在零成本链路里也是真的。
+ */
+function dryRunPrdText(messages: Message[]): string {
+  const text = JSON.stringify(messages).replaceAll('\\"', '"');
+  const insightIds = [...new Set([...text.matchAll(/\*\*(I-\d+)\*\*/g)].flatMap((match) => (match[1] === undefined ? [] : [match[1]])))];
+  const idsFor = (index: number): string[] => {
+    const id = insightIds[index % Math.max(insightIds.length, 1)];
+    return id === undefined ? [] : [id];
+  };
+  const feature = (id: string, name: string, priority: 'P0' | 'P1' | 'P2', insightIndex: number) => ({
+    id,
+    name,
+    description: `[dry-run] ${name}的确定性描述。`,
+    priority,
+    userStory: `作为年轻家庭用户，我希望${name}，以便日常洗衣更省事。`,
+    acceptanceCriteria: ['Given 目标人群，When 使用产品，Then 对应体验指标可被测量'],
+    insightIds: idsFor(insightIndex),
+  });
+  return JSON.stringify({
+    title: '[dry-run] 洗衣凝珠年轻家庭产品方案',
+    background: '[dry-run] 基于上游洞察生成的确定性 PRD，不代表真实模型结论。',
+    goals: ['解决外膜溶解与快洗适配问题'],
+    nonGoals: ['不做香型创新', '不做新渠道拓展'],
+    features: [
+      feature('F-1', '冷水快溶外膜', 'P0', 0),
+      feature('F-2', '防潮密封包装', 'P1', 1),
+      feature('F-3', '单次用量指引', 'P2', 2),
+    ],
+    risks: ['溶解性改进需配方测试支撑', '功效宣称需合规审核'],
+    metrics: ['差评率下降', '复购率提升'],
+    prototypeBrief: ['商详页卖点区突出速溶与防潮', '洗护指引卡片说明投放量与程序选择'],
+  });
+}
+
 const DRY_RUN_USAGE = {
   input: 0,
   output: 0,
@@ -299,6 +335,9 @@ export function createDryRunProvider(): ScoutProvider {
       }
       if (node === 'analyst') {
         return complete([{ type: 'text', text: dryRunInsightsText(messages) }], 'stop');
+      }
+      if (node === 'designer') {
+        return complete([{ type: 'text', text: dryRunPrdText(messages) }], 'stop');
       }
 
       const round = messages.filter((message) => message.role === 'assistant').length + 1;

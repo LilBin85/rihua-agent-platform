@@ -223,6 +223,67 @@ pnpm dev --dry-run --task-id m2-3-check --topic "洗衣凝珠在年轻家庭市�
 
 ---
 
-## 包 M2-4：Designer 节点
+## 包 M2-4：Designer 节点（2026-11-18）
+
+### 目标与白名单
+
+- 目标：输入 `analysis/insights.md` + `prd-writing-standard` skill → 产出 `design/prd.md`、`design/features.json`、`design/prototype-brief.md`；返工轮次按架构 §8.1 落 `prd-r{n}.md`。
+- 白名单：`nodes/designer.ts`（新）、`state-machine.ts`（增 `DESIGNING` 一站）、`types.ts`、`constants.ts`、`tests/`。
+- 禁止项：不让 Designer 写 `analysis/`；不做返工循环（M2-6）；产物命名必须支持轮次。
+
+### 提案：固定文件名 vs 按轮次命名（任务包要求「先提案再改」）
+
+- **冲突**：`NODE_OUTPUT_FILE` 是 `Record<NodeName, string>`，一个节点一个固定文件名；但架构 §8.1 要求 Designer 返工落 `prd-r{n}.md`。
+- **提案**：保留 `NODE_OUTPUT_FILE` 作为第 1 轮规范名（契约只增不改，不动既有字段语义），新增 `nodeOutputFile(node, round): string` 作为**唯一命名入口**：
+  - `designer`：r1 → `prd.md`；r2 起 → `prd-r{n}.md`；
+  - `critic`：r{n} → `review-r{n}.md`（架构 §8.1 只给了这一种命名，M2-5 用）；
+  - 其余节点不随轮次变化。
+- **为什么不偷偷绕过**：state-machine 记 checkpoint 的 `outputPath` 与节点实际写盘文件名都调同一个函数，两边不可能算出不同名字；测试直接断言 `nodeOutputFile('designer', 2) === 'prd-r2.md'` 与磁盘文件一致。
+- **代价**：多一个函数；`NODE_OUTPUT_FILE` 与 `nodeOutputFile` 并存，注释里写清分工（前者 = 默认/首轮名，后者 = 命名入口）。
+
+### 改动清单
+
+| 文件 | 位置 | 说明 |
+|---|---|---|
+| `src/pipelines/rihua/types.ts` | 新增 `FeatureSchema` / `PrdSchema` / `FeaturesFileSchema` | PRD 与需求卡片契约（features 允许为空仅用于数据缺口降级） |
+| `src/pipelines/rihua/constants.ts` | `DESIGN_FEATURES_FILE`、`DESIGN_PROTOTYPE_FILE`、`nodeOutputFile()` | 三件产物文件名 + 轮次命名入口 |
+| `src/pipelines/rihua/nodes/designer.ts` | 新增 226 行 | 读 insights.md → 一次强模型调用出 PRD 结构化数据 → 代码渲染三件产物 |
+| `src/pipelines/rihua/state-machine.ts` | `STEPS` / `outputPath` | 增加 `ANALYZING → DESIGNING`；checkpoint 改用 `nodeOutputFile(node, round)` |
+| `src/pipelines/rihua/models.ts` | `dryRunPrdText` | dry-run 造合法 PRD，从提示词里的 `**I-n**` 取洞察 id 做追溯（自我批准扩包） |
+| `src/index.ts` | 装配 | 增加 `createDesignerNode({ provider })`（自我批准扩包） |
+| `tests/designer.test.ts` | 新增 3 用例 | 三件产物 + features↔prd 一致性 / 轮次文件名 / 模型三次非法降级 |
+| `tests/helpers/stub-nodes.ts` | 新增 `createStubDesignerNode` | 上游用例不再关心 DESIGNING 站 |
+| 4 个既有测试文件 | 机械适配 | 终态 `ANALYZING → DESIGNING`；转移事件 3→4；`node.reused` 3→4；账本行数不变（桩不调模型） |
+
+### 关键决策
+
+1. **模型出 JSON、代码渲染 Markdown**：`prd.md` 与 `features.json` 由同一份 PRD 数据渲染，"两份产物互不相干"在结构上就不可能；同时 features.json 是 M2-5 覆盖率的机器可读输入。
+2. **需求必须可追溯**：`FeatureSchema.insightIds` 保留在 features.json 里，M2-4 只做契约、M2-5 用它算覆盖率。
+3. **降级不编造需求**：数据缺口 / 模型三次失败时产出"数据缺口版 PRD"（features 为空 + 缺口清单），状态 `degraded` 让 Critic 判 P0，而不是伪造功能。
+4. **单写者**：Designer 只写 `design/`；测试断言运行前后 `analysis/insights.md` 内容不变。
+
+### 主动砍掉（R-SIM-09）
+
+- 不做多轮 PRD 版本 diff / 变更记录 —— 返工循环属 M2-6，历史文件保留（`prd-r{n}.md`）已足够。
+- 不做 features.json 与 prd.md 的运行时交叉校验 —— 同源渲染已保证；只在测试里断言一致性。
+- 不做 `prototype-brief.md` 的细颗粒线框描述 —— 架构只要求 brief，细颗粒是 M5 面板/原型工具的事。
+- 不把 rubric 写进 Designer prompt —— rubric 属 Critic（M2-5），Designer 只拿写作规范 skill 与合规 skill。
+
+### 验收证据
+
+```
+pnpm test      → Test Files 12 passed (12) / Tests 75 passed (75)
+pnpm typecheck → $ tsc --noEmit（无诊断，EXIT=0）
+pnpm lint      → $ eslint .（无告警，EXIT=0）
+pnpm dev --dry-run --task-id m2-4-check --topic "洗衣凝珠在年轻家庭市场的产品机会"
+               → taskId=m2-4-check state=DESIGNING
+               → design/prd.md 1667 bytes、design/features.json 1361 bytes（3 条需求，insightIds 已填）、
+                 design/prototype-brief.md 451 bytes
+               → ledger.jsonl 8 行 = 1 plan + 3 Scout LLM + 2 tool + 1 Analyst + 1 Designer（行数 == 调用次数）
+```
+
+---
+
+## 包 M2-5：Critic 节点 + 引用覆盖率（代码计算）
 
 （待填）

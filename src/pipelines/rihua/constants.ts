@@ -71,3 +71,21 @@ export const NODE_OUTPUT_FILE: Record<NodeName, string> = {
 
 /** 幂等键与状态机共用的初始轮次（架构 §8.2：round 从 1 起）。 */
 export const FIRST_ROUND = 1;
+
+/** 架构 §8.1：Designer 的三个产物（prd 按轮次命名，另外两个每轮覆盖）。 */
+export const DESIGN_FEATURES_FILE = 'features.json';
+export const DESIGN_PROTOTYPE_FILE = 'prototype-brief.md';
+
+/**
+ * 「固定产出文件名」与「按轮次命名」的冲突解法（M2-4 提案，架构 §8.1）：
+ * 保留 NODE_OUTPUT_FILE 作为第 1 轮的规范名（契约只增不改），轮次命名集中在
+ * 这一个函数里——state-machine 记账与节点写盘都调它，不可能两边算错。
+ *   - designer：r1 → prd.md；r2 起 → prd-r{n}.md（架构 §8.1 的 prd-r{n}.md）
+ *   - critic：r{n} → review-r{n}.md（架构 §8.1 只给了 review-r{n}.md 一种命名）
+ *   - 其余节点不随轮次变化。
+ */
+export function nodeOutputFile(node: NodeName, round: number): string {
+  if (node === 'designer' && round > FIRST_ROUND) return `prd-r${round}.md`;
+  if (node === 'critic') return `review-r${round}.md`;
+  return NODE_OUTPUT_FILE[node];
+}
