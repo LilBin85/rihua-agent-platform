@@ -1,0 +1,136 @@
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { z } from 'zod';
+import { Blackboard, type Clock } from '../src/pipelines/rihua/blackboard.js';
+import { Ledger } from '../src/pipelines/rihua/ledger.js';
+import { runLlmNode } from '../src/pipelines/rihua/llm-node.js';
+import type { NodeOutput } from '../src/pipelines/rihua/types.js';
+import { fakeClock } from './helpers/clock.js';
+import { createScriptedProvider } from './helpers/fake-llm-provider.js';
+
+/** 与 ResearchPlan 无关的最小契约：只验骨架的校验/重试/记账，不与业务字段耦合。 */
+const TestSchema = z.object({
+  topic: z.string().min(1),
+  count: z.number().int().positive(),
+});
+type TestData = z.infer<typeof TestSchema>;
+
+const VALID = JSON.stringify({ topic: '洗衣凝珠', count: 3 });
+const INVALID = JSON.stringify({ topic: '', count: 0 });
+
+describe('LLM 节点骨架：校验、纠错重试与记账（架构 §9.3、R-BUD-01/03）', () => {
+  let rootDir: string;
+
+  beforeEach(() => {
+    rootDir = fs.mkdtempSync(path.join(os.tmpdir(), 'rihua-llm-node-'));
+  });
+
+  afterEach(() => {
+    fs.rmSync(rootDir, { recursive: true, force: true });
+  });
+
+  function createEnv(): { clock: Clock; blackboard: Blackboard; ledger: Ledger } {
+    const clock = fakeClock();
+    const blackboard = Blackboard.open(rootDir, 'task-1', clock);
+    blackboard.initState('task-1');
+    return { clock, blackboard, ledger: new Ledger(blackboard, clock) };
+  }
+
+  function run(
+    provider: ReturnType<typeof createScriptedProvider>,
+    tier: 'strong' | 'cheap' = 'strong',
+  ): Promise<NodeOutput<TestData>> {
+    const env = createEnv();
+    return runLlmNode<TestData>({
+      node: 'plan',
+      provider,
+      ledger: env.ledger,
+      clock: env.clock,
+      tier,
+      system: '你是测试节点。',
+      prompt: '调研命题：洗衣凝珠',
+      schema: TestSchema,
+    });
+  }
+
+  it('合法输出：一次调用通过，账本一行', async () => {
+    const provider = createScriptedProvider(() => VALID);
+    const output = await run(provider);
+
+    expect(output.status).toBe('ok');
+    expect(output.data).toEqual({ topic: '洗衣凝珠', count: 3 });
+    expect(provider.calls).toBe(1);
+
+    const ledger = Blackboard.open(rootDir, 'task-1', fakeClock()).readLedgerLines();
+    expect(ledger).toHaveLength(1);
+    expect(ledger[0]?.node).toBe('plan');
+    expect(ledger[0]?.type).toBe('llm');
+    expect(ledger[0]?.status).toBe('ok');
+    expect(ledger[0]?.tokens).toBeGreaterThan(0);
+    expect(output.usage.tokens).toBeGreaterThan(0);
+  });
+
+  it('非法输出：把校验错误带回给模型，第二次通过', async () => {
+    const provider = createScriptedProvider((call) => (call === 1 ? INVALID : VALID));
+    const output = await run(provider);
+
+    expect(output.status).toBe('ok');
+    expect(output.data).toEqual({ topic: '洗衣凝珠', count: 3 });
+    expect(provider.calls).toBe(2);
+
+    // 第二次请求必须带上第一次的校验错误（架构 §9.3「带错误信息重试」）
+    // 断言到字段名才是 Zod issue 细节送达，而不只是包装文案命中
+    const retryText = JSON.stringify(provider.requests[1]?.messages);
+    expect(retryText).toContain('未通过校验');
+    expect(retryText).toContain('topic');
+
+    const ledger = Blackboard.open(rootDir, 'task-1', fakeClock()).readLedgerLines();
+    expect(ledger).toHaveLength(2); // 每次调用恰好一行（R-BUD-01）
+    expect(ledger.every((line) => line.status === 'ok')).toBe(true);
+  });
+
+  it('三次都非法：返回 failed + 缺口声明，不抛裸异常，账本三行', async () => {
+    const provider = createScriptedProvider(() => INVALID);
+    const output = await run(provider);
+
+    expect(output.status).toBe('failed');
+    expect(output.data).toBeUndefined();
+    expect(provider.calls).toBe(3);
+    expect(output.gaps?.some((gap) => gap.includes('连续 3 次'))).toBe(true);
+
+    const ledger = Blackboard.open(rootDir, 'task-1', fakeClock()).readLedgerLines();
+    expect(ledger).toHaveLength(3);
+  });
+
+  it('前两次非法时第 3 次换强档：tier 序列为 cheap → cheap → strong', async () => {
+    const provider = createScriptedProvider((call) => (call === 3 ? VALID : INVALID));
+    const output = await run(provider, 'cheap');
+
+    expect(output.status).toBe('ok');
+    expect(provider.requests.map((request) => request.tier)).toEqual([
+      'cheap',
+      'cheap',
+      'strong',
+    ]);
+  });
+
+  it('JSON 被 Markdown 代码块包裹时仍能解析（真实模型常见输出形态）', async () => {
+    const provider = createScriptedProvider(() => `\`\`\`json\n${VALID}\n\`\`\``);
+    const output = await run(provider);
+
+    expect(output.status).toBe('ok');
+    expect(provider.calls).toBe(1);
+  });
+
+  it('provider 抛错：回滚预扣、落一行 failed 审计、异常上抛不吞（R-ERR-02、R-BUD-03）', async () => {
+    const provider = createScriptedProvider(() => new Error('网络不可用'));
+    await expect(run(provider)).rejects.toThrow('网络不可用');
+
+    const ledger = Blackboard.open(rootDir, 'task-1', fakeClock()).readLedgerLines();
+    expect(ledger).toHaveLength(1);
+    expect(ledger[0]?.status).toBe('failed');
+    expect(ledger[0]?.tokens).toBe(0);
+  });
+});

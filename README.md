@@ -25,6 +25,7 @@
 | 跑一轮调研（真实模型） | `pnpm dev --topic "<命题>"` |
 | 跑一轮调研（零成本自检） | `pnpm dev --dry-run --topic "<命题>"` |
 | 启动 mcp-rihua-data（stdio） | `pnpm mcp:rihua-data` |
+| 查看长期记忆（M2.5 起） | `pnpm memory:list [--store <dir>] [--all]` |
 
 跑真实调研前需在本地 `.env` 配置 `ZHIPU_API_KEY` 与 `ZHIPU_BASE_URL`（键名见 `.env.example`，取值不入库）；未配置时 CLI 会直接报缺少哪个变量。`--dry-run` 用确定性 provider，不联网、不消耗 token。
 
@@ -40,23 +41,34 @@ src/
     ledger.ts               # 成本账本 + 预扣式预算
     state-machine.ts        # 编排 + 四条守卫
     models.ts               # 模型档位与 provider（智谱 GLM）
-    nodes/                  # plan / scout 节点
+    llm-node.ts             # 通用 LLM 节点骨架（校验 / 纠错重试 / 记账）
+    context-budget.ts       # M2.5：工作记忆（token 估算 / 截断 / 压缩）
+    memory/                 # M2.5：长期记忆（store / BM25 / writer / CLI）
+    nodes/                  # plan / scout / analyst 节点
   mcp/rihua-data/           # MCP server：评论 / 竞品 / 销量（只读）
 data/                       # 数据集（模拟数据，见下方声明）
 tasks/                      # 运行期产物（gitignore）
+  _memory/<pipeline>/       # 长期记忆 entries/audit（M2.5，运行期，不进库）
 tests/                      # 单元测试与测试辅助
 ```
 
 ## 当前进度
 
-M1 四个包已完成，8 条验收标准证据已齐，待人工门禁签字：
+**M1 已通过**（2026-11-18，8 条验收标准证据见 [docs/M1-gate-report.md](docs/M1-gate-report.md)）：
 
 - **M1-A** 工程骨架与门禁基线：四条命令全绿、单一 lockfile
 - **M1-B** blackboard + 状态机 + ledger：幂等复用、断点续跑、预扣回滚
 - **M1-C** 数据集 + `mcp-rihua-data`：三工具只读可用、返回带 `sourceId`
 - **M1-D** Scout agent loop：真模型两闸（15 轮上限 / 边际收益归零）+ 断点续采
 
-下一步为 M2（Analyst / Designer / Critic + skills + 返工循环 + 预算降级阶梯）。
+**M2 进行中**（9 个包，逐包门禁验收）：
+
+- **M2-1** 通用 LLM 节点骨架 + Plan 真 LLM 化：`llm-node.ts`（单次调用 → Zod 校验 → 带错纠错重试 → 换强档 → 预扣/提交记账 → `NodeOutput` 信封），Plan 删除占位实现；已交付待签字
+- **M2-2** Analyst 节点：自实现汉字二元组 TF-IDF + 确定性 KMeans → `analysis/clusters.json`；聚类摘要交强模型做归因 → `analysis/insights.md`，每条洞察的 `sourceId` 由代码校验可溯源；状态机接第三站 `ANALYZING`
+
+下一步为 M2-2 起（Analyst / Designer / Critic + skills + 返工循环 + 预算降级阶梯）。
+
+**M2.5 已规划**（记忆层，M2 门禁通过后开工）：工作记忆（上下文预算/压缩）+ 长期记忆（跨任务 entries + 时态失效 + BM25 检索）。设计与选型见 [platform-blueprint.md](platform-blueprint.md) §3.5、[rihua-agent-architecture.md](rihua-agent-architecture.md) §8.3–§8.5；门禁见 [CODING-DISCIPLINE.md](CODING-DISCIPLINE.md) §12。
 
 ## 数据声明（R-DAT-02）
 
@@ -65,6 +77,12 @@ M1 四个包已完成，8 条验收标准证据已齐，待人工门禁签字：
 - 竞品参数 6 个 SKU、销量 48 条（区域 × 月份），销量为模拟值
 - 机器可读声明见 `data/dataset-manifest.json`（`isSynthetic: true`），口径依据见纪律第 14 章裁决 #16
 - 本项目不包含爬虫，不接真实电商 API
+
+## 记忆口径（M2.5）
+
+- **短期记忆 = 工作记忆**：单任务内的上下文预算与压缩（Scout 工具结果清理、Designer/Critic 输入截断），确定性代码实现，不额外调模型。
+- **长期记忆**：只存跨任务的提炼结论（`episode` / `insight` / `failure`），每条带来源（taskId + 产物路径）、置信度与有效期；同主题新结论使旧结论时态失效而不删除。**不存原始评论、完整对话、密钥或 PII**。
+- 存储位置 `tasks/_memory/<pipeline>/`（运行期、gitignore），不进 `data/`；v1 不引入向量库/图库或外部记忆服务（升级触发条件见蓝图 §3.5）。
 
 ## 成本口径
 

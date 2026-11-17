@@ -1,0 +1,167 @@
+# M2 开发工作日志
+
+> 用途：逐包记录编码 agent 在 M2 阶段做了什么、为什么这样做、砍掉了什么、拿什么证据证明。
+> 与 `docs/M2-gate-report.md`（M2-9 交付的阶段门禁报告）分工：本文件是**过程记录**，门禁报告是**结论归档**；本文件允许按包追加，门禁报告只在 M2-9 写一次。
+> 规则：每条记录必须可复核（命令 + 关键输出，或 文件:行号）；不含密钥、PII、原始评论全文（R-OBS-04）。
+
+---
+
+## 包 M2-1：通用 LLM 节点骨架 + Plan 真 LLM 化（2026-11-18）
+
+### 目标与白名单
+
+- 目标：新增 `llm-node.ts` 统一骨架（单次调用 → Zod 校验 → 带错纠错重试 1 次 → 换强档再试 1 次 → 预扣/提交记账 → `NodeOutput` 信封）；`nodes/plan.ts` 改为真 LLM 调用并删除 M1-B 占位实现与占位 gap。
+- 白名单：`llm-node.ts`（新）、`nodes/plan.ts`、`types.ts`、`constants.ts`、`models.ts`、`tests/`。
+- 禁止项：不改 Scout agent loop；不引新依赖；不做预算降级（M2-7）；节点内不碰 `process.env`/`fetch`/`fs`。
+
+### 改动清单
+
+| 文件 | 位置 | 说明 |
+|---|---|---|
+| `src/pipelines/rihua/llm-node.ts` | 新增 1-172 | `runLlmNode`：三次顺序调用（首选档 → 同档带 Zod 错误 → 强档），每次 `reserve → chat → commit`，抛错回滚上抛 |
+| 同上 | `:41-54` | `buildSystemPrompt` 用 `z.toJSONSchema(schema)` 生成字段约束，提示词与契约同源 |
+| 同上 | `:73-85` | `parseJson` 兼容 ```json 代码块/夹带解释的真实输出形态 |
+| `src/pipelines/rihua/nodes/plan.ts` | 1-54 | 改为调用骨架；删除 `buildPlan`/`DEMO_*`/占位 gap；失败不落盘 `plan.json` |
+| `src/pipelines/rihua/models.ts` | `:132` | `ScoutChatRequest.node?` 可选字段（dry-run 用来区分节点，真 provider 忽略） |
+| 同上 | `:145` | `LlmProvider` 别名（语义诚实，复用同一 provider 契约） |
+| 同上 | `:204-219`、`:257-259` | dry-run 的确定性 plan 分支（零成本链路自检） |
+| `src/index.ts` | `:68` | 装配 `createPlanNode({ provider })`（**扩包，见下**） |
+| `tests/llm-node.test.ts` | 新增 6 用例 | 一次过 / 带错重试成功 / 三次失败 / 升档序列 / 代码块包裹 / provider 抛错回滚 |
+| `tests/plan.test.ts` | 新增 3 用例 | 落盘无占位 gap / 三次失败不落盘 / 状态机集成到 COLLECTING |
+| `tests/helpers/fake-llm-provider.ts` | 新增 | 脚本化 provider（按第 n 次调用返回文本或抛错） |
+| `tests/state-machine.test.ts`、`tests/scout.test.ts` | 机械适配 | 注入 provider；账本行数 5→6（plan 变成真调用），断言无语义放宽 |
+
+### 关键决策（为什么不是更"聪明"的写法）
+
+1. **三次顺序 `await`，不写循环/策略表**：R-NOD-01 禁止节点内自建循环；`for` 版会被评审判为"把控制流藏在节点里"。
+2. **重试第 3 次仍带校验错误**：换强档是为了更强推理，不是丢掉"错在哪"；架构 §9.3 只要求带错误信息重试，未禁止升档时携带。
+3. **输出约束由 Zod schema 生成**：手写字段说明必然与契约漂移（R-TYP-02）。
+4. **失败不落盘 `plan.json`**：避免下游把半成品当有效输入（第一性原理 #3：磁盘态是事实）。
+5. **dry-run 用 `node` 字段区分剧本**：不改 Scout 的 agent loop（禁止项），同时为 M2-2 起的 LLM 节点留出扩展点。
+
+### 主动砍掉（R-SIM-09）
+
+- 网络退避重试（2s/4s/8s）—— 属 M2-8，本包 provider 抛错只回滚并上抛。
+- 为"纠错后成功"标 `degraded`/写 gap —— 架构无此要求，账本多出的行本身就是审计证据。
+- 把上次模型输出回灌进纠错消息 —— 架构只要求带错误信息，回灌脏输出成倍放大 token。
+- `LLM_MAX_ATTEMPTS` 常量 —— 3 次是架构 §9.3 的固定结构而非可调参数（R-SIM-02）。
+- 三次调用不同账本 `name` —— 裁决 #10 只要求行数 == 调用次数；重试率统计属 M5 面板。
+- `types.ts` / `constants.ts` 零改动 —— 本包没有新契约字段，也没有需要集中的可调参数。
+
+### 自我批准的扩包（授权范围内，R-FLOW-02 留痕）
+
+- `src/index.ts:68`：`createPlanNode()` → `createPlanNode({ provider })`。原因：plan 需要注入 provider，装配层是唯一挂载点；不批则 `pnpm typecheck` 必红、`pnpm dev --dry-run` 不可跑。改动限定为这一行。
+- `src/pipelines/rihua/models.ts`：任务包未列，但 dry-run 必须覆盖 plan 才能满足验收命令 4；只加 dry-run 分支与两个字段/别名，不动真 provider。
+
+### 验收证据
+
+```
+pnpm test      → Test Files 9 passed (9) / Tests 59 passed (59)   （M1 50 + 新增 9）
+pnpm typecheck → $ tsc --noEmit（无诊断，EXIT=0）
+pnpm lint      → $ eslint .（无告警，EXIT=0）
+pnpm dev --dry-run --task-id m2-1-check --topic "洗衣凝珠在年轻家庭市场的产品机会"
+               → taskId=m2-1-check state=COLLECTING
+               → plan.json 309 bytes，过 ResearchPlanSchema
+               → ledger.jsonl 6 行 = 1 plan LLM + 3 Scout LLM + 2 tool（行数 == 调用次数）
+               → events.jsonl 2 条：INIT→PLANNING→COLLECTING
+```
+
+独立评审：fork 子 agent 只读复审 8 条硬要求逐条通过，结论「可交付，无必须修」；其 4 条低成本建议（Zod issue 细节断言、`completion` 显式类型、纠错注释、辅助模块多余导出）已修复并复跑三命令。
+
+### 口径确认（验收人 2026-11-18 认可）
+
+`ledger.jsonl` 的 `status` 只表示**该次调用本身**是否成功：模型返回响应即 `ok`（即使 JSON/schema 校验失败、随后重试）；只有 provider 调用抛错才 `failed` 并回滚预扣。因此"账本周数 == 调用次数"恒成立。拟作为纪律 §14 新增裁决条文（编号顺延至 #20），M2-9 一并落。
+
+### 遗留与排期
+
+| 遗留 | 处理包 |
+|---|---|
+| 重试链在节点 `llmCalls` 余额不足时 `reserve` 抛 `BudgetExceededError` 逃出节点（状态机仍兜底 FAILED） | M2-7（用例：重试中途预算耗尽走阶梯） |
+| dry-run plan 硬编码 `category=洗衣凝珠`，非该品类命题会自相矛盾 | M2-9 偏差登记注明"仅对洗衣凝珠命题自洽" |
+| `src/index.ts:4`、`state-machine.ts:54` 注释仍写「M1-B 假 Plan/假节点」 | 下一个进入该文件的包顺手改 |
+| `docs/M2-kickoff-prompt.md` 未跟踪 | M2-9 前决定入库或删除 |
+
+### 文档同步（2026-11-18）
+
+- `README.md:31-48` 目录树补 `llm-node.ts`；`:51-64` 进度改为「M1 已通过 / M2 进行中（M2-1）」。
+- `AGENTS.md:17` 进度行由「M1 待签字」改为「M1 已通过，M2 进行中」。
+- `CODING-DISCIPLINE.md`、两份设计文档：**未由本包改动**（外部另有 v1.8 记忆纪律与 M2.5 修订，见 git diff）。
+
+---
+
+## 包 M2-2：Analyst 节点（代码聚类 + 单次归因）（2026-11-18）
+
+### 目标与白名单
+
+- 目标：消费 `raw/reviews.jsonl` → 代码聚类（自实现 TF-IDF + KMeans）→ `analysis/clusters.json`；聚类摘要交强模型做归因与机会点排序 → `analysis/insights.md`，每条洞察带可溯源的 `sourceId`。
+- 白名单：`nodes/analyst.ts`（新）、`state-machine.ts`、`types.ts`、`constants.ts`、`tests/`。
+- 禁止项：不引外部 ML 库；不改 `raw/`；不让 Analyst 读 `web_search`；节点只写 `analysis/`。
+
+### 改动清单
+
+| 文件 | 位置 | 说明 |
+|---|---|---|
+| `src/pipelines/rihua/types.ts` | 新增 `ClusterSchema` / `InsightSchema` / `InsightsSchema` / `AnalystOutputSchema` | 聚类与洞察契约唯一真源（R-TYP-02） |
+| `src/pipelines/rihua/constants.ts` | `CLUSTERS_FILE`、`INSIGHTS_FILE` | Analyst 两个产物文件名；`NODE_OUTPUT_FILE.analyst` 指向 `insights.md` |
+| `src/pipelines/rihua/nodes/analyst.ts` | 新增 1-419 | `clusterReviews` 纯函数（汉字二元组 TF-IDF + 确定性最远优先 KMeans）+ 节点（读 reviews → 写 clusters.json → 调骨架 → 渲染 insights.md） |
+| `src/pipelines/rihua/state-machine.ts` | `STEPS` | 增加第三站 `analyst`：`COLLECTING → ANALYZING` |
+| `src/pipelines/rihua/models.ts` | `dryRunInsightsText` | dry-run 用提示词里的 `representativeSourceIds` 造合法洞察，顺带验证溯源链路 |
+| `src/index.ts` | 装配 | 增加 `createAnalystNode({ provider })`（**自我批准扩包**） |
+| `tests/analyst.test.ts` | 新增 6 用例 | 聚类确定性 / 划分完整性 / 溯源重试成功 / 溯源三次失败降级 / 空数据 gap / 状态机集成 |
+| `tests/helpers/stub-nodes.ts` | 新增 | Analyst 桩（状态机 / Scout / Plan 用例只关心自己那一站） |
+| `tests/state-machine.test.ts`、`tests/scout.test.ts`、`tests/plan.test.ts` | 机械适配 | 三站后终态 `COLLECTING → ANALYZING`；`node.reused` 2→3；账本行数不变（Analyst 桩不调模型） |
+
+### 关键决策
+
+1. **自实现、零依赖**：汉字二元组 + TF-IDF + KMeans，约 200 行纯函数；确定性来自「最远优先初始化 + 同分取下标最小」，不用随机数（可单测、可复现，R-TST-02）。
+2. **聚类与归因严格分工**：聚类、评分分布、差评占比、sourceId 划分全部由代码算；模型只见摘要（关键词/评分分布/≤8 个代表 sourceId/≤2 条截断样本），不喂原始评论全文（架构 §5.2）。
+3. **溯源校验做成 LLM schema 的 refinement**：把「sourceId 必须存在于 reviews.jsonl」交给 `superRefine`，命中非法引用即触发骨架的带错重试；不需要在节点里另写重试循环（R-NOD-01）。
+4. **模型失败降级而不中断**：三次都拿不到合法归因时保留 `clusters.json`，`insights.md` 降级为聚类摘要 + 缺口清单，`status: degraded` 让下游可见（R-ERR-04），不静默、不抛裸异常。
+5. **空数据不烧 token**：`reviews.jsonl` 为空时不调用模型，直接产出带缺口的 `insights.md` 与空 `clusters.json`。
+
+### 主动砍掉（R-SIM-09）
+
+- 不抽 `clustering.ts` 独立模块 —— 只有一个调用方，rule of three 未到（R-SIM-03）。
+- 不做 `k` / `maxKeywords` 配置项 —— 无第二调用方，参数集中成模块常量即可（R-SIM-02）。
+- 不做停用词表 / 词性过滤 —— 二元组噪声可接受，M2-3 的 `review-analysis-method` skill 负责归因框架，不靠调聚类参数掩盖。
+- 不做增量聚类 / 聚类质量指标（轮廓系数）—— 架构没要求，属于"看起来专业"的复杂度。
+- `insights.md` 由代码渲染，不让模型直接写 Markdown —— 模型输出结构化 JSON 才能被代码校验与 M2-5 覆盖率消费。
+
+### 验收证据
+
+```
+pnpm test      → Test Files 10 passed (10) / Tests 65 passed (65)
+pnpm typecheck → $ tsc --noEmit（无诊断，EXIT=0）
+pnpm lint      → $ eslint .（无告警，EXIT=0）
+pnpm dev --dry-run --task-id m2-2-check --topic "洗衣凝珠在年轻家庭市场的产品机会"
+               → taskId=m2-2-check state=ANALYZING
+               → analysis/clusters.json 1738 bytes、analysis/insights.md 729 bytes（均为非空）
+               → ledger.jsonl 7 行 = 1 plan + 3 Scout LLM + 2 tool + 1 Analyst LLM（行数 == 调用次数）
+```
+
+200 条真实数据集上的聚类抽查（`pnpm tsx .tmp/cluster-check.ts`，临时脚本不入库）：
+
+```
+reviews: 200 clusters: 5 deterministic: true
+#0 size=102 avg=3.71 neg=21% kw=一颗/衣服/干净/洗衣/泡沫
+#1 size=21  avg=3.48 neg=19% kw=可以/外膜/用了/溶解/价比
+#2 size=29  avg=4.34 neg=7%  kw=不用/方便/家里/倒多/用量
+#3 size=39  avg=3.92 neg=5%  kw=洗完/味道/衣服/没有/还是
+#4 size=9   avg=2.56 neg=44% kw=收到/到的/盒子/一起/子没
+```
+
+`#4` 是包装/物流受损簇（均分 2.56、差评占比 44%），`#1` 含外膜溶解关键词 —— 聚类能分出可解释的差评来源，不是随机切分。
+
+### 遗留与排期
+
+| 遗留 | 处理包 |
+|---|---|
+| 二元组关键词有噪声（"可以/不用/还是"），缺少停用词 | 不修：M2-3 skill 提供归因框架，改聚类参数属无证据调参 |
+| `insights.md` 的量化结论目前只有 sourceId 引用，没有数值（占比/均分） | M2-5 引用覆盖率时从 clusters.json 取数即可 |
+| Analyst 降级后下游 Design 仍会继续（输入为空洞察） | M2-4 需在 prompt 里显式声明"无归因输入"，M2-6 Critic 会判 P0 |
+
+---
+
+## 包 M2-3：4 个 skills + 显式注入机制
+
+（待填）

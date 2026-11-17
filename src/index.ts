@@ -16,6 +16,7 @@ import {
   loadZhipuConfig,
   ProviderNotConfiguredError,
 } from './pipelines/rihua/models.js';
+import { createAnalystNode } from './pipelines/rihua/nodes/analyst.js';
 import { createPlanNode } from './pipelines/rihua/nodes/plan.js';
 import { createScoutNode, type ScoutToolset } from './pipelines/rihua/nodes/scout.js';
 import { runResearch, type NodeDefinition } from './pipelines/rihua/state-machine.js';
@@ -65,8 +66,9 @@ export async function bootstrap(argv: readonly string[]): Promise<TaskState | nu
   const provider = dryRun ? createDryRunProvider() : createZhipuProvider(loadZhipuConfig(process.env));
 
   const nodes: NodeDefinition[] = [
-    createPlanNode(),
+    createPlanNode({ provider }),
     createScoutNode({ provider, toolset: createDatasetToolset() }),
+    createAnalystNode({ provider }),
   ];
 
   return runResearch({

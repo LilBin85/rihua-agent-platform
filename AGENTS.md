@@ -14,4 +14,4 @@
 - 只改白名单内文件；发现白名单外的问题**只报告不修**。
 - **默认最笨的直接实现**：无真实触发路径的防御、不满 3 个用例的抽象、蓝图二期能力的提前实现，一律不做（详见 CODING-DISCIPLINE.md 第 16 章简洁纪律；交付说明须含「已改 / 发现未改 / 砍过什么」三栏）。
 - 设计依据是 [platform-blueprint.md](platform-blueprint.md) 与 [rihua-agent-architecture.md](rihua-agent-architecture.md)；口径冲突以 CODING-DISCIPLINE.md 第 14 章裁决表为准。
-- 当前仓库已具备脚手架（M1-A 起）：`pnpm install/typecheck/test/lint` 四条命令可用，命令口径见 CODING-DISCIPLINE.md 附录 B；M1 阶段（A–D 四包）已完成并待门禁签字。
+- 当前仓库已具备脚手架（M1-A 起）：`pnpm install/typecheck/test/lint` 四条命令可用，命令口径见 CODING-DISCIPLINE.md 附录 B；**M1 已通过（2026-11-18）**，M2 进行中（9 包，M2-1 已交付待签字）；**M2.5 记忆层已规划**（M2 门禁通过后开工，门禁见纪律 §12）。进度见 README「当前进度」。

@@ -9,6 +9,7 @@ import {
   type Tool,
 } from '@earendil-works/pi-ai';
 import { openAICompletionsApi } from '@earendil-works/pi-ai/compat';
+import type { NodeName } from './types.js';
 
 /**
  * 模型档位与 provider 装配（R-TYP-05：具体 model id 只出现在本文件）。
@@ -127,16 +128,21 @@ export interface ScoutChatRequest {
   readonly system: string;
   readonly messages: Message[];
   readonly tools: Tool[];
+  /** 发起调用的节点名：dry-run provider 据此返回确定性结果，真 provider 忽略。 */
+  readonly node?: NodeName;
 }
 
 /**
- * Scout 依赖的 provider 抽象（任务包要求：接口 + 注入，节点内不碰 env/fetch）。
+ * Scout 与各 LLM 节点共用的 provider 抽象（任务包要求：接口 + 注入，节点内不碰 env/fetch）。
  * 测试用 FakeProvider（确定性），生产用 createZhipuProvider。
  */
 export interface ScoutProvider {
   readonly name: string;
   chat(request: ScoutChatRequest): Promise<ScoutCompletion>;
 }
+
+/** 语义别名：LLM 节点不叫 Scout，但复用同一个 provider 契约（R-TYP-05 档位抽象）。 */
+export type LlmProvider = ScoutProvider;
 
 /** 真 provider：配置缺失时在构造阶段就抛明确错误，不静默降级。 */
 export function createZhipuProvider(config: ZhipuConfig): ScoutProvider {
@@ -195,6 +201,63 @@ function dryRunInputs(messages: Message[]): { category: string; sourceIds: strin
   return { category, sourceIds: [...new Set(ids)] };
 }
 
+/**
+ * --dry-run 的确定性 plan：只服务链路自检，不代表模型真实的拆解结果。
+ * category 必须与本地数据集一致，否则 Scout 采不到数据（数据集只有洗衣凝珠）。
+ */
+const DRY_RUN_PLAN_FIELDS = {
+  scope: { category: '洗衣凝珠', region: '全国', audience: '年轻家庭' },
+  dataSources: ['dataset'],
+  targetReviewCount: 200,
+  deliverables: ['insights', 'prd', 'review-report'],
+} as const;
+
+function dryRunPlanText(messages: Message[]): string {
+  const text = JSON.stringify(messages).replaceAll('\\"', '"');
+  const topic = /调研命题：([^"\\\n]+)/.exec(text)?.[1]?.trim() ?? '';
+  return JSON.stringify({ topic, ...DRY_RUN_PLAN_FIELDS });
+}
+
+/**
+ * --dry-run 的确定性 insights：从提示词里的 representativeSourceIds 取值，
+ * 保证引用一定能被代码溯源校验通过（也顺带验证了"引用必须真实存在"这条链路）。
+ */
+function dryRunInsightsText(messages: Message[]): string {
+  const text = JSON.stringify(messages).replaceAll('\\"', '"');
+  const ids = [
+    ...new Set(
+      [...text.matchAll(/"representativeSourceIds":\[(.*?)\]/g)].flatMap((match) =>
+        [...(match[1] ?? '').matchAll(/"([^"]+)"/g)].flatMap((id) => (id[1] === undefined ? [] : [id[1]])),
+      ),
+    ),
+  ];
+  const pick = (index: number): string => ids[index % Math.max(ids.length, 1)] ?? '';
+  return JSON.stringify({
+    summary: '[dry-run] 基于代码聚类摘要生成的确定性洞察，不代表真实模型结论。',
+    insights: [
+      {
+        id: 'I-1',
+        kind: 'opportunity',
+        statement: '[dry-run] 机会点：外膜溶解速度与快洗场景适配是主要改进方向。',
+        sourceIds: [pick(0)],
+      },
+      {
+        id: 'I-2',
+        kind: 'negative_attribution',
+        statement: '[dry-run] 差评归因：溶解性不足与单次成本感知是差评主因。',
+        sourceIds: [pick(1)],
+      },
+      {
+        id: 'I-3',
+        kind: 'priority',
+        statement: '[dry-run] 需求优先级：优先解决溶解性（P0），再优化留香与包装（P1）。',
+        sourceIds: [pick(2)],
+        priority: 'P0',
+      },
+    ],
+  });
+}
+
 const DRY_RUN_USAGE = {
   input: 0,
   output: 0,
@@ -229,7 +292,15 @@ export function createDryRunProvider(): ScoutProvider {
 
   return {
     name: 'dry-run',
-    async chat({ messages }: ScoutChatRequest): Promise<ScoutCompletion> {
+    async chat({ messages, node }: ScoutChatRequest): Promise<ScoutCompletion> {
+      // plan 与 analyst 不调用工具，靠 node 标识与 Scout 的采集剧本区分（真 provider 忽略该字段）
+      if (node === 'plan') {
+        return complete([{ type: 'text', text: dryRunPlanText(messages) }], 'stop');
+      }
+      if (node === 'analyst') {
+        return complete([{ type: 'text', text: dryRunInsightsText(messages) }], 'stop');
+      }
+
       const round = messages.filter((message) => message.role === 'assistant').length + 1;
       const { category, sourceIds } = dryRunInputs(messages);
 

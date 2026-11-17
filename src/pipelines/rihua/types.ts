@@ -62,6 +62,53 @@ export const ReviewSchema = z.object({
 });
 export type Review = z.infer<typeof ReviewSchema>;
 
+/**
+ * 架构 §5.2：Analyst 的代码聚类结果（模型不参与，聚类由代码算）。
+ * sampleTexts 只存截断后的代表样本，不存全文（R-OBS-04 口径）。
+ */
+export const ClusterSchema = z.object({
+  clusterId: z.number().int().nonnegative(),
+  size: z.number().int().positive(),
+  keywords: z.array(z.string().min(1)),
+  ratingAvg: z.number().min(1).max(5),
+  /** 差评占比（rating ≤ 2），0-1。 */
+  negativeRatio: z.number().min(0).max(1),
+  sourceIds: z.array(z.string().min(1)).min(1),
+  sampleTexts: z.array(z.string().min(1)),
+});
+export type Cluster = z.infer<typeof ClusterSchema>;
+
+/** 架构 §5.2：洞察三类——机会点 / 差评归因 / 需求优先级（skill 框架见 M2-3）。 */
+export const InsightKindSchema = z.enum(['opportunity', 'negative_attribution', 'priority']);
+export const InsightPrioritySchema = z.enum(['P0', 'P1', 'P2']);
+
+/**
+ * 一条洞察：statement 是结论，sourceIds 是它的数据出处（R-NOD-07：
+ * 引用是否真实存在由代码校验，不靠模型自觉）。
+ */
+export const InsightSchema = z.object({
+  id: z.string().min(1),
+  kind: InsightKindSchema,
+  statement: z.string().min(1),
+  sourceIds: z.array(z.string().min(1)).min(1),
+  priority: InsightPrioritySchema.optional(),
+});
+export type Insight = z.infer<typeof InsightSchema>;
+
+/** Analyst 交给强模型的输出契约；空数据降级时 insights 允许为空。 */
+export const InsightsSchema = z.object({
+  summary: z.string().min(1),
+  insights: z.array(InsightSchema),
+});
+export type Insights = z.infer<typeof InsightsSchema>;
+
+/** 架构 §5.2：Analyst 节点的 data 契约（聚类 + 洞察一起进 checkpoint 校验）。 */
+export const AnalystOutputSchema = z.object({
+  clusters: z.array(ClusterSchema),
+  insights: InsightsSchema,
+});
+export type AnalystOutput = z.infer<typeof AnalystOutputSchema>;
+
 /** 架构 §4.1：状态枚举。 */
 export const StateNameSchema = z.enum([
   'INIT',

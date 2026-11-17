@@ -53,6 +53,9 @@ export const LEDGER_FILE = 'ledger.jsonl';
 export const EVENTS_FILE = 'events.jsonl';
 export const PLAN_FILE = 'plan.json';
 export const REVIEWS_FILE = 'reviews.jsonl';
+/** 架构 §8.1：Analyst 的两个产物，insights.md 为规范产出（checkpoint 记它）。 */
+export const CLUSTERS_FILE = 'clusters.json';
+export const INSIGHTS_FILE = 'insights.md';
 
 /**
  * 每个节点的规范产出文件名（架构 §8.1）。
@@ -61,7 +64,7 @@ export const REVIEWS_FILE = 'reviews.jsonl';
 export const NODE_OUTPUT_FILE: Record<NodeName, string> = {
   plan: PLAN_FILE,
   scout: REVIEWS_FILE,
-  analyst: 'insights.md',
+  analyst: INSIGHTS_FILE,
   designer: 'prd.md',
   critic: 'review.md',
 };

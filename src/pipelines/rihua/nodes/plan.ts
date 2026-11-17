@@ -1,52 +1,56 @@
 import { PLAN_FILE } from '../constants.js';
-import type { NodeDefinition, NodeContext } from '../state-machine.js';
+import { runLlmNode } from '../llm-node.js';
+import type { LlmProvider, ModelTier } from '../models.js';
+import type { NodeContext, NodeDefinition } from '../state-machine.js';
 import { ResearchPlanSchema, type NodeOutput, type ResearchPlan } from '../types.js';
 
 /**
- * PLANNING 节点（架构 §4.2 的 LLM 节点）。
+ * PLANNING 节点（架构 §4.2 的 LLM 节点，架构 §2：Plan 用强档）。
  *
- * M1-B 是占位实现：不接真 LLM，按命题生成确定性的 plan（用于验证
- * 「命题 → plan.json」这一段链路与幂等/续跑）。真实 LLM 调用与 Zod 纠错重试在 M2 接入。
+ * 真实模型调用 + Zod 校验重试全部交给 llm-node（架构 §9.3）；
+ * 本节点只负责：给 system prompt（判断依据）、给命题、把通过的 plan 落盘。
  */
 
-/** 占位档位：架构 §4.2 示例值 200；M2 由 Plan 节点按命题给出。 */
-const DEMO_TARGET_REVIEW_COUNT = 200;
+/** Plan 决定全局拆解质量，用强档（架构 §2）。 */
+const PLAN_TIER: ModelTier = 'strong';
 
-const DEMO_SCOPE = {
-  category: '洗衣凝珠',
-  region: '全国',
-  audience: '年轻家庭',
-} as const;
+const PLAN_SYSTEM_PROMPT = [
+  '你是产品调研流水线里的规划节点（Plan）。',
+  '职责：把用户的调研命题拆解成一份可执行的研究计划，供下游采集与分析节点使用。',
+  '规则：',
+  '1. scope.category 取命题中的品类名（如「洗衣凝珠」）；region 与 audience 依据命题推断，命题未提及时用「全国」「大众消费者」。',
+  '2. dataSources 本阶段只允许 "dataset"（本地模拟评论数据集；web_search 未接入）。',
+  '3. targetReviewCount 取 100 到 300 之间的整数，默认 200。',
+  '4. deliverables 从 ["insights", "prd", "review-report"] 中按命题选取，至少一项。',
+  '5. topic 原样使用用户给出的调研命题。',
+].join('\n');
 
-const DEMO_DELIVERABLES = ['insights', 'prd', 'review-report'] as const;
-
-function buildPlan(topic: string): ResearchPlan {
-  return {
-    topic,
-    scope: { ...DEMO_SCOPE },
-    // M1 只用本地数据集（任务包禁止项：本阶段不接 web_search）
-    dataSources: ['dataset'],
-    targetReviewCount: DEMO_TARGET_REVIEW_COUNT,
-    deliverables: [...DEMO_DELIVERABLES],
-  };
+export interface PlanNodeOptions {
+  provider: LlmProvider;
 }
 
-export function createPlanNode(): NodeDefinition {
+export function createPlanNode(options: PlanNodeOptions): NodeDefinition {
   return {
     name: 'plan',
     dataSchema: ResearchPlanSchema,
-    run(ctx: NodeContext): Promise<NodeOutput<ResearchPlan>> {
-      const startedMs = ctx.clock.now();
-      const plan = buildPlan(ctx.topic);
-      ctx.blackboard.writeJson('plan', PLAN_FILE, plan);
-
-      return Promise.resolve({
+    async run(ctx: NodeContext): Promise<NodeOutput<ResearchPlan>> {
+      const output = await runLlmNode({
         node: 'plan',
-        status: 'ok',
-        data: plan,
-        usage: ctx.ledger.usageOf('plan', ctx.clock.now() - startedMs),
-        gaps: ['PLANNING 为 M1-B 占位实现：scope 为固定示例值，真实解析与 LLM 调用在 M2 接入'],
+        provider: options.provider,
+        ledger: ctx.ledger,
+        clock: ctx.clock,
+        tier: PLAN_TIER,
+        system: PLAN_SYSTEM_PROMPT,
+        prompt: `调研命题：${ctx.topic}`,
+        schema: ResearchPlanSchema,
       });
+
+      // 失败时不落盘：避免下游把一份半成品 plan.json 当成有效输入（第一性原理 #3）
+      if (output.status !== 'failed' && output.data !== undefined) {
+        ctx.blackboard.writeJson('plan', PLAN_FILE, output.data);
+      }
+
+      return output;
     },
   };
 }

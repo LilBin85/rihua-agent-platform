@@ -32,10 +32,11 @@ interface Step {
   next: StateName | null;
 }
 
-/** M1 只走两站：PLANNING、COLLECTING（架构 §4.1 的前两跳）。 */
+/** M1 走 plan/scout 两站；M2-2 起接 ANALYZING（架构 §4.1 的前三跳）。 */
 const STEPS: readonly Step[] = [
   { node: 'plan', from: 'INIT', enter: 'PLANNING', next: 'COLLECTING' },
-  { node: 'scout', from: 'PLANNING', enter: 'COLLECTING', next: null },
+  { node: 'scout', from: 'PLANNING', enter: 'COLLECTING', next: 'ANALYZING' },
+  { node: 'analyst', from: 'COLLECTING', enter: 'ANALYZING', next: null },
 ];
 
 /** 终态：续跑时无事可做，直接返回（架构 §8.2）。 */

@@ -27,6 +27,8 @@ import {
   type ScoutToolset,
 } from '../src/pipelines/rihua/nodes/scout.js';
 import { createPlanNode } from '../src/pipelines/rihua/nodes/plan.js';
+import { createPlanProvider } from './helpers/fake-llm-provider.js';
+import { createStubAnalystNode } from './helpers/stub-nodes.js';
 import { runResearch } from '../src/pipelines/rihua/state-machine.js';
 import { type Review, ReviewSchema } from '../src/pipelines/rihua/types.js';
 import { z } from 'zod';
@@ -234,7 +236,7 @@ describe('Scout × FakeProvider 端到端（命题 → 采集 → reviews.jsonl�
     fs.rmSync(rootDir, { recursive: true, force: true });
   });
 
-  it('三轮对话完成采集：落库 reviews.jsonl、账本行数 == LLM+tool 调用数、状态走到 COLLECTING', async () => {
+  it('三轮对话完成采集：落库 reviews.jsonl、账本行数 == LLM+tool 调用数、状态走到 ANALYZING', async () => {
     const provider = createFakeProvider({
       script: (round) => {
         if (round === 1) {
@@ -258,13 +260,14 @@ describe('Scout × FakeProvider 端到端（命题 → 采集 → reviews.jsonl�
       taskId: 'task-1',
       topic: '洗衣凝珠在年轻家庭市场的产品机会',
       nodes: [
-        createPlanNode(),
+        createPlanNode({ provider: createPlanProvider() }),
         createScoutNode({ provider, toolset: createFakeToolset() }),
+        createStubAnalystNode(),
       ],
       clock: fakeClock(),
     });
 
-    expect(state.state).toBe('COLLECTING');
+    expect(state.state).toBe('ANALYZING');
     expect(state.checkpoints.scout?.status).toBe('ok');
 
     const raw = fs
@@ -280,12 +283,14 @@ describe('Scout × FakeProvider 端到端（命题 → 采集 → reviews.jsonl�
 
     const board = Blackboard.open(rootDir, 'task-1', fakeClock());
     const ledger = board.readLedgerLines();
-    // 3 次 LLM + 2 次 tool（list_reviews / save_batch）
-    expect(ledger.filter((line) => line.type === 'llm')).toHaveLength(3);
+    // M2-1 起 plan 换成真 LLM 调用：1 次 plan LLM + 3 次 Scout LLM + 2 次 tool
+    expect(ledger.filter((line) => line.type === 'llm')).toHaveLength(4);
     expect(ledger.filter((line) => line.type === 'tool')).toHaveLength(2);
-    expect(ledger).toHaveLength(5);
+    expect(ledger).toHaveLength(6);
+    expect(ledger.filter((line) => line.node === 'plan')).toHaveLength(1);
     expect(ledger.every((line) => line.status === 'ok')).toBe(true);
-    expect(ledger.every((line) => line.node === 'scout')).toBe(true);
+    // 除 plan 那一行外，其余调用都归属 Scout
+    expect(ledger.filter((line) => line.node === 'scout')).toHaveLength(5);
   });
 
   it('模型一次都没入库时产出 degraded + 缺口声明，而不是静默成功（R-ERR-03/04）', async () => {
@@ -297,11 +302,15 @@ describe('Scout × FakeProvider 端到端（命题 → 采集 → reviews.jsonl�
       rootDir,
       taskId: 'task-2',
       topic: '洗衣凝珠在年轻家庭市场的产品机会',
-      nodes: [createPlanNode(), createScoutNode({ provider, toolset: createFakeToolset() })],
+      nodes: [
+        createPlanNode({ provider: createPlanProvider() }),
+        createScoutNode({ provider, toolset: createFakeToolset() }),
+        createStubAnalystNode(),
+      ],
       clock: fakeClock(),
     });
 
-    expect(state.state).toBe('COLLECTING');
+    expect(state.state).toBe('ANALYZING');
     expect(state.checkpoints.scout?.status).toBe('degraded');
 
     const raw = Blackboard.open(rootDir, 'task-2', fakeClock()).readJsonl('scout', REVIEWS_FILE);
