@@ -1,6 +1,7 @@
 import { z } from 'zod';
 import { CLUSTERS_FILE, INSIGHTS_FILE, PLAN_FILE, REVIEWS_FILE } from '../constants.js';
 import { runLlmNode } from '../llm-node.js';
+import { applySkills } from '../skills.js';
 import type { LlmProvider, ModelTier } from '../models.js';
 import type { NodeContext, NodeDefinition } from '../state-machine.js';
 import {
@@ -311,15 +312,13 @@ function buildPrompt(topic: string, plan: ResearchPlan, clusters: readonly Clust
 
 const ANALYST_SYSTEM_PROMPT = [
   '你是产品调研流水线里的分析节点（Analyst）。',
-  '输入是代码聚类后的评论摘要（不是原始评论全文），职责是：',
-  '1. 机会点（kind=opportunity）：从需求缺口提炼可落地的产品机会；',
-  '2. 差评归因（kind=negative_attribution）：把负面反馈归到可验证的成因（产品/包装/使用场景/沟通）；',
-  '3. 需求优先级（kind=priority）：按影响面与严重度给出 priority=P0/P1/P2。',
+  '输入是代码聚类后的评论摘要（不是原始评论全文）；你的职责是做归因解释与机会点排序：',
+  '把需求缺口讲成可落地的机会，把差评讲成可验证的成因，并给出需求优先级。',
   '约束：',
   '- 每条洞察的 sourceIds 必须来自输入里真实出现的 representativeSourceIds；',
   '- summary 用 3-5 句话概括全局结论；',
-  '- 不要输出输入之外的事实或数字。',
-  '（判断框架属 skill，M2-3 改由编排层显式注入。）',
+  '- 不要输出输入之外的事实或数字；',
+  '- 判断框架见下方由编排层注入的 skill。',
 ].join('\n');
 
 const KIND_TITLES: Record<Insight['kind'], string> = {
@@ -384,6 +383,9 @@ export interface AnalystNodeOptions {
 }
 
 export function createAnalystNode(options: AnalystNodeOptions): NodeDefinition {
+  // 判断依据在装配期解析：漏配注入会在节点构造时就报错，而不是跑起来才发现（架构 §7）
+  const system = applySkills('analyst', ANALYST_SYSTEM_PROMPT);
+
   return {
     name: 'analyst',
     dataSchema: AnalystOutputSchema,
@@ -426,7 +428,7 @@ export function createAnalystNode(options: AnalystNodeOptions): NodeDefinition {
         ledger: ctx.ledger,
         clock: ctx.clock,
         tier: ANALYST_TIER,
-        system: ANALYST_SYSTEM_PROMPT,
+        system,
         prompt: buildPrompt(ctx.topic, plan, clusters),
         schema: buildInsightsSchema(knownIds),
       });

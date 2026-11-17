@@ -162,6 +162,67 @@ reviews: 200 clusters: 5 deterministic: true
 
 ---
 
-## 包 M2-3：4 个 skills + 显式注入机制
+## 包 M2-3：4 个 skills + 显式注入机制（2026-11-18）
+
+### 目标与白名单
+
+- 目标：落地架构 §7 的四份 skill（`rihua-category-knowledge`、`review-analysis-method`、`prd-writing-standard`、`ad-law-compliance`），并做成**编排层显式注入**：节点装配时把配置表里指定的 skill 文本拼进 system prompt，不做自动发现。
+- 白名单：`src/pipelines/rihua/skills/`（新，四份）、`skills.ts`（新）、`nodes/plan.ts`、`nodes/scout.ts`、`nodes/analyst.ts`、`tests/`。
+- 禁止项：不做 skill 自动发现 / 语义路由；不把 skill 全文塞进每个节点；文件格式（`.md` 还是 `.ts` 常量）由我提案。
+
+### 决策：skill 用 `.ts` 常量而不是 `.md` 文件
+
+- 理由：① 无构建步骤（tsx 直接跑 TS），`.md` 需要运行时 `fs` 读取 + ESM 路径解析，而 R-NOD-04 明确节点不碰 fs；② `.ts` 常量可被类型系统约束（名字拼错在编译期暴露），`.md` 只能运行时拼路径；③ 没有新增依赖、没有改白名单。
+- 代价：skill 正文出现在源码里，非技术读者不便单独编辑；M3 机械搬运时若需要可再拆 `.md`（属独立任务包）。
+
+### 改动清单
+
+| 文件 | 位置 | 说明 |
+|---|---|---|
+| `src/pipelines/rihua/skills/rihua-category-knowledge.ts` | 新增 | 品类结构/卖点术语/价格带/渠道特征/差评痛点/判断基准（Scout + Analyst） |
+| `src/pipelines/rihua/skills/review-analysis-method.ts` | 新增 | 聚类解读维度/四层归因框架/RICE 排序/禁止事项（Analyst） |
+| `src/pipelines/rihua/skills/prd-writing-standard.ts` | 新增 | PRD 必备结构/用户故事/验收标准/可追溯性硬规则/扣分项（Designer） |
+| `src/pipelines/rihua/skills/ad-law-compliance.ts` | 新增 | 绝对化用语/功效宣称边界/标注要求/安全提示/Critic 固定检查项（Designer + Critic） |
+| `src/pipelines/rihua/skills.ts` | 新增 | `SKILL_NAMES`/`SKILL_TEXTS`、显式注入表 `NODE_SKILL_INJECTION`、`resolveSkills`/`applySkills`、`SkillInjectionError` |
+| `nodes/plan.ts` / `nodes/scout.ts` / `nodes/analyst.ts` | 装配期 | 统一走 `applySkills(node, basePrompt)`；Analyst 的内联归因框架移入 skill |
+| `tests/skills.test.ts` | 新增 7 用例 | 注入表覆盖四份 skill / 按节点注入 / skill 不承载输出格式 / 未配置抛错 / 未注册 skill 抛错 / Analyst 与 Scout 的 system 含注入内容 / Plan 不注入 |
+
+注入关系（显式表，唯一来源）：
+
+| 节点 | 注入 skill |
+|---|---|
+| plan | （空）—— 架构 §7 只给 Scout/Analyst 配品类知识，Plan 负责拆解不做领域判断 |
+| scout | `rihua-category-knowledge` |
+| analyst | `rihua-category-knowledge`、`review-analysis-method` |
+| designer | `prd-writing-standard`、`ad-law-compliance`（M2-4 接入） |
+| critic | `ad-law-compliance`（M2-5 接入） |
+
+### 关键决策
+
+1. **装配期解析，不在运行期解析**：`createXxxNode()` 构造时就调 `applySkills`，漏配立刻抛 `SkillInjectionError`，而不是等模型调用时才发现（"未注入时节点应失败"）。
+2. **注入失败的错误信息带节点名与原因**：区分「节点未配置」「skill 未注册」「内容为空」三种，排障不用猜。
+3. **skill 与 template 的边界做成可测断言**：skill 文本不含 `JSON`/代码块/「输出格式」字样，输出格式统一由 Zod 契约经 `llm-node` 生成。
+4. **注入表覆盖 `designer`/`critic`**：M2-3 先把关系配好，M2-4/M2-5 接入时不改这张表（避免每包都动注入关系）。
+
+### 主动砍掉（R-SIM-09）
+
+- 不做 skill 自动发现 / 语义路由 / 按需加载 —— 架构 §7 明确要显式注入。
+- 不做 skill 版本号与热更新 —— 无第二个消费方，版本化是 M3 以后的事。
+- 不做 `.md` + 运行时加载 —— 见上"决策"。
+- 不把 skill 塞进 Plan —— 架构没配就不加，避免"看起来专业"的过度注入。
+
+### 验收证据
+
+```
+pnpm test      → Test Files 11 passed (11) / Tests 72 passed (72)
+pnpm typecheck → $ tsc --noEmit（无诊断，EXIT=0）
+pnpm lint      → $ eslint .（无告警，EXIT=0）
+pnpm dev --dry-run --task-id m2-3-check --topic "洗衣凝珠在年轻家庭市场的产品机会"
+               → taskId=m2-3-check state=ANALYZING，ledger 7 行（注入不改变调用次数）
+```
+
+---
+
+## 包 M2-4：Designer 节点
 
 （待填）

@@ -1,5 +1,6 @@
 import { PLAN_FILE } from '../constants.js';
 import { runLlmNode } from '../llm-node.js';
+import { applySkills } from '../skills.js';
 import type { LlmProvider, ModelTier } from '../models.js';
 import type { NodeContext, NodeDefinition } from '../state-machine.js';
 import { ResearchPlanSchema, type NodeOutput, type ResearchPlan } from '../types.js';
@@ -30,6 +31,9 @@ export interface PlanNodeOptions {
 }
 
 export function createPlanNode(options: PlanNodeOptions): NodeDefinition {
+  // plan 当前在注入表里是空列表（架构 §7 只给 Scout/Analyst 配品类知识），这里仍走统一入口
+  const system = applySkills('plan', PLAN_SYSTEM_PROMPT);
+
   return {
     name: 'plan',
     dataSchema: ResearchPlanSchema,
@@ -40,7 +44,7 @@ export function createPlanNode(options: PlanNodeOptions): NodeDefinition {
         ledger: ctx.ledger,
         clock: ctx.clock,
         tier: PLAN_TIER,
-        system: PLAN_SYSTEM_PROMPT,
+        system,
         prompt: `调研命题：${ctx.topic}`,
         schema: ResearchPlanSchema,
       });

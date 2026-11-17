@@ -65,6 +65,7 @@ tests/                      # 单元测试与测试辅助
 
 - **M2-1** 通用 LLM 节点骨架 + Plan 真 LLM 化：`llm-node.ts`（单次调用 → Zod 校验 → 带错纠错重试 → 换强档 → 预扣/提交记账 → `NodeOutput` 信封），Plan 删除占位实现；已交付待签字
 - **M2-2** Analyst 节点：自实现汉字二元组 TF-IDF + 确定性 KMeans → `analysis/clusters.json`；聚类摘要交强模型做归因 → `analysis/insights.md`，每条洞察的 `sourceId` 由代码校验可溯源；状态机接第三站 `ANALYZING`
+- **M2-3** 4 个 skills + 显式注入：`skills/` 四份（品类知识 / 评论分析方法 / PRD 规范 / 广告法合规）+ `skills.ts` 注入表（节点 → skills）；装配期解析，漏配抛 `SkillInjectionError` 而非裸跑
 
 下一步为 M2-2 起（Analyst / Designer / Critic + skills + 返工循环 + 预算降级阶梯）。
 

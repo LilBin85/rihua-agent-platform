@@ -2,6 +2,7 @@ import { z } from 'zod';
 import type { AssistantMessage, Message, Tool, ToolCall } from '@earendil-works/pi-ai';
 import { PLAN_FILE, REVIEWS_FILE } from '../constants.js';
 import { type ScoutProvider, type ModelTier } from '../models.js';
+import { applySkills } from '../skills.js';
 import type { NodeContext, NodeDefinition } from '../state-machine.js';
 import {
   ResearchPlanSchema,
@@ -176,6 +177,8 @@ export interface ScoutNodeOptions {
 
 export function createScoutNode(options: ScoutNodeOptions): NodeDefinition {
   const { provider, toolset } = options;
+  // 判断依据在装配期解析（架构 §7：编排层显式注入，不做自动发现）
+  const systemPrompt = applySkills('scout', SCOUT_SYSTEM_PROMPT);
 
   return {
     name: 'scout',
@@ -239,7 +242,7 @@ export function createScoutNode(options: ScoutNodeOptions): NodeDefinition {
         try {
           completion = await provider.chat({
             tier: SCOUT_TIER,
-            system: SCOUT_SYSTEM_PROMPT,
+            system: systemPrompt,
             messages,
             tools: SCOUT_TOOLS,
           });
