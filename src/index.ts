@@ -17,6 +17,7 @@ import {
   ProviderNotConfiguredError,
 } from './pipelines/rihua/models.js';
 import { createAnalystNode } from './pipelines/rihua/nodes/analyst.js';
+import { createCriticNode } from './pipelines/rihua/nodes/critic.js';
 import { createDesignerNode } from './pipelines/rihua/nodes/designer.js';
 import { createPlanNode } from './pipelines/rihua/nodes/plan.js';
 import { createScoutNode, type ScoutToolset } from './pipelines/rihua/nodes/scout.js';
@@ -71,6 +72,7 @@ export async function bootstrap(argv: readonly string[]): Promise<TaskState | nu
     createScoutNode({ provider, toolset: createDatasetToolset() }),
     createAnalystNode({ provider }),
     createDesignerNode({ provider }),
+    createCriticNode({ provider }),
   ];
 
   return runResearch({

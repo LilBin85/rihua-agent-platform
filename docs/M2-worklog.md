@@ -284,6 +284,66 @@ pnpm dev --dry-run --task-id m2-4-check --topic "洗衣凝珠在年轻家庭市�
 
 ---
 
-## 包 M2-5：Critic 节点 + 引用覆盖率（代码计算）
+## 包 M2-5：Critic 节点 + 引用覆盖率（代码计算）（2026-11-18）
+
+### 目标与白名单
+
+- 目标：Critic 输入 = PRD + rubric + 代码算出的引用覆盖率，产出 `review/review-r{n}.md`（评分、P0/P1 问题清单、修订意见）；覆盖率 < 80% 的表述被标注"未经数据验证"；广告法合规作为 rubric 固定项。
+- 白名单：`nodes/critic.ts`（新）、`citations.ts`（新）、`state-machine.ts`、`types.ts`、`tests/`。
+- 禁止项：不把"覆盖率低"当 FAILED（只降级、只标注）；不改 `design/` 内容。
+
+### 改动清单
+
+| 文件 | 位置 | 说明 |
+|---|---|---|
+| `src/pipelines/rihua/citations.ts` | 新增 66 行 | `parseInsightCitations` + `computeCitationCoverage`：纯函数，覆盖率只由代码算 |
+| `src/pipelines/rihua/types.ts` | 新增 `ReviewIssueSchema` / `CitationCoverageSchema` / `CriticReviewSchema` / `CriticOutputSchema` | 结构化 issues（severity/location/suggestion）与覆盖率契约 |
+| `src/pipelines/rihua/constants.ts` | `CRITIC_SCORE_THRESHOLD=3.5`、`CITATION_COVERAGE_THRESHOLD=0.8` | 两个返工阈值集中一处（R-NOD-07） |
+| `src/pipelines/rihua/nodes/critic.ts` | 新增 256 行 | 读 PRD/features/insights/reviews → 代码算覆盖率 → 强模型评分与 issues → 代码算 verdict → 渲染 review-r{n}.md |
+| `src/pipelines/rihua/state-machine.ts` | `STEPS` | 增加 `DESIGNING → REVIEWING` |
+| `src/pipelines/rihua/models.ts` | dry-run critic 分支 | 固定评分 4.2、issues 为空（自我批准扩包） |
+| `src/index.ts` | 装配 | 增加 `createCriticNode({ provider })`（自我批准扩包） |
+| `tests/citations.test.ts` | 新增 6 用例 | 解析映射 / 全引用 100% / 半引用 50% / 零引用 0% / 幻觉 sourceId 不算溯源 / 无需求不除零 |
+| `tests/critic.test.ts` | 新增 9 用例 | verdict 三条件各一条 + score=null / 全引用 pass / 半引用 rework 并标注未验证 / P0 三要素落盘 / 轮次文件 + 单写者 / 模型三次非法降级 |
+| `tests/helpers/stub-nodes.ts` | 新增 `createStubCriticNode` | 上游用例不再关心 REVIEWING 站 |
+
+### 覆盖率定义（可复核）
+
+1. 取 `features.json` 每条需求的 `insightIds`；
+2. 到 `analysis/insights.md` 找该洞察的「引用：sourceId」列表；
+3. 与 `raw/reviews.jsonl` 的 sourceId 集合比对；
+4. 一条需求只要有一条引用能落到真实评论，即算「已溯源」；`ratio = 已溯源需求数 / 总需求数`；
+5. 未溯源需求进 `unverified[]`，评审报告里逐条标 `【未经数据验证】`。
+
+### 关键决策
+
+1. **verdict 由代码算**：`computeVerdict(review, coverage)` 三条件（评分 < 3.5、覆盖率 < 80%、存在 P0）——模型只给评分与 issues，不给结论（R-NOD-07）。
+2. **覆盖率低不是 FAILED**：`status` 仍为 `ok`，只在 `verdict` 上体现 `rework`，并在报告里标注——符合任务包禁止项。
+3. **模型评审失败降级为 `score: null` + P0 待重跑**：不用假分数冒充评审（R-ERR-03），评审文件仍然产出（R-ERR-04）。
+4. **rubric 固定项进 prompt 且进报告**：`CRITIC_RUBRIC` 常量包含 5 项固定检查（含广告法合规），既拼进模型输入也写进报告，测试断言其存在（R-DAT-05）。
+5. **契约一致性由代码强制**：模型给低分却没问题时 schema 校验失败并触发重试（`buildReviewSchema` 的 superRefine）。
+
+### 主动砍掉（R-SIM-09）
+
+- 不解析 `prd.md` 正文里的数字/表述做覆盖率 —— features.json 是机器可读入口，解析 Markdown 正文必然脆弱；溯源链已在顶栏注释写清。
+- 不区分"合规类 issue"与"结构类 issue" —— issues 已结构化到 location，M2-6 返工按 severity 分发即可，细分类型无消费方。
+- 不做评分校准集/多人评审 —— 属 M3 评测（golden 集），现在建会提前实现。
+- 不给 Critic 注入 `prd-writing-standard` —— 架构 §7 只给 Critic 配 ad-law-compliance。
+
+### 验收证据
+
+```
+pnpm test      → Test Files 14 passed (14) / Tests 91 passed (91)
+pnpm typecheck → $ tsc --noEmit（无诊断，EXIT=0）
+pnpm lint      → $ eslint .（无告警，EXIT=0）
+pnpm dev --dry-run --task-id m2-5-check --topic "洗衣凝珠在年轻家庭市场的产品机会"
+               → taskId=m2-5-check state=REVIEWING
+               → review/review-r1.md 543 bytes：结论 pass / 评分 4.2/5 / 覆盖率 100.0%（3/3）/ rubric 固定项
+               → ledger.jsonl 9 行 = 8 + 1 Critic LLM（行数 == 调用次数）
+```
+
+---
+
+## 包 M2-6：返工循环（REWORK ≤ 2 轮）+ FINALIZING 汇编
 
 （待填）

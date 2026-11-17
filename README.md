@@ -67,8 +67,9 @@ tests/                      # 单元测试与测试辅助
 - **M2-2** Analyst 节点：自实现汉字二元组 TF-IDF + 确定性 KMeans → `analysis/clusters.json`；聚类摘要交强模型做归因 → `analysis/insights.md`，每条洞察的 `sourceId` 由代码校验可溯源；状态机接第三站 `ANALYZING`
 - **M2-3** 4 个 skills + 显式注入：`skills/` 四份（品类知识 / 评论分析方法 / PRD 规范 / 广告法合规）+ `skills.ts` 注入表（节点 → skills）；装配期解析，漏配抛 `SkillInjectionError` 而非裸跑
 - **M2-4** Designer 节点：insights.md + 写作规范 → `design/prd.md`、`features.json`（与 prd 同源渲染，含 insightIds 追溯）、`prototype-brief.md`；`nodeOutputFile()` 统一轮次命名（r2 起 `prd-r2.md`），状态机接 `DESIGNING`
+- **M2-5** Critic 节点 + 引用覆盖率：`citations.ts` 由代码算覆盖率（features.insightIds → insights 引用 → reviews.sourceId），低于 80% 的表述标「未经数据验证」；verdict 三条件（评分<3.5 / 覆盖率<80% / 存在 P0）由代码判定，产出 `review/review-r{n}.md`
 
-下一步为 M2-2 起（Analyst / Designer / Critic + skills + 返工循环 + 预算降级阶梯）。
+下一步为 M2-6 起（返工循环 + FINALIZING 汇编、预算降级阶梯、故障注入、门禁归档）。
 
 **M2.5 已规划**（记忆层，M2 门禁通过后开工）：工作记忆（上下文预算/压缩）+ 长期记忆（跨任务 entries + 时态失效 + BM25 检索）。设计与选型见 [platform-blueprint.md](platform-blueprint.md) §3.5、[rihua-agent-architecture.md](rihua-agent-architecture.md) §8.3–§8.5；门禁见 [CODING-DISCIPLINE.md](CODING-DISCIPLINE.md) §12。
 

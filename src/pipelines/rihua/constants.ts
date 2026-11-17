@@ -76,6 +76,10 @@ export const FIRST_ROUND = 1;
 export const DESIGN_FEATURES_FILE = 'features.json';
 export const DESIGN_PROTOTYPE_FILE = 'prototype-brief.md';
 
+/** 架构 §4.3 / §9.3：Critic 的两个返工触发阈值（代码计算，模型不自评，R-NOD-07）。 */
+export const CRITIC_SCORE_THRESHOLD = 3.5;
+export const CITATION_COVERAGE_THRESHOLD = 0.8;
+
 /**
  * 「固定产出文件名」与「按轮次命名」的冲突解法（M2-4 提案，架构 §8.1）：
  * 保留 NODE_OUTPUT_FILE 作为第 1 轮的规范名（契约只增不改），轮次命名集中在

@@ -339,6 +339,21 @@ export function createDryRunProvider(): ScoutProvider {
       if (node === 'designer') {
         return complete([{ type: 'text', text: dryRunPrdText(messages) }], 'stop');
       }
+      if (node === 'critic') {
+        return complete(
+          [
+            {
+              type: 'text',
+              text: JSON.stringify({
+                score: 4.2,
+                summary: '[dry-run] 确定性评审：rubric 固定项与追溯性均满足。',
+                issues: [],
+              }),
+            },
+          ],
+          'stop',
+        );
+      }
 
       const round = messages.filter((message) => message.role === 'assistant').length + 1;
       const { category, sourceIds } = dryRunInputs(messages);

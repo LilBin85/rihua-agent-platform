@@ -143,6 +143,51 @@ export type Prd = z.infer<typeof PrdSchema>;
 export const FeaturesFileSchema = z.object({ features: z.array(FeatureSchema) });
 export type FeaturesFile = z.infer<typeof FeaturesFileSchema>;
 
+/** 架构 §4.3：结构化问题（返工指令的唯一输入，禁止自然语言"再改改"）。 */
+export const IssueSeveritySchema = z.enum(['P0', 'P1', 'P2']);
+export const ReviewIssueSchema = z.object({
+  severity: IssueSeveritySchema,
+  location: z.string().min(1),
+  suggestion: z.string().min(1),
+});
+export type ReviewIssue = z.infer<typeof ReviewIssueSchema>;
+
+/** 一条未通过溯源的表述（覆盖率 < 80% 时在评审报告里标「未经数据验证」）。 */
+export const UnverifiedClaimSchema = z.object({
+  location: z.string().min(1),
+  statement: z.string().min(1),
+});
+export type UnverifiedClaim = z.infer<typeof UnverifiedClaimSchema>;
+
+/** 引用覆盖率：由代码计算（R-NOD-07），模型不参与。 */
+export const CitationCoverageSchema = z.object({
+  totalClaims: z.number().int().nonnegative(),
+  coveredClaims: z.number().int().nonnegative(),
+  ratio: z.number().min(0).max(1),
+  unverified: z.array(UnverifiedClaimSchema),
+});
+export type CitationCoverage = z.infer<typeof CitationCoverageSchema>;
+
+/**
+ * Critic 的模型输出契约 + 代码算出的 verdict（架构 §4.3 的三个返工触发条件
+ * 一律由代码判定：评分阈值、覆盖率阈值、是否存在 P0）。
+ */
+export const CriticReviewSchema = z.object({
+  /** 模型评审失败时降级为 null，避免用假分数冒充评审。 */
+  score: z.number().min(0).max(5).nullable(),
+  summary: z.string().min(1),
+  issues: z.array(ReviewIssueSchema),
+});
+export type CriticReview = z.infer<typeof CriticReviewSchema>;
+
+export const ReviewVerdictSchema = z.enum(['pass', 'rework']);
+export const CriticOutputSchema = z.object({
+  review: CriticReviewSchema,
+  coverage: CitationCoverageSchema,
+  verdict: ReviewVerdictSchema,
+});
+export type CriticOutput = z.infer<typeof CriticOutputSchema>;
+
 /** 架构 §4.1：状态枚举。 */
 export const StateNameSchema = z.enum([
   'INIT',

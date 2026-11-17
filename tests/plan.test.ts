@@ -10,7 +10,7 @@ import { createPlanNode } from '../src/pipelines/rihua/nodes/plan.js';
 import { runResearch, type NodeDefinition } from '../src/pipelines/rihua/state-machine.js';
 import { ResearchPlanSchema, ReviewSchema, type Review } from '../src/pipelines/rihua/types.js';
 import { fakeClock } from './helpers/clock.js';
-import { createStubAnalystNode, createStubDesignerNode } from './helpers/stub-nodes.js';
+import { createStubAnalystNode, createStubCriticNode, createStubDesignerNode } from './helpers/stub-nodes.js';
 import { createPlanProvider, createScriptedProvider } from './helpers/fake-llm-provider.js';
 
 const TOPIC = '洗衣凝珠在年轻家庭市场的产品机会';
@@ -94,11 +94,11 @@ describe('Plan 节点：真 LLM 调用 + plan.json 落盘（M2-1）', () => {
       rootDir,
       taskId: 'task-1',
       topic: TOPIC,
-      nodes: [createPlanNode({ provider: createPlanProvider() }), stubScoutNode(), createStubAnalystNode(), createStubDesignerNode()],
+      nodes: [createPlanNode({ provider: createPlanProvider() }), stubScoutNode(), createStubAnalystNode(), createStubDesignerNode(), createStubCriticNode()],
       clock: fakeClock(),
     });
 
-    expect(state.state).toBe('DESIGNING');
+    expect(state.state).toBe('REVIEWING');
     expect(state.checkpoints.plan?.status).toBe('ok');
     expect(fs.existsSync(path.join(rootDir, 'task-1', PLAN_FILE))).toBe(true);
 

@@ -28,7 +28,7 @@ import {
 } from '../src/pipelines/rihua/nodes/scout.js';
 import { createPlanNode } from '../src/pipelines/rihua/nodes/plan.js';
 import { createPlanProvider } from './helpers/fake-llm-provider.js';
-import { createStubAnalystNode, createStubDesignerNode } from './helpers/stub-nodes.js';
+import { createStubAnalystNode, createStubCriticNode, createStubDesignerNode } from './helpers/stub-nodes.js';
 import { runResearch } from '../src/pipelines/rihua/state-machine.js';
 import { type Review, ReviewSchema } from '../src/pipelines/rihua/types.js';
 import { z } from 'zod';
@@ -264,11 +264,12 @@ describe('Scout × FakeProvider 端到端（命题 → 采集 → reviews.jsonl�
         createScoutNode({ provider, toolset: createFakeToolset() }),
         createStubAnalystNode(),
         createStubDesignerNode(),
+        createStubCriticNode(),
       ],
       clock: fakeClock(),
     });
 
-    expect(state.state).toBe('DESIGNING');
+    expect(state.state).toBe('REVIEWING');
     expect(state.checkpoints.scout?.status).toBe('ok');
 
     const raw = fs
@@ -308,11 +309,12 @@ describe('Scout × FakeProvider 端到端（命题 → 采集 → reviews.jsonl�
         createScoutNode({ provider, toolset: createFakeToolset() }),
         createStubAnalystNode(),
         createStubDesignerNode(),
+        createStubCriticNode(),
       ],
       clock: fakeClock(),
     });
 
-    expect(state.state).toBe('DESIGNING');
+    expect(state.state).toBe('REVIEWING');
     expect(state.checkpoints.scout?.status).toBe('degraded');
 
     const raw = Blackboard.open(rootDir, 'task-2', fakeClock()).readJsonl('scout', REVIEWS_FILE);

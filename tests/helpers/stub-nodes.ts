@@ -1,5 +1,5 @@
 import type { NodeDefinition } from '../../src/pipelines/rihua/state-machine.js';
-import { AnalystOutputSchema, PrdSchema } from '../../src/pipelines/rihua/types.js';
+import { AnalystOutputSchema, CriticOutputSchema, PrdSchema } from '../../src/pipelines/rihua/types.js';
 
 /**
  * 只占位不产出的 Analyst 桩：状态机 / Scout / Plan 的用例只关心自己那一站，
@@ -42,6 +42,26 @@ export function createStubDesignerNode(): NodeDefinition {
           prototypeBrief: ['桩原型'],
         },
         usage: ctx.ledger.usageOf('designer', ctx.clock.now() - startedMs),
+      };
+    },
+  };
+}
+/** 只占位不产出的 Critic 桩：上游用例只关心自己那一站。 */
+export function createStubCriticNode(): NodeDefinition {
+  return {
+    name: 'critic',
+    dataSchema: CriticOutputSchema,
+    run: async (ctx) => {
+      const startedMs = ctx.clock.now();
+      return {
+        node: 'critic',
+        status: 'ok',
+        data: {
+          review: { score: 4.5, summary: '桩数据：Critic 未参与本用例', issues: [] },
+          coverage: { totalClaims: 0, coveredClaims: 0, ratio: 0, unverified: [] },
+          verdict: 'pass' as const,
+        },
+        usage: ctx.ledger.usageOf('critic', ctx.clock.now() - startedMs),
       };
     },
   };

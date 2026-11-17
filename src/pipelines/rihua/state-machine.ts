@@ -37,7 +37,8 @@ const STEPS: readonly Step[] = [
   { node: 'plan', from: 'INIT', enter: 'PLANNING', next: 'COLLECTING' },
   { node: 'scout', from: 'PLANNING', enter: 'COLLECTING', next: 'ANALYZING' },
   { node: 'analyst', from: 'COLLECTING', enter: 'ANALYZING', next: 'DESIGNING' },
-  { node: 'designer', from: 'ANALYZING', enter: 'DESIGNING', next: null },
+  { node: 'designer', from: 'ANALYZING', enter: 'DESIGNING', next: 'REVIEWING' },
+  { node: 'critic', from: 'DESIGNING', enter: 'REVIEWING', next: null },
 ];
 
 /** 终态：续跑时无事可做，直接返回（架构 §8.2）。 */
