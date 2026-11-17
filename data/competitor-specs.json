@@ -1,0 +1,56 @@
+[
+  {
+    "sku": "RB-4IN1-30",
+    "brand": "示例品牌A",
+    "title": "四合一洗衣凝珠 30 颗装",
+    "netWeightG": 240,
+    "unitPriceCNY": 39.9,
+    "formula": "阴离子表面活性剂 + 非离子表面活性剂 + 酶制剂",
+    "keyClaims": ["留香 72 小时", "除菌率 99%", "冷水速溶"]
+  },
+  {
+    "sku": "RB-3IN1-52",
+    "brand": "示例品牌B",
+    "title": "三合一洗衣凝珠 52 颗装",
+    "netWeightG": 416,
+    "unitPriceCNY": 59.9,
+    "formula": "阴离子表面活性剂 + 柔顺因子 + 香精",
+    "keyClaims": ["洗护合一", "低泡易漂洗"]
+  },
+  {
+    "sku": "RB-BABY-24",
+    "brand": "示例品牌C",
+    "title": "婴儿专用洗衣凝珠 24 颗装",
+    "netWeightG": 168,
+    "unitPriceCNY": 49.9,
+    "formula": "植物基表面活性剂 + 无香精配方",
+    "keyClaims": ["无荧光增白剂", "敏感肌适用"]
+  },
+  {
+    "sku": "RB-SPORT-20",
+    "brand": "示例品牌D",
+    "title": "运动衣物除味凝珠 20 颗装",
+    "netWeightG": 160,
+    "unitPriceCNY": 35.9,
+    "formula": "阴离子表面活性剂 + 除味复合酶",
+    "keyClaims": ["去汗味", "速干面料适用"]
+  },
+  {
+    "sku": "RB-DAILY-100",
+    "brand": "示例品牌E",
+    "title": "日常家庭装洗衣凝珠 100 颗装",
+    "netWeightG": 800,
+    "unitPriceCNY": 99.0,
+    "formula": "阴离子表面活性剂 + 非离子表面活性剂",
+    "keyClaims": ["大容量囤货", "单颗独立包装"]
+  },
+  {
+    "sku": "RB-LIQUID-2L",
+    "brand": "示例品牌A",
+    "title": "浓缩洗衣液 2L 补充装",
+    "netWeightG": 2000,
+    "unitPriceCNY": 45.0,
+    "formula": "阴离子表面活性剂 + 酶制剂",
+    "keyClaims": ["浓缩配方", "低泡"]
+  }
+]

@@ -12,13 +12,15 @@
     "typecheck": "tsc --noEmit",
     "test": "vitest run",
     "lint": "eslint .",
-    "dev": "tsx src/index.ts"
+    "dev": "tsx src/index.ts",
+    "mcp:rihua-data": "tsx src/mcp/rihua-data/server.ts"
   },
   "dependencies": {
     "@earendil-works/pi-agent-core": "1.5.2",
-    "@earendil-works/pi-coding-agent": "1.5.2",
     "@earendil-works/pi-ai": "1.5.2",
+    "@earendil-works/pi-coding-agent": "1.5.2",
     "@earendil-works/pi-mcp": "1.5.2",
+    "@modelcontextprotocol/sdk": "1.32.2",
     "zod": "4.6.7"
   },
   "devDependencies": {

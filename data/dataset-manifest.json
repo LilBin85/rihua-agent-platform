@@ -1,0 +1,22 @@
+{
+  "datasetName": "rihua-data 演示数据集",
+  "source": "模拟数据：由项目作者按真实评论的语言习惯手写生成，未从任何电商平台抓取，不含真实用户内容",
+  "isSynthetic": true,
+  "generatedAt": "2026-11-18",
+  "files": [
+    { "name": "reviews.jsonl", "records": 40, "fields": ["sourceId", "platform", "category", "rating", "text"] },
+    { "name": "competitor-specs.json", "records": 6, "fields": ["sku", "brand", "title", "netWeightG", "unitPriceCNY", "formula", "keyClaims"] },
+    { "name": "sales-trend.json", "records": 48, "fields": ["sku", "region", "month", "units"] }
+  ],
+  "coverage": {
+    "categories": ["洗衣凝珠", "洗衣液"],
+    "platforms": ["jd", "tmall"],
+    "regions": ["华东", "华南"],
+    "months": ["2026-06", "2026-07", "2026-08", "2026-09", "2026-10", "2026-11"]
+  },
+  "notes": [
+    "全部数据为模拟数据，仅用于演示 mcp-rihua-data 的只读查询能力（R-DAT-02）",
+    "sales-trend.json 的销量数字为模拟值，不代表任何真实销售",
+    "接入真实数据源属后续阶段，本数据集不承担真实性声明"
+  ]
+}
