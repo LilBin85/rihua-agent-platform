@@ -1,0 +1,98 @@
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { Blackboard, type Clock } from '../src/pipelines/rihua/blackboard.js';
+import { PLAN_FILE, TASK_SUBDIRS } from '../src/pipelines/rihua/constants.js';
+
+function fakeClock(start = 1_700_000_000_000): Clock {
+  let current = start;
+  return {
+    now: () => {
+      current += 10;
+      return current;
+    },
+  };
+}
+
+describe('blackboard 目录布局与落盘（架构 §8.1/§8.2）', () => {
+  let rootDir: string;
+  let blackboard: Blackboard;
+
+  beforeEach(() => {
+    rootDir = fs.mkdtempSync(path.join(os.tmpdir(), 'rihua-bb-'));
+    blackboard = Blackboard.open(rootDir, 'task-1', fakeClock());
+  });
+
+  afterEach(() => {
+    fs.rmSync(rootDir, { recursive: true, force: true });
+  });
+
+  it('建任务时五区一次建齐', () => {
+    for (const sub of TASK_SUBDIRS) {
+      expect(fs.existsSync(path.join(blackboard.taskDir, sub))).toBe(true);
+    }
+  });
+
+  it('单写者：每个节点的落点只在自己目录内', () => {
+    expect(blackboard.relativePathFor('plan', PLAN_FILE)).toBe('plan.json');
+    expect(blackboard.relativePathFor('scout', 'reviews.jsonl')).toBe('raw/reviews.jsonl');
+    expect(blackboard.relativePathFor('analyst', 'insights.md')).toBe('analysis/insights.md');
+    expect(blackboard.relativePathFor('designer', 'prd.md')).toBe('design/prd.md');
+    expect(blackboard.relativePathFor('critic', 'review.md')).toBe('review/review.md');
+  });
+
+  it('JSONL 往返读取', () => {
+    blackboard.writeJsonl('scout', 'reviews.jsonl', [{ a: 1 }, { a: 2 }]);
+    expect(blackboard.readJsonl<{ a: number }>('scout', 'reviews.jsonl')).toEqual([
+      { a: 1 },
+      { a: 2 },
+    ]);
+  });
+
+  it('state.json 往返，checkpoint 可缺省', () => {
+    const state = blackboard.initState('task-1');
+    expect(state.state).toBe('INIT');
+    expect(state.checkpoints).toEqual({});
+
+    blackboard.saveState({
+      ...state,
+      state: 'COLLECTING',
+      checkpoints: {
+        plan: {
+          node: 'plan',
+          round: 1,
+          status: 'ok',
+          outputPath: 'plan.json',
+          usage: { tokens: 0, toolCalls: 0, costCNY: 0, wallclockMs: 1 },
+          updatedAt: state.updatedAt,
+        },
+      },
+    });
+
+    const reloaded = blackboard.loadState();
+    expect(reloaded?.state).toBe('COLLECTING');
+    expect(reloaded?.checkpoints.plan?.outputPath).toBe('plan.json');
+    expect(reloaded?.checkpoints.scout).toBeUndefined();
+  });
+
+  it('事件带 v 版本号写入 events.jsonl，与 ledger 分离（纪律 §14 裁决 #10）', () => {
+    blackboard.appendEvent({
+      v: 1,
+      ts: new Date(1_700_000_000_000).toISOString(),
+      name: 'state.transition',
+      taskId: 'task-1',
+      node: 'plan',
+      round: 1,
+      from: 'INIT',
+      to: 'PLANNING',
+      guards: { status: true, budget: true, schema: true, wallclock: true },
+    });
+
+    const events = blackboard.readEvents();
+    expect(events).toHaveLength(1);
+    expect(events[0]?.v).toBe(1);
+    expect(events[0]?.from).toBe('INIT');
+    expect(fs.existsSync(blackboard.ledgerPath)).toBe(false);
+  });
+});

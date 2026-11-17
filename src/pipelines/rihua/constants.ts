@@ -1,0 +1,70 @@
+import type { NodeName } from './types.js';
+
+/**
+ * 常量集中一处（R-TYP-04）：逻辑里不出现裸数字。
+ */
+
+export interface Budget {
+  tokens: number;
+  toolCalls: number;
+  llmCalls: number;
+  wallclockMs: number;
+}
+
+export const MINUTE_MS = 60_000;
+
+/**
+ * 架构 §9.2 预算表默认值。
+ * PLANNING 档在架构表中未列出，暂借 Analyst 档（同属单次强模型调用），M2 预算表定稿时回填。
+ */
+export const NODE_BUDGETS: Record<NodeName, Budget> = {
+  plan: { tokens: 100_000, toolCalls: 10, llmCalls: 3, wallclockMs: 3 * MINUTE_MS },
+  scout: { tokens: 300_000, toolCalls: 50, llmCalls: 20, wallclockMs: 6 * MINUTE_MS },
+  analyst: { tokens: 100_000, toolCalls: 10, llmCalls: 3, wallclockMs: 3 * MINUTE_MS },
+  designer: { tokens: 150_000, toolCalls: 5, llmCalls: 6, wallclockMs: 4 * MINUTE_MS },
+  critic: { tokens: 80_000, toolCalls: 5, llmCalls: 4, wallclockMs: 3 * MINUTE_MS },
+};
+
+/** 架构 §9.2：全局上限硬编码，不可被 plan.json 覆盖（R-BUD-06）。 */
+export const GLOBAL_BUDGET: Budget = {
+  tokens: 800_000,
+  toolCalls: 120,
+  llmCalls: 40,
+  wallclockMs: 15 * MINUTE_MS,
+};
+
+/**
+ * 单写者（架构 §8.2）：每个节点只能写自己的目录，'.' 表示任务根（plan.json）。
+ */
+export const NODE_WRITE_DIR: Record<NodeName, string> = {
+  plan: '.',
+  scout: 'raw',
+  analyst: 'analysis',
+  designer: 'design',
+  critic: 'review',
+};
+
+/** 架构 §8.1：任务目录的子区，建任务时一次建齐。 */
+export const TASK_SUBDIRS = ['raw', 'analysis', 'design', 'review'] as const;
+
+export const STATE_FILE = 'state.json';
+export const LEDGER_FILE = 'ledger.jsonl';
+/** 事件日志（纪律 §14 裁决 #10）：与账本分文件，保证 ledger 行数 == 调用次数。 */
+export const EVENTS_FILE = 'events.jsonl';
+export const PLAN_FILE = 'plan.json';
+export const REVIEWS_FILE = 'reviews.jsonl';
+
+/**
+ * 每个节点的规范产出文件名（架构 §8.1）。
+ * checkpoint 记录的是「该节点产出的相对路径」，由这里推导，节点不必回传路径。
+ */
+export const NODE_OUTPUT_FILE: Record<NodeName, string> = {
+  plan: PLAN_FILE,
+  scout: REVIEWS_FILE,
+  analyst: 'insights.md',
+  designer: 'prd.md',
+  critic: 'review.md',
+};
+
+/** 幂等键与状态机共用的初始轮次（架构 §8.2：round 从 1 起）。 */
+export const FIRST_ROUND = 1;

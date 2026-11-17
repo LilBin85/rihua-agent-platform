@@ -247,8 +247,11 @@ tasks/{task_id}/
   design/       # Designer 专属写区：prd.md, prd-r{n}.md
   review/       # Critic 专属写区：review-r{n}.md
   ledger.jsonl  # 成本账本（每次 LLM/tool 调用追加一条）
+  events.jsonl  # 状态转移事件（每次转移一条，含 from/to/guards/node/round/ts）
   state.json    # 状态机当前状态 + 各节点 checkpoint
 ```
+
+> `events.jsonl` 与 `ledger.jsonl` 分文件（纪律第 14 章裁决 #10）：账本行数必须严格等于调用次数，事件若混写会破坏该判据。
 
 ### 8.2 幂等与续跑
 

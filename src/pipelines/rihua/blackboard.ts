@@ -1,0 +1,168 @@
+import fs from 'node:fs';
+import path from 'node:path';
+import {
+  EVENTS_FILE,
+  LEDGER_FILE,
+  NODE_WRITE_DIR,
+  STATE_FILE,
+  TASK_SUBDIRS,
+} from './constants.js';
+import {
+  type LedgerLine,
+  LedgerLineSchema,
+  type NodeName,
+  type PlatformEvent,
+  type TaskState,
+  TaskStateSchema,
+  EventSchema,
+} from './types.js';
+
+/** 时间由一个入口注入，测试可替换（R-SIM-02：测试证明需要的注入点）。 */
+export interface Clock {
+  now(): number;
+}
+
+export const systemClock: Clock = { now: () => Date.now() };
+
+/**
+ * blackboard：任务目录的落盘语义（纪律 §14 裁决 #1，自写）。
+ * 职责边界：目录布局、单写者、幂等键、续跑、事件日志、账本文件的物理位置。
+ * 不含任何业务判断。
+ */
+export class Blackboard {
+  readonly taskDir: string;
+  private readonly clock: Clock;
+
+  private constructor(taskDir: string, clock: Clock) {
+    this.taskDir = taskDir;
+    this.clock = clock;
+  }
+
+  /** 打开（或创建）任务目录，五区 + 两个文件所需目录一次建齐（架构 §8.1）。 */
+  static open(rootDir: string, taskId: string, clock: Clock = systemClock): Blackboard {
+    const taskDir = path.join(rootDir, taskId);
+    fs.mkdirSync(taskDir, { recursive: true });
+    for (const sub of TASK_SUBDIRS) {
+      fs.mkdirSync(path.join(taskDir, sub), { recursive: true });
+    }
+    return new Blackboard(taskDir, clock);
+  }
+
+  /**
+   * 单写者的唯一落点：返回该节点自己目录下的文件路径。
+   * 节点拿不到别的节点目录的路径，写冲突不可能发生（架构 §8.2）。
+   */
+  pathFor(node: NodeName, file: string): string {
+    const dir = NODE_WRITE_DIR[node];
+    return dir === '.' ? path.join(this.taskDir, file) : path.join(this.taskDir, dir, file);
+  }
+
+  /** 写文件并返回相对任务目录的路径（用于 checkpoint 记录）。 */
+  writeFile(node: NodeName, file: string, content: string): string {
+    fs.writeFileSync(this.pathFor(node, file), content, 'utf8');
+    return this.relativePathFor(node, file);
+  }
+
+  /** checkpoint 里记录的路径形态：相对任务目录、正斜杠，跨平台一致。 */
+  relativePathFor(node: NodeName, file: string): string {
+    return path.relative(this.taskDir, this.pathFor(node, file)).replace(/\\/g, '/');
+  }
+
+  writeJson(node: NodeName, file: string, value: unknown): string {
+    return this.writeFile(node, file, `${JSON.stringify(value, null, 2)}\n`);
+  }
+
+  /** JSONL：一行一条，覆盖写（节点每轮产出一份完整批次）。 */
+  writeJsonl(node: NodeName, file: string, rows: readonly unknown[]): string {
+    const body = rows.map((row) => JSON.stringify(row)).join('\n');
+    return this.writeFile(node, file, rows.length > 0 ? `${body}\n` : '');
+  }
+
+  /**
+   * 读取任意节点的产出。写是单写者，读不设限（编排层与下游节点都要读上游产物）。
+   */
+  readFile(node: NodeName, file: string): string | null {
+    const target = this.pathFor(node, file);
+    if (!fs.existsSync(target)) return null;
+    return fs.readFileSync(target, 'utf8');
+  }
+
+  readJsonOf(node: NodeName, file: string): unknown {
+    const raw = this.readFile(node, file);
+    return raw === null ? null : (JSON.parse(raw) as unknown);
+  }
+
+  readJsonl<T>(node: NodeName, file: string): T[] {
+    const raw = this.readFile(node, file);
+    if (raw === null) return [];
+    return raw
+      .split('\n')
+      .filter((line) => line.trim().length > 0)
+      .map((line) => JSON.parse(line) as T);
+  }
+
+  private appendLine(absolutePath: string, line: unknown): void {
+    fs.appendFileSync(absolutePath, `${JSON.stringify(line)}\n`, 'utf8');
+  }
+
+  private readLines(absolutePath: string): string[] {
+    if (!fs.existsSync(absolutePath)) return [];
+    return fs
+      .readFileSync(absolutePath, 'utf8')
+      .split('\n')
+      .filter((line) => line.trim().length > 0);
+  }
+
+  get ledgerPath(): string {
+    return path.join(this.taskDir, LEDGER_FILE);
+  }
+
+  get eventsPath(): string {
+    return path.join(this.taskDir, EVENTS_FILE);
+  }
+
+  appendLedgerLine(line: LedgerLine): void {
+    this.appendLine(this.ledgerPath, LedgerLineSchema.parse(line));
+  }
+
+  readLedgerLines(): LedgerLine[] {
+    return this.readLines(this.ledgerPath).map((line) => LedgerLineSchema.parse(JSON.parse(line)));
+  }
+
+  /** R-OBS-01：每次状态转移必发事件；schema 带 v 版本号（R-OBS-02）。 */
+  appendEvent(event: PlatformEvent): void {
+    this.appendLine(this.eventsPath, EventSchema.parse(event));
+  }
+
+  readEvents(): PlatformEvent[] {
+    return this.readLines(this.eventsPath).map((line) => EventSchema.parse(JSON.parse(line)));
+  }
+
+  /** 续跑入口：没有 state.json 时返回 null，由编排层初始化（架构 §8.2）。 */
+  loadState(): TaskState | null {
+    const target = path.join(this.taskDir, STATE_FILE);
+    if (!fs.existsSync(target)) return null;
+    return TaskStateSchema.parse(JSON.parse(fs.readFileSync(target, 'utf8')));
+  }
+
+  initState(taskId: string): TaskState {
+    const nowIso = new Date(this.clock.now()).toISOString();
+    const state: TaskState = {
+      taskId,
+      state: 'INIT',
+      startedAt: nowIso,
+      updatedAt: nowIso,
+      checkpoints: {},
+    };
+    this.saveState(state);
+    return state;
+  }
+
+  saveState(state: TaskState): void {
+    fs.writeFileSync(
+      path.join(this.taskDir, STATE_FILE),
+      `${JSON.stringify(TaskStateSchema.parse(state), null, 2)}\n`,
+      'utf8',
+    );
+  }
+}

@@ -1,0 +1,169 @@
+import type { Blackboard, Clock } from './blackboard.js';
+import { NODE_BUDGETS, GLOBAL_BUDGET, type Budget } from './constants.js';
+import type { LedgerLine, NodeName, Usage } from './types.js';
+
+/** 预算耗尽。上层据此决定降级或终止（M2 接降级阶梯，M1 直接 FAILED）。 */
+export class BudgetExceededError extends Error {
+  constructor(
+    readonly node: NodeName,
+    readonly dimension: keyof Budget,
+    readonly limit: number,
+  ) {
+    super(`budget exceeded: node=${node} dimension=${dimension} limit=${limit}`);
+    this.name = 'BudgetExceededError';
+  }
+}
+
+export type CallType = 'llm' | 'tool';
+
+export interface ReservationInput {
+  node: NodeName;
+  type: CallType;
+  name: string;
+  tokens: number;
+  costCNY: number;
+}
+
+/** 预扣凭据：reserve 返回，commit 或 rollback 必须二选一（R-BUD-03）。 */
+export interface Reservation extends ReservationInput {
+  startedMs: number;
+}
+
+interface Counters {
+  tokens: number;
+  costCNY: number;
+  toolCalls: number;
+  llmCalls: number;
+}
+
+const emptyCounters = (): Counters => ({ tokens: 0, costCNY: 0, toolCalls: 0, llmCalls: 0 });
+
+/**
+ * 成本账本 + 预扣式预算核算（R-BUD-01/03）。
+ * 账本是唯一事实来源：计数器在构造时由既有 ledger.jsonl 派生，不另建状态文件。
+ */
+export class Ledger {
+  private readonly perNode = new Map<NodeName, Counters>();
+  private readonly global: Counters = emptyCounters();
+  private readonly outstanding = new Set<Reservation>();
+
+  constructor(
+    private readonly blackboard: Blackboard,
+    private readonly clock: Clock,
+  ) {
+    for (const line of blackboard.readLedgerLines()) {
+      if (line.status !== 'ok') continue;
+      this.account(line.node, line.type, line.tokens, line.costCNY);
+    }
+  }
+
+  private account(node: NodeName, type: CallType, tokens: number, costCNY: number): void {
+    const counters = this.perNode.get(node) ?? emptyCounters();
+    counters.tokens += tokens;
+    counters.costCNY += costCNY;
+    if (type === 'tool') counters.toolCalls += 1;
+    else counters.llmCalls += 1;
+    this.perNode.set(node, counters);
+
+    this.global.tokens += tokens;
+    this.global.costCNY += costCNY;
+    if (type === 'tool') this.global.toolCalls += 1;
+    else this.global.llmCalls += 1;
+  }
+
+  private countersOf(node: NodeName): Counters {
+    return this.perNode.get(node) ?? emptyCounters();
+  }
+
+  /** 守卫 2 用：该节点任一维度已触顶，就不该再开新调用。 */
+  isExhausted(node: NodeName): boolean {
+    const used = this.countersOf(node);
+    const limit = NODE_BUDGETS[node];
+    return (
+      used.tokens >= limit.tokens ||
+      used.toolCalls >= limit.toolCalls ||
+      used.llmCalls >= limit.llmCalls ||
+      this.global.tokens >= GLOBAL_BUDGET.tokens ||
+      this.global.toolCalls >= GLOBAL_BUDGET.toolCalls ||
+      this.global.llmCalls >= GLOBAL_BUDGET.llmCalls
+    );
+  }
+
+  /**
+   * 预扣：先检查后执行。不通过即抛错，调用方不得继续发起真实调用。
+   */
+  reserve(input: ReservationInput): Reservation {
+    const used = this.countersOf(input.node);
+    const limit = NODE_BUDGETS[input.node];
+
+    if (used.tokens + input.tokens > limit.tokens) {
+      throw new BudgetExceededError(input.node, 'tokens', limit.tokens);
+    }
+    if (this.global.tokens + input.tokens > GLOBAL_BUDGET.tokens) {
+      throw new BudgetExceededError(input.node, 'tokens', GLOBAL_BUDGET.tokens);
+    }
+
+    const isTool = input.type === 'tool';
+    const nodeCalls = isTool ? used.toolCalls : used.llmCalls;
+    const nodeLimit = isTool ? limit.toolCalls : limit.llmCalls;
+    if (nodeCalls + 1 > nodeLimit) {
+      throw new BudgetExceededError(input.node, isTool ? 'toolCalls' : 'llmCalls', nodeLimit);
+    }
+
+    const globalCalls = isTool ? this.global.toolCalls : this.global.llmCalls;
+    const globalLimit = isTool ? GLOBAL_BUDGET.toolCalls : GLOBAL_BUDGET.llmCalls;
+    if (globalCalls + 1 > globalLimit) {
+      throw new BudgetExceededError(input.node, isTool ? 'toolCalls' : 'llmCalls', globalLimit);
+    }
+
+    const reservation: Reservation = { ...input, startedMs: this.clock.now() };
+    this.outstanding.add(reservation);
+    return reservation;
+  }
+
+  /** 提交：落一行 status=ok，并计入预算。 */
+  commit(reservation: Reservation): void {
+    this.outstanding.delete(reservation);
+    this.account(
+      reservation.node,
+      reservation.type,
+      reservation.tokens,
+      reservation.costCNY,
+    );
+    this.blackboard.appendLedgerLine(this.buildLine(reservation, 'ok'));
+  }
+
+  /** 回滚：释放预扣（不计入预算），仍落一行 status=failed 作为审计事实。 */
+  rollback(reservation: Reservation): void {
+    this.outstanding.delete(reservation);
+    this.blackboard.appendLedgerLine({
+      ...this.buildLine(reservation, 'failed'),
+      tokens: 0,
+      costCNY: 0,
+    });
+  }
+
+  private buildLine(reservation: Reservation, status: 'ok' | 'failed'): LedgerLine {
+    return {
+      ts: new Date(this.clock.now()).toISOString(),
+      node: reservation.node,
+      type: reservation.type,
+      name: reservation.name,
+      tokens: reservation.tokens,
+      costCNY: reservation.costCNY,
+      latencyMs: this.clock.now() - reservation.startedMs,
+      status,
+    };
+  }
+
+  /** 节点信封里的 usage 由账本派生，不另记一份（R-BUD-02）。 */
+  usageOf(node: NodeName, wallclockMs: number): Usage {
+    const used = this.countersOf(node);
+    return {
+      tokens: used.tokens,
+      toolCalls: used.toolCalls,
+      costCNY: used.costCNY,
+      wallclockMs,
+    };
+  }
+}
