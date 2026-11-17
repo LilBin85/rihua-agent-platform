@@ -344,7 +344,7 @@
 | 单元测试 | `pnpm test` | 可用（M1-A） |
 | 单文件测试 | `pnpm test <path>` | 可用（M1-A） |
 | Lint | `pnpm lint` | 可用（M1-A，R-TYP-01 已落地） |
-| 跑一轮调研 | `pnpm dev --topic "<命题>"` | 可用（M1-B） |
+| 跑一轮调研 | `pnpm dev --topic "<命题>"` | 可用（M1-D：真 Scout agent loop；**需本地 `.env` 配好 `ZHIPU_API_KEY`/`ZHIPU_BASE_URL`**，空命题在 CLI 层直接拒绝） |
 | 启动 mcp-rihua-data | `pnpm mcp:rihua-data` | 可用（M1-C，stdio，只读） |
 | 三档评测 | `pnpm eval:compare` | 待启用（M3） |
 | 问数回归 | `pnpm eval:chatbi` | 待启用（M4） |

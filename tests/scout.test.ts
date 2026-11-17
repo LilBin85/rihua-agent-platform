@@ -1,0 +1,364 @@
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import type { AssistantMessage, JsonObject, ToolCall } from '@earendil-works/pi-ai';
+import { Blackboard, type Clock } from '../src/pipelines/rihua/blackboard.js';
+import { PLAN_FILE, REVIEWS_FILE } from '../src/pipelines/rihua/constants.js';
+import { Ledger } from '../src/pipelines/rihua/ledger.js';
+import {
+  loadZhipuConfig,
+  ProviderNotConfiguredError,
+  ZHIPU_API_KEY_ENV,
+  ZHIPU_BASE_URL_ENV,
+  type ScoutChatRequest,
+  type ScoutCompletion,
+  type ScoutProvider,
+} from '../src/pipelines/rihua/models.js';
+import {
+  createScoutNode,
+  SCOUT_CLOSING_GRACE_TURNS,
+  SCOUT_MARGINAL_GAIN_STREAK,
+  SCOUT_MAX_ROUNDS,
+  type ScoutToolset,
+} from '../src/pipelines/rihua/nodes/scout.js';
+import { createPlanNode } from '../src/pipelines/rihua/nodes/plan.js';
+import { runResearch } from '../src/pipelines/rihua/state-machine.js';
+import { type Review, ReviewSchema } from '../src/pipelines/rihua/types.js';
+import { z } from 'zod';
+
+const CLOCK_BASE = 1_700_000_000_000;
+
+function fakeClock(start = CLOCK_BASE): Clock {
+  let current = start;
+  return {
+    now: () => {
+      current += 10;
+      return current;
+    },
+  };
+}
+
+/** 构造一个最小 AssistantMessage（FakeProvider 用，确定性）。 */
+function assistantMessage(content: AssistantMessage['content'], stopReason: AssistantMessage['stopReason'] = 'toolUse'): AssistantMessage {
+  return {
+    role: 'assistant',
+    content,
+    api: 'openai-completions',
+    provider: 'fake',
+    model: 'fake-model',
+    usage: {
+      input: 100,
+      output: 20,
+      cacheRead: 0,
+      cacheWrite: 0,
+      totalTokens: 120,
+      cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 },
+    },
+    stopReason,
+    timestamp: CLOCK_BASE,
+  };
+}
+
+function toolCall(id: string, name: string, args: JsonObject): ToolCall {
+  return { type: 'toolCall', id, name, arguments: args };
+}
+
+interface FakeProviderOptions {
+  /** 每轮返回的 AssistantMessage；返回 undefined 表示让模型自然结束（空回复）。 */
+  script: (round: number, request: ScoutChatRequest) => AssistantMessage | undefined;
+}
+
+/** 确定性 provider：记录调用次数与请求，用于验证闸门与端到端链路。 */
+function createFakeProvider(options: FakeProviderOptions): ScoutProvider & { calls: number; requests: ScoutChatRequest[] } {
+  const state = {
+    calls: 0,
+    requests: [] as ScoutChatRequest[],
+    name: 'fake',
+    async chat(request: ScoutChatRequest): Promise<ScoutCompletion> {
+      state.calls += 1;
+      state.requests.push(request);
+      const message = options.script(state.calls, request) ?? assistantMessage([], 'stop');
+      return { message, tokens: message.usage.totalTokens, costCNY: 0.01 };
+    },
+  };
+  return state;
+}
+
+const DATASET: Review[] = [
+  { sourceId: 'jd-2024-0001', platform: 'jd', category: '洗衣凝珠', rating: 5, text: '留香持久' },
+  { sourceId: 'jd-2024-0003', platform: 'jd', category: '洗衣凝珠', rating: 2, text: '外膜没化' },
+  { sourceId: 'tmall-2024-0007', platform: 'tmall', category: '洗衣凝珠', rating: 1, text: '包装破损' },
+  { sourceId: 'tmall-2024-0010', platform: 'tmall', category: '洗衣凝珠', rating: 3, text: '香味留太久' },
+  { sourceId: 'jd-2024-0017', platform: 'jd', category: '洗衣凝珠', rating: 3, text: '一颗洗不了十件' },
+  { sourceId: 'jd-2024-0020', platform: 'jd', category: '洗衣凝珠', rating: 2, text: '快洗不化' },
+];
+
+function createFakeToolset(dataset: Review[] = DATASET): ScoutToolset & { listCalls: number } {
+  const state = {
+    listCalls: 0,
+    listReviews(input: { category: string; platform?: string; limit: number; offset: number }) {
+      state.listCalls += 1;
+      const matched = dataset.filter(
+        (review) =>
+          review.category === input.category &&
+          (input.platform === undefined || review.platform === input.platform),
+      );
+      return { items: matched.slice(input.offset, input.offset + input.limit), total: matched.length };
+    },
+  };
+  return state;
+}
+
+describe('Scout 死循环四道闸（本包实现两道）', () => {
+  let rootDir: string;
+
+  beforeEach(() => {
+    rootDir = fs.mkdtempSync(path.join(os.tmpdir(), 'rihua-scout-'));
+  });
+
+  afterEach(() => {
+    fs.rmSync(rootDir, { recursive: true, force: true });
+  });
+
+  it(`闸 1：达到 ${SCOUT_MAX_ROUNDS} 轮上限时先发收尾信号，再给 ${SCOUT_CLOSING_GRACE_TURNS} 个收尾回合（不硬杀）`, async () => {
+    // 每轮都只 list_reviews（不入库）→ 边际收益恒为 1，只有轮次闸会触发
+    const provider = createFakeProvider({
+      script: (round) =>
+        assistantMessage([
+          toolCall(`call-${round}`, 'list_reviews', {
+            category: '洗衣凝珠',
+            limit: 2,
+            offset: round % 3,
+          }),
+        ]),
+    });
+
+    const env = createScoutEnv(rootDir);
+    const node = createScoutNode({ provider, toolset: createFakeToolset() });
+    const output = await node.run({
+      taskId: 'task-1',
+      topic: '洗衣凝珠在年轻家庭市场的产品机会',
+      round: 1,
+      blackboard: env.blackboard,
+      ledger: env.ledger,
+      clock: env.clock,
+    });
+
+    // 15 轮采集 + 1 个收尾回合
+    expect(provider.calls).toBe(SCOUT_MAX_ROUNDS + SCOUT_CLOSING_GRACE_TURNS);
+    expect(output.gaps?.some((gap) => gap.includes(`轮次上限 ${SCOUT_MAX_ROUNDS}`))).toBe(true);
+    // 收尾回合一：有一轮请求里确实带上了「系统信号」
+    const sawClosingSignal = provider.requests.some((request) =>
+      request.messages.some((message) => JSON.stringify(message).includes('系统信号')),
+    );
+    expect(sawClosingSignal).toBe(true);
+    // 一条都没入库 → 降级而不是假装成功
+    expect(output.status).toBe('degraded');
+    expect(output.data).toEqual([]);
+  });
+
+  it(`闸 2：连续 ${SCOUT_MARGINAL_GAIN_STREAK} 轮去重后新增 < 5% → 提前终止`, async () => {
+    // 第 1 轮入库全部 6 条，之后每轮重复入库同样 6 条（新增恒为 0）
+    const ids = DATASET.map((review) => review.sourceId);
+    const provider = createFakeProvider({
+      script: (round) => {
+        if (round === 1) {
+          return assistantMessage([
+            toolCall('call-list', 'list_reviews', { category: '洗衣凝珠', limit: 50, offset: 0 }),
+            toolCall('call-save', 'save_batch', { sourceIds: ids }),
+          ]);
+        }
+        return assistantMessage([toolCall(`call-dup-${round}`, 'save_batch', { sourceIds: ids })]);
+      },
+    });
+
+    const env = createScoutEnv(rootDir);
+    const node = createScoutNode({ provider, toolset: createFakeToolset() });
+    const output = await node.run({
+      taskId: 'task-1',
+      topic: '洗衣凝珠在年轻家庭市场的产品机会',
+      round: 1,
+      blackboard: env.blackboard,
+      ledger: env.ledger,
+      clock: env.clock,
+    });
+
+    // 1 轮建库 + 3 轮零新增（触发）+ 1 个收尾回合 = 5，远低于 15
+    expect(provider.calls).toBe(1 + SCOUT_MARGINAL_GAIN_STREAK + SCOUT_CLOSING_GRACE_TURNS);
+    expect(provider.calls).toBeLessThan(SCOUT_MAX_ROUNDS);
+    expect(output.gaps?.some((gap) => gap.includes('边际收益归零'))).toBe(true);
+    expect(output.status).toBe('ok');
+    expect(output.data).toHaveLength(DATASET.length);
+  });
+  it('断点续采：从已保存批次恢复，不覆盖历史、不重复入库（架构 §8.2）', async () => {
+    const env = createScoutEnv(rootDir);
+    // 模拟上一次中断前已经落库的 2 条
+    const persisted: Review[] = [DATASET[0]!, DATASET[1]!];
+    env.blackboard.writeJsonl('scout', REVIEWS_FILE, persisted);
+
+    const provider = createFakeProvider({
+      script: (round) =>
+        round === 1
+          ? assistantMessage([
+              toolCall('call-list', 'list_reviews', { category: '洗衣凝珠', limit: 50, offset: 0 }),
+              toolCall('call-save', 'save_batch', {
+                sourceIds: ['jd-2024-0001', 'tmall-2024-0007'], // 1 条历史 + 1 条新增
+              }),
+            ])
+          : assistantMessage([{ type: 'text', text: '完成' }], 'stop'),
+    });
+
+    const output = await createScoutNode({ provider, toolset: createFakeToolset() }).run({
+      taskId: 'task-1',
+      topic: '洗衣凝珠在年轻家庭市场的产品机会',
+      round: 1,
+      blackboard: env.blackboard,
+      ledger: env.ledger,
+      clock: env.clock,
+    });
+
+    const collected = z.array(ReviewSchema).parse(output.data);
+    expect(collected.map((review) => review.sourceId)).toEqual([
+      'jd-2024-0001',
+      'jd-2024-0003',
+      'tmall-2024-0007',
+    ]);
+    expect(output.gaps?.some((gap) => gap.includes('从已保存批次续采'))).toBe(true);
+
+    const onDisk = env.blackboard.readJsonl<Review>('scout', REVIEWS_FILE);
+    expect(onDisk).toHaveLength(3);
+  });
+});
+
+describe('Scout × FakeProvider 端到端（命题 → 采集 → reviews.jsonl）', () => {
+  let rootDir: string;
+
+  beforeEach(() => {
+    rootDir = fs.mkdtempSync(path.join(os.tmpdir(), 'rihua-scout-e2e-'));
+  });
+
+  afterEach(() => {
+    fs.rmSync(rootDir, { recursive: true, force: true });
+  });
+
+  it('三轮对话完成采集：落库 reviews.jsonl、账本行数 == LLM+tool 调用数、状态走到 COLLECTING', async () => {
+    const provider = createFakeProvider({
+      script: (round) => {
+        if (round === 1) {
+          return assistantMessage([
+            toolCall('call-list', 'list_reviews', { category: '洗衣凝珠', limit: 50, offset: 0 }),
+          ]);
+        }
+        if (round === 2) {
+          return assistantMessage([
+            toolCall('call-save', 'save_batch', {
+              sourceIds: ['jd-2024-0001', 'jd-2024-0003', 'tmall-2024-0007'],
+            }),
+          ]);
+        }
+        return assistantMessage([{ type: 'text', text: '已采集 3 条差评与好评，结束。' }], 'stop');
+      },
+    });
+
+    const state = await runResearch({
+      rootDir,
+      taskId: 'task-1',
+      topic: '洗衣凝珠在年轻家庭市场的产品机会',
+      nodes: [
+        createPlanNode(),
+        createScoutNode({ provider, toolset: createFakeToolset() }),
+      ],
+      clock: fakeClock(),
+    });
+
+    expect(state.state).toBe('COLLECTING');
+    expect(state.checkpoints.scout?.status).toBe('ok');
+
+    const raw = fs
+      .readFileSync(path.join(rootDir, 'task-1', 'raw', REVIEWS_FILE), 'utf8')
+      .trim()
+      .split('\n')
+      .map((line) => JSON.parse(line) as Review);
+    expect(raw.map((review) => review.sourceId)).toEqual([
+      'jd-2024-0001',
+      'jd-2024-0003',
+      'tmall-2024-0007',
+    ]);
+
+    const board = Blackboard.open(rootDir, 'task-1', fakeClock());
+    const ledger = board.readLedgerLines();
+    // 3 次 LLM + 2 次 tool（list_reviews / save_batch）
+    expect(ledger.filter((line) => line.type === 'llm')).toHaveLength(3);
+    expect(ledger.filter((line) => line.type === 'tool')).toHaveLength(2);
+    expect(ledger).toHaveLength(5);
+    expect(ledger.every((line) => line.status === 'ok')).toBe(true);
+    expect(ledger.every((line) => line.node === 'scout')).toBe(true);
+  });
+
+  it('模型一次都没入库时产出 degraded + 缺口声明，而不是静默成功（R-ERR-03/04）', async () => {
+    const provider = createFakeProvider({
+      script: () => assistantMessage([{ type: 'text', text: '我不知道。' }], 'stop'),
+    });
+
+    const state = await runResearch({
+      rootDir,
+      taskId: 'task-2',
+      topic: '洗衣凝珠在年轻家庭市场的产品机会',
+      nodes: [createPlanNode(), createScoutNode({ provider, toolset: createFakeToolset() })],
+      clock: fakeClock(),
+    });
+
+    expect(state.state).toBe('COLLECTING');
+    expect(state.checkpoints.scout?.status).toBe('degraded');
+
+    const raw = Blackboard.open(rootDir, 'task-2', fakeClock()).readJsonl('scout', REVIEWS_FILE);
+    expect(raw).toEqual([]);
+    expect(state.checkpoints.scout?.usage.toolCalls).toBe(0);
+  });
+});
+
+describe('models：智谱 provider 配置（R-ENV-03）', () => {
+  it('缺环境变量时抛明确错误并列出缺失键名', () => {
+    expect(() => loadZhipuConfig({})).toThrow(ProviderNotConfiguredError);
+    expect(() => loadZhipuConfig({})).toThrow(new RegExp(`${ZHIPU_API_KEY_ENV}`));
+    expect(() => loadZhipuConfig({})).toThrow(new RegExp(`${ZHIPU_BASE_URL_ENV}`));
+  });
+
+  it('空字符串等同于未配置，不静默放行', () => {
+    expect(() =>
+      loadZhipuConfig({ [ZHIPU_API_KEY_ENV]: '', [ZHIPU_BASE_URL_ENV]: 'https://example.invalid/v4' }),
+    ).toThrow(ProviderNotConfiguredError);
+  });
+
+  it('两键齐备时返回配置，且不额外读取 process.env', () => {
+    const config = loadZhipuConfig({
+      [ZHIPU_API_KEY_ENV]: 'dummy-key',
+      [ZHIPU_BASE_URL_ENV]: 'https://open.bigmodel.cn/api/paas/v4',
+    });
+    expect(config).toEqual({
+      apiKey: 'dummy-key',
+      baseUrl: 'https://open.bigmodel.cn/api/paas/v4',
+    });
+  });
+});
+
+/** 便捷构造：直接调用节点 run() 时，需要 plan.json 与 ledger 各一份；时钟必须与节点共用同一个实例。 */
+function createScoutEnv(rootDir: string): {
+  clock: Clock;
+  blackboard: Blackboard;
+  ledger: Ledger;
+} {
+  const clock = fakeClock();
+  const board = Blackboard.open(rootDir, 'task-1', clock);
+  board.initState('task-1');
+  board.writeJson('plan', PLAN_FILE, {
+    topic: '洗衣凝珠在年轻家庭市场的产品机会',
+    scope: { category: '洗衣凝珠', region: '全国', audience: '年轻家庭' },
+    dataSources: ['dataset'],
+    targetReviewCount: 200,
+    deliverables: ['insights'],
+  });
+  return { clock, blackboard: board, ledger: new Ledger(board, clock) };
+}
+

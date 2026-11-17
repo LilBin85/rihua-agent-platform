@@ -133,7 +133,9 @@ export async function runResearch(options: RunResearchOptions): Promise<TaskStat
     }
   }
 
-  return state;
+  // 末节点（next === null）不触发转移，其 checkpoint 只在磁盘上；
+  // 以磁盘态返回，避免调用方拿到缺最后一条 checkpoint 的旧快照（第一性原理 #3）。
+  return blackboard.loadState() ?? state;
 }
 
 interface StepEnv {

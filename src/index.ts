@@ -1,15 +1,22 @@
 /**
  * 唯一应用入口（架构 / 蓝图 §2）。
  *
- * M1-B 在 bootstrap 里装配 rihua 流水线（假 Plan + 假 Scout），
+ * M1-B 装配假 Plan + 假 Scout；M1-D 起 Scout 换成真 agent loop（智谱 provider）。
  * 手工跑法：`pnpm dev --topic "洗衣凝珠在年轻家庭市场的产品机会"`。
- * M1-D 把假 Scout 换成真 agent loop；M4 起在此注册 chatbi。
+ * M4 起在此注册 chatbi。
  */
 import { createHash } from 'node:crypto';
+import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { listReviews as queryReviews } from './mcp/rihua-data/data-source.js';
+import {
+  createZhipuProvider,
+  loadZhipuConfig,
+  ProviderNotConfiguredError,
+} from './pipelines/rihua/models.js';
 import { createPlanNode } from './pipelines/rihua/nodes/plan.js';
-import { createFakeScoutNode } from './pipelines/rihua/nodes/scout.js';
+import { createScoutNode, type ScoutToolset } from './pipelines/rihua/nodes/scout.js';
 import { runResearch, type NodeDefinition } from './pipelines/rihua/state-machine.js';
 import type { TaskState } from './pipelines/rihua/types.js';
 
@@ -31,11 +38,36 @@ function deriveTaskId(topic: string): string {
   return slug.length > 0 ? `${slug}-${digest}` : `task-${digest}`;
 }
 
+/** 装配层：把 mcp-rihua-data 的数据读取适配成 Scout 的工具集（节点不直接依赖 mcp）。 */
+function createDatasetToolset(): ScoutToolset {
+  return {
+    listReviews: (input) => {
+      const page = queryReviews(input);
+      return { items: page.items, total: page.total };
+    },
+  };
+}
+
+/** 本地 .env 只在存在时加载；键值由 Node 读进 process.env，不经过仓库（R-ENV-03）。 */
+function loadLocalEnv(): void {
+  const envPath = path.resolve(process.cwd(), '.env');
+  if (fs.existsSync(envPath)) {
+    process.loadEnvFile(envPath);
+  }
+}
+
 export async function bootstrap(argv: readonly string[]): Promise<TaskState | null> {
   const topic = readFlag(argv, '--topic');
-  if (topic === undefined) return null;
+  // 空命题在 CLI 层直接拒绝：不再让下游 Zod 校验兜底后留下空任务目录
+  if (topic === undefined || topic.trim().length === 0) return null;
 
-  const nodes: NodeDefinition[] = [createPlanNode(), createFakeScoutNode()];
+  loadLocalEnv();
+  const provider = createZhipuProvider(loadZhipuConfig(process.env));
+  const nodes: NodeDefinition[] = [
+    createPlanNode(),
+    createScoutNode({ provider, toolset: createDatasetToolset() }),
+  ];
+
   return runResearch({
     rootDir: path.resolve(process.cwd(), TASKS_DIR),
     taskId: readFlag(argv, '--task-id') ?? deriveTaskId(topic),
@@ -51,12 +83,21 @@ function isDirectRun(): boolean {
 }
 
 if (isDirectRun()) {
-  const state = await bootstrap(process.argv.slice(2));
-  if (state === null) {
-    process.stderr.write(`${USAGE}\n`);
-  } else {
-    process.stdout.write(`taskId=${state.taskId} state=${state.state}\n`);
+  try {
+    const state = await bootstrap(process.argv.slice(2));
+    if (state === null) {
+      process.stderr.write(`${USAGE}\n`);
+    } else {
+      process.stdout.write(`taskId=${state.taskId} state=${state.state}\n`);
+    }
+  } catch (error) {
+    if (error instanceof ProviderNotConfiguredError) {
+      process.stderr.write(`${error.message}\n`);
+      process.exitCode = 1;
+    } else {
+      throw error;
+    }
   }
 }
 
-export { runResearch, createPlanNode, createFakeScoutNode, deriveTaskId };
+export { runResearch, createPlanNode, createScoutNode, deriveTaskId };

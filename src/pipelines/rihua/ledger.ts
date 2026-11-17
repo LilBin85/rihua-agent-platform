@@ -22,6 +22,12 @@ export interface ReservationInput {
   name: string;
   tokens: number;
   costCNY: number;
+  /**
+   * 真实调用开始时刻（毫秒）。调用方在**发起调用前**预扣时传入，
+   * 这样 commit 记的 latencyMs 才是这次调用的真实耗时；
+   * 缺省则退化为预扣时刻。
+   */
+  startedMs?: number;
 }
 
 /** 预扣凭据：reserve 返回，commit 或 rollback 必须二选一（R-BUD-03）。 */
@@ -116,21 +122,24 @@ export class Ledger {
       throw new BudgetExceededError(input.node, isTool ? 'toolCalls' : 'llmCalls', globalLimit);
     }
 
-    const reservation: Reservation = { ...input, startedMs: this.clock.now() };
+    const reservation: Reservation = { ...input, startedMs: input.startedMs ?? this.clock.now() };
     this.outstanding.add(reservation);
     return reservation;
   }
 
-  /** 提交：落一行 status=ok，并计入预算。 */
-  commit(reservation: Reservation): void {
+  /**
+   * 提交：落一行 status=ok，并计入预算。
+   * `actual` 用于「调用前无法预知真实用量」的场景（LLM 的 tokens/cost 只有事后才知道）：
+   * 预扣时先占调用次数，提交时再按真实值入账。
+   */
+  commit(reservation: Reservation, actual?: { tokens: number; costCNY: number }): void {
     this.outstanding.delete(reservation);
-    this.account(
-      reservation.node,
-      reservation.type,
-      reservation.tokens,
-      reservation.costCNY,
-    );
-    this.blackboard.appendLedgerLine(this.buildLine(reservation, 'ok'));
+    const settled: Reservation =
+      actual === undefined
+        ? reservation
+        : { ...reservation, tokens: actual.tokens, costCNY: actual.costCNY };
+    this.account(settled.node, settled.type, settled.tokens, settled.costCNY);
+    this.blackboard.appendLedgerLine(this.buildLine(settled, 'ok'));
   }
 
   /** 回滚：释放预扣（不计入预算），仍落一行 status=failed 作为审计事实。 */

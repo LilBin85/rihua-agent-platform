@@ -6,12 +6,15 @@ import { z } from 'zod';
 import { Blackboard, type Clock } from '../src/pipelines/rihua/blackboard.js';
 import { GLOBAL_BUDGET, PLAN_FILE, REVIEWS_FILE } from '../src/pipelines/rihua/constants.js';
 import { createPlanNode } from '../src/pipelines/rihua/nodes/plan.js';
-import { createFakeScoutNode } from '../src/pipelines/rihua/nodes/scout.js';
 import {
   runResearch,
   type NodeDefinition,
 } from '../src/pipelines/rihua/state-machine.js';
-import type { NodeOutput } from '../src/pipelines/rihua/types.js';
+import {
+  type NodeOutput,
+  type Review,
+  ReviewSchema,
+} from '../src/pipelines/rihua/types.js';
 
 /** 假时钟基准。wallclock 守卫的用例必须以它为基准构造 startedAt，不能混用真实时间。 */
 const CLOCK_BASE = 1_700_000_000_000;
@@ -22,6 +25,33 @@ function fakeClock(start = CLOCK_BASE): Clock {
     now: () => {
       current += 10;
       return current;
+    },
+  };
+}
+
+/**
+ * 本文件只验状态机编排，与 Scout 的采集逻辑无关，
+ * 故用一个最小假节点（真 Scout 的用例在 scout.test.ts）。
+ */
+const STUB_REVIEWS: Review[] = [
+  { sourceId: 'stub-0001', platform: 'jd', category: '洗衣凝珠', rating: 5, text: '桩数据一' },
+  { sourceId: 'stub-0002', platform: 'tmall', category: '洗衣凝珠', rating: 2, text: '桩数据二' },
+  { sourceId: 'stub-0003', platform: 'jd', category: '洗衣凝珠', rating: 4, text: '桩数据三' },
+];
+
+function stubScoutNode(): NodeDefinition {
+  return {
+    name: 'scout',
+    dataSchema: z.array(ReviewSchema),
+    run: async (ctx) => {
+      const startedMs = ctx.clock.now();
+      ctx.blackboard.writeJsonl('scout', REVIEWS_FILE, STUB_REVIEWS);
+      return {
+        node: 'scout',
+        status: 'ok',
+        data: STUB_REVIEWS,
+        usage: ctx.ledger.usageOf('scout', ctx.clock.now() - startedMs),
+      };
     },
   };
 }
@@ -55,11 +85,14 @@ describe('状态机：正常路径与守卫（架构 §4.4）', () => {
       rootDir,
       taskId: 'task-1',
       topic: TOPIC,
-      nodes: [createPlanNode(), createFakeScoutNode()],
+      nodes: [createPlanNode(), stubScoutNode()],
       clock: fakeClock(),
     });
 
     expect(state.state).toBe('COLLECTING');
+    // 返回态必须是磁盘态：末节点（next === null）不触发转移，其 checkpoint 只能从磁盘读到
+    expect(state.checkpoints.plan?.status).toBe('ok');
+    expect(state.checkpoints.scout?.status).toBe('ok');
     const taskDir = path.join(rootDir, 'task-1');
     expect(fs.existsSync(path.join(taskDir, PLAN_FILE))).toBe(true);
     expect(fs.existsSync(path.join(taskDir, 'raw', REVIEWS_FILE))).toBe(true);
@@ -96,7 +129,7 @@ describe('状态机：正常路径与守卫（架构 §4.4）', () => {
       rootDir,
       taskId: 'task-1',
       topic: TOPIC,
-      nodes: [failingNode, createFakeScoutNode()],
+      nodes: [failingNode, stubScoutNode()],
       clock: fakeClock(),
     });
 
@@ -129,7 +162,7 @@ describe('状态机：正常路径与守卫（架构 §4.4）', () => {
       rootDir,
       taskId: 'task-1',
       topic: TOPIC,
-      nodes: [counting(createPlanNode(), counter), createFakeScoutNode()],
+      nodes: [counting(createPlanNode(), counter), stubScoutNode()],
       clock: fakeClock(),
     });
 
@@ -157,7 +190,7 @@ describe('状态机：正常路径与守卫（架构 §4.4）', () => {
       rootDir,
       taskId: 'task-1',
       topic: TOPIC,
-      nodes: [wrongShape, createFakeScoutNode()],
+      nodes: [wrongShape, stubScoutNode()],
       clock: fakeClock(),
     });
 
@@ -180,7 +213,7 @@ describe('状态机：正常路径与守卫（架构 §4.4）', () => {
       rootDir,
       taskId: 'task-1',
       topic: TOPIC,
-      nodes: [counting(createPlanNode(), counter), createFakeScoutNode()],
+      nodes: [counting(createPlanNode(), counter), stubScoutNode()],
       clock: fakeClock(),
     });
 
@@ -206,7 +239,7 @@ describe('状态机：幂等与续跑（架构 §8.2）', () => {
     const scoutCounter = { count: 0 };
     const nodes = [
       counting(createPlanNode(), planCounter),
-      counting(createFakeScoutNode(), scoutCounter),
+      counting(stubScoutNode(), scoutCounter),
     ];
 
     const first = await runResearch({
@@ -241,7 +274,7 @@ describe('状态机：幂等与续跑（架构 §8.2）', () => {
     const scoutCounter = { count: 0 };
     const nodes = [
       counting(createPlanNode(), planCounter),
-      counting(createFakeScoutNode(), scoutCounter),
+      counting(stubScoutNode(), scoutCounter),
     ];
 
     await runResearch({ rootDir, taskId: 'task-1', topic: TOPIC, nodes, clock: fakeClock() });
@@ -260,3 +293,4 @@ describe('状态机：幂等与续跑（架构 §8.2）', () => {
     expect(scoutCounter.count).toBe(1);
   });
 });
+
