@@ -57,10 +57,8 @@ export class Blackboard {
     return dir === '.' ? path.join(this.taskDir, file) : path.join(this.taskDir, dir, file);
   }
 
-  /** 写文件并返回相对任务目录的路径（用于 checkpoint 记录）。 */
-  writeFile(node: NodeName, file: string, content: string): string {
+  writeFile(node: NodeName, file: string, content: string): void {
     fs.writeFileSync(this.pathFor(node, file), content, 'utf8');
-    return this.relativePathFor(node, file);
   }
 
   /** checkpoint 里记录的路径形态：相对任务目录、正斜杠，跨平台一致。 */
@@ -68,14 +66,14 @@ export class Blackboard {
     return path.relative(this.taskDir, this.pathFor(node, file)).replace(/\\/g, '/');
   }
 
-  writeJson(node: NodeName, file: string, value: unknown): string {
-    return this.writeFile(node, file, `${JSON.stringify(value, null, 2)}\n`);
+  writeJson(node: NodeName, file: string, value: unknown): void {
+    this.writeFile(node, file, `${JSON.stringify(value, null, 2)}\n`);
   }
 
   /** JSONL：一行一条，覆盖写（节点每轮产出一份完整批次）。 */
-  writeJsonl(node: NodeName, file: string, rows: readonly unknown[]): string {
+  writeJsonl(node: NodeName, file: string, rows: readonly unknown[]): void {
     const body = rows.map((row) => JSON.stringify(row)).join('\n');
-    return this.writeFile(node, file, rows.length > 0 ? `${body}\n` : '');
+    this.writeFile(node, file, rows.length > 0 ? `${body}\n` : '');
   }
 
   /**
@@ -166,3 +164,5 @@ export class Blackboard {
     );
   }
 }
+
+

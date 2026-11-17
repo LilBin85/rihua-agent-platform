@@ -216,6 +216,13 @@ export function createScoutNode(options: ScoutNodeOptions): NodeDefinition {
       let lowGainStreak = 0;
       let closingReason: string | null = null;
 
+      /** 闸门触发：记缺口 + 推收尾信号，给模型一个收尾回合而不是硬杀（R-NOD-02）。 */
+      const requestClosing = (gap: string, signal: string): void => {
+        gaps.push(gap);
+        closingReason = gap;
+        messages.push({ role: 'user', content: signal, timestamp: ctx.clock.now() });
+      };
+
       const runTurn = async (round: number): Promise<AssistantMessage> => {
         // 先预扣（占用一次 LLM 调用额度），再发起调用；失败则回滚并留 failed 审计行（R-BUD-03）
         const startedMs = ctx.clock.now();
@@ -301,41 +308,20 @@ export function createScoutNode(options: ScoutNodeOptions): NodeDefinition {
         lowGainStreak = gain < SCOUT_MARGINAL_GAIN_THRESHOLD ? lowGainStreak + 1 : 0;
 
         if (collected.size >= plan.targetReviewCount) {
-          gaps.push(`已达目标采集量 ${plan.targetReviewCount} 条`);
-          closingReason = 'target';
-          messages.push({
-            role: 'user',
-            content: '【系统信号】已达到目标采集量。请不要再调用工具，直接汇总你采集到的内容。',
-            timestamp: ctx.clock.now(),
-          });
-          continue;
-        }
-
-        if (lowGainStreak >= SCOUT_MARGINAL_GAIN_STREAK) {
-          gaps.push(
+          requestClosing(
+            `已达目标采集量 ${plan.targetReviewCount} 条`,
+            '【系统信号】已达到目标采集量。请不要再调用工具，直接汇总你采集到的内容。',
+          );
+        } else if (lowGainStreak >= SCOUT_MARGINAL_GAIN_STREAK) {
+          requestClosing(
             `边际收益归零：连续 ${SCOUT_MARGINAL_GAIN_STREAK} 轮去重后新增低于 ${SCOUT_MARGINAL_GAIN_THRESHOLD * 100}%，提前终止采集`,
+            '【系统信号】最近几轮几乎采集不到新评论，边际收益已归零。请立即停止调用工具，汇总已有数据并结束。',
           );
-          closingReason = 'marginal-gain';
-          messages.push({
-            role: 'user',
-            content:
-              '【系统信号】最近几轮几乎采集不到新评论，边际收益已归零。请立即停止调用工具，汇总已有数据并结束。',
-            timestamp: ctx.clock.now(),
-          });
-          continue;
-        }
-
-        if (round >= SCOUT_MAX_ROUNDS) {
-          gaps.push(
+        } else if (round >= SCOUT_MAX_ROUNDS) {
+          requestClosing(
             `已达 Scout 轮次上限 ${SCOUT_MAX_ROUNDS} 轮，已向模型发出汇总收尾信号并保留 ${SCOUT_CLOSING_GRACE_TURNS} 个收尾回合`,
+            `【系统信号】已用完 ${SCOUT_MAX_ROUNDS} 轮采集预算。请不要再调用工具，直接汇总已有数据并结束本次采集。`,
           );
-          closingReason = 'max-rounds';
-          messages.push({
-            role: 'user',
-            content: `【系统信号】已用完 ${SCOUT_MAX_ROUNDS} 轮采集预算。请不要再调用工具，直接汇总已有数据并结束本次采集。`,
-            timestamp: ctx.clock.now(),
-          });
-          continue;
         }
       }
 

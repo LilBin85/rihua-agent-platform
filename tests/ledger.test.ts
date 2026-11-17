@@ -2,19 +2,9 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
-import { Blackboard, type Clock } from '../src/pipelines/rihua/blackboard.js';
+import { Blackboard } from '../src/pipelines/rihua/blackboard.js';
 import { BudgetExceededError, Ledger } from '../src/pipelines/rihua/ledger.js';
-
-/** 可控时钟：让 latency 与 ts 确定化。 */
-function fakeClock(start = 1_700_000_000_000): Clock {
-  let current = start;
-  return {
-    now: () => {
-      current += 10;
-      return current;
-    },
-  };
-}
+import { fakeClock } from './helpers/clock.js';
 
 describe('ledger 预扣式核算（R-BUD-03）', () => {
   let rootDir: string;

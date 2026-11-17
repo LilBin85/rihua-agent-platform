@@ -113,15 +113,19 @@ export async function runResearch(options: RunResearchOptions): Promise<TaskStat
       transition(step.enter, allPass(), step);
     }
 
-    const result = await executeStep(step, definition, {
-      taskId: options.taskId,
-      topic: options.topic,
-      round: FIRST_ROUND,
-      blackboard,
-      ledger,
-      clock,
+    const result = await executeStep(
+      step,
+      definition,
+      {
+        taskId: options.taskId,
+        topic: options.topic,
+        round: FIRST_ROUND,
+        blackboard,
+        ledger,
+        clock,
+      },
       deadlineMs,
-    });
+    );
 
     if (!result.ok) {
       transition('FAILED', result.guards, step, result.reason);
@@ -138,16 +142,6 @@ export async function runResearch(options: RunResearchOptions): Promise<TaskStat
   return blackboard.loadState() ?? state;
 }
 
-interface StepEnv {
-  taskId: string;
-  topic: string;
-  round: number;
-  blackboard: Blackboard;
-  ledger: Ledger;
-  clock: Clock;
-  deadlineMs: number;
-}
-
 /**
  * 执行一步：幂等复用 → 预检守卫 → 跑节点 → 校验产出 → 落 checkpoint。
  * 幂等键 task_id + node + round 命中时直接复用，不重跑（架构 §8.2）。
@@ -155,28 +149,29 @@ interface StepEnv {
 async function executeStep(
   step: Step,
   definition: NodeDefinition,
-  env: StepEnv,
+  ctx: NodeContext,
+  deadlineMs: number,
 ): Promise<StepResult> {
-  const { blackboard, clock, ledger } = env;
+  const { blackboard, clock, ledger } = ctx;
   // 磁盘态是事实：一次读取同时服务幂等判断与 checkpoint 回写
   const current = blackboard.loadState();
   if (current === null) {
-    throw new Error(`state.json 缺失：${env.taskId}`);
+    throw new Error(`state.json 缺失：${ctx.taskId}`);
   }
   const checkpoint = current.checkpoints[definition.name];
 
   if (
     checkpoint !== undefined &&
-    checkpoint.round === env.round &&
+    checkpoint.round === ctx.round &&
     (checkpoint.status === 'ok' || checkpoint.status === 'degraded')
   ) {
     blackboard.appendEvent({
       v: 1,
       ts: new Date(clock.now()).toISOString(),
       name: 'node.reused',
-      taskId: env.taskId,
+      taskId: ctx.taskId,
       node: definition.name,
-      round: env.round,
+      round: ctx.round,
       from: step.enter,
       to: step.enter,
       guards: allPass(),
@@ -188,7 +183,7 @@ async function executeStep(
   // 守卫 2：预算（预扣检查在 Ledger 内做，这里只看是否还有余量）
   const budgetOk = !ledger.isExhausted(definition.name);
   // 守卫 4：全局 wallclock（架构 §9.1 第 4 道闸）
-  const wallclockOk = clock.now() <= env.deadlineMs;
+  const wallclockOk = clock.now() <= deadlineMs;
 
   if (!budgetOk) {
     return {
@@ -208,9 +203,9 @@ async function executeStep(
   let output: NodeOutput<unknown>;
   try {
     output = await definition.run({
-      taskId: env.taskId,
-      topic: env.topic,
-      round: env.round,
+      taskId: ctx.taskId,
+      topic: ctx.topic,
+      round: ctx.round,
       blackboard,
       ledger,
       clock,
@@ -251,7 +246,7 @@ async function executeStep(
       ...current.checkpoints,
       [definition.name]: {
         node: definition.name,
-        round: env.round,
+        round: ctx.round,
         status: output.status,
         outputPath: blackboard.relativePathFor(
           definition.name,
@@ -268,3 +263,4 @@ async function executeStep(
     guards: { status: true, budget: budgetOk, schema: true, wallclock: wallclockOk },
   };
 }
+

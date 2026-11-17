@@ -6,7 +6,6 @@ import {
   type AssistantMessage,
   type Message,
   type Model,
-  type MutableModels,
   type Tool,
 } from '@earendil-works/pi-ai';
 import { openAICompletionsApi } from '@earendil-works/pi-ai/compat';
@@ -139,7 +138,8 @@ export interface ScoutProvider {
   chat(request: ScoutChatRequest): Promise<ScoutCompletion>;
 }
 
-function createZhipuModels(config: ZhipuConfig): MutableModels {
+/** 真 provider：配置缺失时在构造阶段就抛明确错误，不静默降级。 */
+export function createZhipuProvider(config: ZhipuConfig): ScoutProvider {
   const models = createModels();
   models.setProvider(
     createProvider<'openai-completions'>({
@@ -151,12 +151,6 @@ function createZhipuModels(config: ZhipuConfig): MutableModels {
       api: openAICompletionsApi(),
     }),
   );
-  return models;
-}
-
-/** 真 provider：配置缺失时在构造阶段就抛明确错误，不静默降级。 */
-export function createZhipuProvider(config: ZhipuConfig): ScoutProvider {
-  const models = createZhipuModels(config);
 
   return {
     name: ZHIPU_PROVIDER_ID,
@@ -186,47 +180,19 @@ export function createZhipuProvider(config: ZhipuConfig): ScoutProvider {
 // dry-run provider：不联网、零成本，用于门禁演示与链路自检（--dry-run）
 // ---------------------------------------------------------------------------
 
-/** 取一条消息里的纯文本（三种 role 的 content 形态不同，统一成 string）。 */
-function messageText(message: Message): string {
-  if (message.role === 'toolResult' || message.role === 'assistant') {
-    return message.content.flatMap((block) => (block.type === 'text' ? [block.text] : [])).join('\n');
-  }
-  const content = message.content;
-  return typeof content === 'string'
-    ? content
-    : content.flatMap((block) => (block.type === 'text' ? [block.text] : [])).join('\n');
-}
-
-/** Scout 的首条用户消息固定含「品类：X；」，dry-run 从它取品类，避免硬编码业务值。 */
-function extractCategory(messages: Message[]): string {
-  for (const message of messages) {
-    if (message.role !== 'user') continue;
-    const matched = /品类：([^；\n]+)/.exec(messageText(message));
-    if (matched?.[1] !== undefined) return matched[1].trim();
-  }
-  return '';
-}
-
-/** 从最近一条 toolResult 里取 list_reviews 返回的 sourceId，dry-run 用它构造 save_batch。 */
-function extractSourceIds(messages: Message[]): string[] {
-  for (let index = messages.length - 1; index >= 0; index -= 1) {
-    const message = messages[index];
-    if (message === undefined || message.role !== 'toolResult') continue;
-    let parsed: unknown;
-    try {
-      parsed = JSON.parse(messageText(message));
-    } catch {
-      continue; // 不是 JSON（例如错误提示文本），换上一条继续找
-    }
-    if (typeof parsed !== 'object' || parsed === null || !('items' in parsed)) continue;
-    const items = (parsed as { items?: unknown }).items;
-    if (!Array.isArray(items)) continue;
-    return items.flatMap((item) => {
-      if (typeof item !== 'object' || item === null || !('sourceId' in item)) return [];
-      return [String((item as { sourceId: unknown }).sourceId)];
-    });
-  }
-  return [];
+/**
+ * 从消息流里取 dry-run 需要两个值：品类（首条 user 消息固定写「品类：X；」）
+ * 与已读到的 sourceId（list_reviews 结果）。序列化后一次正则扫描即可，
+ * 不必按 role 逐个解构——这里只服务 --dry-run，不是生产路径。
+ */
+function dryRunInputs(messages: Message[]): { category: string; sourceIds: string[] } {
+  // 工具结果里的 JSON 是二次编码的（字符串套字符串），先还原转义引号再扫描
+  const text = JSON.stringify(messages).replaceAll('\\"', '"');
+  const category = /品类：([^；\\"]+)/.exec(text)?.[1]?.trim() ?? '';
+  const ids = [...text.matchAll(/"sourceId":"([^"]+)"/g)].flatMap((match) =>
+    match[1] === undefined ? [] : [match[1]],
+  );
+  return { category, sourceIds: [...new Set(ids)] };
 }
 
 const DRY_RUN_USAGE = {
@@ -265,19 +231,27 @@ export function createDryRunProvider(): ScoutProvider {
     name: 'dry-run',
     async chat({ messages }: ScoutChatRequest): Promise<ScoutCompletion> {
       const round = messages.filter((message) => message.role === 'assistant').length + 1;
+      const { category, sourceIds } = dryRunInputs(messages);
 
       if (round === 1) {
         return complete([
-          { type: 'toolCall', id: 'dry-run-list', name: 'list_reviews', arguments: { category: extractCategory(messages), limit: 50, offset: 0 } },
+          {
+            type: 'toolCall',
+            id: 'dry-run-list',
+            name: 'list_reviews',
+            arguments: { category, limit: 50, offset: 0 },
+          },
         ]);
       }
-      if (round === 2) {
-        const ids = extractSourceIds(messages).slice(0, 5);
-        if (ids.length > 0) {
-          return complete([
-            { type: 'toolCall', id: 'dry-run-save', name: 'save_batch', arguments: { sourceIds: ids } },
-          ]);
-        }
+      if (round === 2 && sourceIds.length > 0) {
+        return complete([
+          {
+            type: 'toolCall',
+            id: 'dry-run-save',
+            name: 'save_batch',
+            arguments: { sourceIds: sourceIds.slice(0, 5) },
+          },
+        ]);
       }
       return complete(
         [{ type: 'text', text: '[dry-run] 采集完成，本次未调用任何真实模型。' }],

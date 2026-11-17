@@ -3,7 +3,8 @@ import os from 'node:os';
 import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { z } from 'zod';
-import { Blackboard, type Clock } from '../src/pipelines/rihua/blackboard.js';
+import { Blackboard } from '../src/pipelines/rihua/blackboard.js';
+import { CLOCK_BASE, fakeClock } from './helpers/clock.js';
 import { GLOBAL_BUDGET, PLAN_FILE, REVIEWS_FILE } from '../src/pipelines/rihua/constants.js';
 import { createPlanNode } from '../src/pipelines/rihua/nodes/plan.js';
 import {
@@ -16,18 +17,6 @@ import {
   ReviewSchema,
 } from '../src/pipelines/rihua/types.js';
 
-/** 假时钟基准。wallclock 守卫的用例必须以它为基准构造 startedAt，不能混用真实时间。 */
-const CLOCK_BASE = 1_700_000_000_000;
-
-function fakeClock(start = CLOCK_BASE): Clock {
-  let current = start;
-  return {
-    now: () => {
-      current += 10;
-      return current;
-    },
-  };
-}
 
 /**
  * 本文件只验状态机编排，与 Scout 的采集逻辑无关，
@@ -293,4 +282,5 @@ describe('状态机：幂等与续跑（架构 §8.2）', () => {
     expect(scoutCounter.count).toBe(1);
   });
 });
+
 

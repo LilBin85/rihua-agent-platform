@@ -2,18 +2,9 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
-import { Blackboard, type Clock } from '../src/pipelines/rihua/blackboard.js';
+import { Blackboard } from '../src/pipelines/rihua/blackboard.js';
 import { PLAN_FILE, TASK_SUBDIRS } from '../src/pipelines/rihua/constants.js';
-
-function fakeClock(start = 1_700_000_000_000): Clock {
-  let current = start;
-  return {
-    now: () => {
-      current += 10;
-      return current;
-    },
-  };
-}
+import { fakeClock } from './helpers/clock.js';
 
 describe('blackboard 目录布局与落盘（架构 §8.1/§8.2）', () => {
   let rootDir: string;

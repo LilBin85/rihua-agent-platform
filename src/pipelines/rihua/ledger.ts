@@ -51,7 +51,6 @@ const emptyCounters = (): Counters => ({ tokens: 0, costCNY: 0, toolCalls: 0, ll
 export class Ledger {
   private readonly perNode = new Map<NodeName, Counters>();
   private readonly global: Counters = emptyCounters();
-  private readonly outstanding = new Set<Reservation>();
 
   constructor(
     private readonly blackboard: Blackboard,
@@ -123,7 +122,6 @@ export class Ledger {
     }
 
     const reservation: Reservation = { ...input, startedMs: input.startedMs ?? this.clock.now() };
-    this.outstanding.add(reservation);
     return reservation;
   }
 
@@ -133,7 +131,6 @@ export class Ledger {
    * 预扣时先占调用次数，提交时再按真实值入账。
    */
   commit(reservation: Reservation, actual?: { tokens: number; costCNY: number }): void {
-    this.outstanding.delete(reservation);
     const settled: Reservation =
       actual === undefined
         ? reservation
@@ -144,7 +141,6 @@ export class Ledger {
 
   /** 回滚：释放预扣（不计入预算），仍落一行 status=failed 作为审计事实。 */
   rollback(reservation: Reservation): void {
-    this.outstanding.delete(reservation);
     this.blackboard.appendLedgerLine({
       ...this.buildLine(reservation, 'failed'),
       tokens: 0,
@@ -176,3 +172,4 @@ export class Ledger {
     };
   }
 }
+

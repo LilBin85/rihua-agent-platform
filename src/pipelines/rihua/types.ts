@@ -11,7 +11,6 @@ export type NodeName = z.infer<typeof NodeNameSchema>;
 
 /** 架构 §4.2：节点状态。degraded 视为可继续，failed 走 §9.3。 */
 export const NodeStatusSchema = z.enum(['ok', 'degraded', 'failed']);
-export type NodeStatus = z.infer<typeof NodeStatusSchema>;
 
 /** 架构 §4.2：usage 四项。costCNY 为人民币，账本直接记它（R-BUD-01）。 */
 export const UsageSchema = z.object({
@@ -88,7 +87,6 @@ export const NodeCheckpointSchema = z.object({
   usage: UsageSchema,
   updatedAt: z.string().min(1),
 });
-export type NodeCheckpoint = z.infer<typeof NodeCheckpointSchema>;
 
 /** 架构 §8.1：state.json = 当前状态 + 各节点 checkpoint。 */
 export const TaskStateSchema = z.object({

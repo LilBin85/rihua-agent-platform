@@ -41,14 +41,9 @@ function deriveTaskId(topic: string): string {
   return slug.length > 0 ? `${slug}-${digest}` : `task-${digest}`;
 }
 
-/** 装配层：把 mcp-rihua-data 的数据读取适配成 Scout 的工具集（节点不直接依赖 mcp）。 */
+/** 装配层：mcp-rihua-data 的查询结果与 Scout 工具集结构一致，直接透传（节点不依赖 mcp）。 */
 function createDatasetToolset(): ScoutToolset {
-  return {
-    listReviews: (input) => {
-      const page = queryReviews(input);
-      return { items: page.items, total: page.total };
-    },
-  };
+  return { listReviews: queryReviews };
 }
 
 /** 本地 .env 只在存在时加载；键值由 Node 读进 process.env，不经过仓库（R-ENV-03）。 */

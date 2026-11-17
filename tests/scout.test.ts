@@ -4,6 +4,7 @@ import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import type { AssistantMessage, JsonObject, ToolCall } from '@earendil-works/pi-ai';
 import { Blackboard, type Clock } from '../src/pipelines/rihua/blackboard.js';
+import { CLOCK_BASE, fakeClock } from './helpers/clock.js';
 import { PLAN_FILE, REVIEWS_FILE } from '../src/pipelines/rihua/constants.js';
 import { Ledger } from '../src/pipelines/rihua/ledger.js';
 import {
@@ -29,18 +30,6 @@ import { createPlanNode } from '../src/pipelines/rihua/nodes/plan.js';
 import { runResearch } from '../src/pipelines/rihua/state-machine.js';
 import { type Review, ReviewSchema } from '../src/pipelines/rihua/types.js';
 import { z } from 'zod';
-
-const CLOCK_BASE = 1_700_000_000_000;
-
-function fakeClock(start = CLOCK_BASE): Clock {
-  let current = start;
-  return {
-    now: () => {
-      current += 10;
-      return current;
-    },
-  };
-}
 
 /** 构造一个最小 AssistantMessage（FakeProvider 用，确定性）。 */
 function assistantMessage(content: AssistantMessage['content'], stopReason: AssistantMessage['stopReason'] = 'toolUse'): AssistantMessage {
@@ -414,4 +403,5 @@ function createScoutEnv(rootDir: string): {
   });
   return { clock, blackboard: board, ledger: new Ledger(board, clock) };
 }
+
 
