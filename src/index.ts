@@ -5,6 +5,7 @@
  * 手工跑法：`pnpm dev --topic "洗衣凝珠在年轻家庭市场的产品机会"`。
  * M1-D 把假 Scout 换成真 agent loop；M4 起在此注册 chatbi。
  */
+import { createHash } from 'node:crypto';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { createPlanNode } from './pipelines/rihua/nodes/plan.js';
@@ -23,18 +24,16 @@ function readFlag(argv: readonly string[], flag: string): string | undefined {
   return argv[index + 1];
 }
 
-/** 任务 id 由命题派生：可复现、可读；同一命题重跑即验证续跑（架构 §8.2）。 */
+/** 任务 id = 命题 slug + 命题哈希前 8 位（纪律第 14 章裁决 #13）。 */
 function deriveTaskId(topic: string): string {
-  const normalized = topic.replace(/[^\p{Script=Han}\w]+/gu, '-').replace(/^-|-$/g, '');
-  return normalized.length > 0 ? normalized.slice(0, 40) : 'task';
+  const slug = topic.replace(/[^\p{Script=Han}\w]+/gu, '-').replace(/^-|-$/g, '').slice(0, 40);
+  const digest = createHash('sha1').update(topic).digest('hex').slice(0, 8);
+  return slug.length > 0 ? `${slug}-${digest}` : `task-${digest}`;
 }
 
 export async function bootstrap(argv: readonly string[]): Promise<TaskState | null> {
   const topic = readFlag(argv, '--topic');
-  if (topic === undefined) {
-    process.stderr.write(`${USAGE}\n`);
-    return null;
-  }
+  if (topic === undefined) return null;
 
   const nodes: NodeDefinition[] = [createPlanNode(), createFakeScoutNode()];
   return runResearch({
@@ -53,9 +52,11 @@ function isDirectRun(): boolean {
 
 if (isDirectRun()) {
   const state = await bootstrap(process.argv.slice(2));
-  if (state !== null) {
+  if (state === null) {
+    process.stderr.write(`${USAGE}\n`);
+  } else {
     process.stdout.write(`taskId=${state.taskId} state=${state.state}\n`);
   }
 }
 
-export { runResearch, createPlanNode, createFakeScoutNode };
+export { runResearch, createPlanNode, createFakeScoutNode, deriveTaskId };
