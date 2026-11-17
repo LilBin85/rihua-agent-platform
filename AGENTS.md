@@ -1,0 +1,17 @@
+# 项目约定：rihua-agent-platform
+
+**纪律正文 → [CODING-DISCIPLINE.md](CODING-DISCIPLINE.md)。开工前必读第 1 章（任务包四段式）与第 12 章（阶段门禁），本文件只是指针。**
+
+三条红线（违反即返工）：
+
+1. `src/core/` 零业务逻辑——不出现品类、评论、指标、PRD、广告法等业务词。
+2. `pipelines/rihua` 与 `pipelines/chatbi` 互不 import，只经 `core/` 通信。
+3. 任何"已完成"都必须附证据：命令 + 关键输出，或文件路径 + 行号。无证据不接受。
+
+执行规则：
+
+- 任务包必须含「目标 / 涉及目录 / 验收命令 / 禁止项」，缺一段先问，不许自行补全。
+- 只改白名单内文件；发现白名单外的问题**只报告不修**。
+- **默认最笨的直接实现**：无真实触发路径的防御、不满 3 个用例的抽象、蓝图二期能力的提前实现，一律不做（详见 CODING-DISCIPLINE.md 第 16 章简洁纪律；交付说明须含「已改 / 发现未改 / 砍过什么」三栏）。
+- 设计依据是 [platform-blueprint.md](platform-blueprint.md) 与 [rihua-agent-architecture.md](rihua-agent-architecture.md)；口径冲突以 CODING-DISCIPLINE.md 第 14 章裁决表为准。
+- 当前仓库**尚无脚手架**，不得声称跑过 `pnpm typecheck` 等命令（见 CODING-DISCIPLINE.md 附录 B）。

@@ -1,0 +1,21 @@
+# pnpm 12 的设置落点：package.json 的 pnpm 字段已不再被读取（实测告警）。
+# 依赖安装脚本只放行 esbuild（tsx / vitest 的构建依赖）；另两个包不需要构建，显式拒绝。
+allowBuilds:
+  esbuild: true
+  '@google/genai': false
+  protobufjs: false
+# typescript-eslint 8.73.0 全家族发布于 2026-11-16T17:0xZ，落在 pnpm 默认 24h 的
+# minimumReleaseAge 窗口内（安装时被策略拒绝）。这些版本已在 package.json 精确锁定，
+# 故只对这批精确版本放行，不放宽全局策略。
+minimumReleaseAgeExclude:
+  - '@typescript-eslint/eslint-plugin@8.73.0'
+  - '@typescript-eslint/parser@8.73.0'
+  - '@typescript-eslint/project-service@8.73.0'
+  - '@typescript-eslint/scope-manager@8.73.0'
+  - '@typescript-eslint/tsconfig-utils@8.73.0'
+  - '@typescript-eslint/type-utils@8.73.0'
+  - '@typescript-eslint/types@8.73.0'
+  - '@typescript-eslint/typescript-estree@8.73.0'
+  - '@typescript-eslint/utils@8.73.0'
+  - '@typescript-eslint/visitor-keys@8.73.0'
+  - typescript-eslint@8.73.0

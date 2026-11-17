@@ -1,0 +1,196 @@
+# rihua-agent-platform 总体蓝图与技术选型 v2.1
+
+> 基于 pi 的企业智能体平台：一个编排底座、两个业务应用（产品调研 / 智能问数）
+> 本文是平台级顶层文档；应用一的详细设计见 [rihua-agent-architecture.md](rihua-agent-architecture.md)
+
+| 项 | 内容 |
+|---|---|
+| 文档状态 | v2.1（含 React 定案、意图路由设计、命名定稿） |
+| 技术底座 | pi 1.0+（TypeScript/Node 22.19+） |
+| 调研依据 | 文中各选型均附 2026 年市场证据链接 |
+| 配套文档 | rihua-agent-architecture.md（应用一详细设计） |
+
+---
+
+## 1. 产品定位与最终形态
+
+**一句话**：一个本地 Web 工作台（唯一应用入口），两条业务流水线跑在同一套 agent 编排底座上，用数据证明每一项架构决策。
+
+用户视角 = **一个应用、三个页面**：
+
+| 页面 | 用户操作 | 系统产出 |
+|---|---|---|
+| 产品调研 | 输入调研命题 | 机会点报告 + PRD + 评审记录，结论可溯源 |
+| 智能问数 | 自然语言提问 | 带口径解释与证据的分析答案；歧义时反问澄清 |
+| 运行观测 | 查看 trace/账本/预算 | 每次任务的评测数据、降级事件、引用覆盖率 |
+
+## 2. 仓库布局（简化版：单仓库、单入口、双流水线）
+
+```
+rihua-agent-platform/
+├── src/
+│   ├── index.ts          # 唯一应用入口：注册两条流水线到同一引擎
+│   ├── core/             # 编排底座（M1–M2 内联在 rihua，M3 机械搬运至此，M4 接口修正）
+│   │   ├── state-machine.ts    # 状态机 + 转移守卫
+│   │   ├── blackboard.ts       # 任务目录 / 单写者 / 幂等 / 续跑
+│   │   ├── budget.ts           # 三层预算 + 四级降级阶梯 + 死循环四道闸
+│   │   ├── ledger.ts           # 成本账本 + 事件日志
+│   │   └── clarify.ts          # 人工澄清 checkpoint（通用）
+│   ├── pipelines/
+│   │   ├── rihua/        # 应用一：调研流水线（节点+skills+工具注册）
+│   │   └── chatbi/       # 应用二：问数流水线（同上 + 语义层客户端）
+│   ├── mcp/
+│   │   ├── rihua-data/   # MCP server：评论/竞品/销量
+│   │   └── dw/           # MCP server：指标字典/血缘/受控查询/质量
+│   └── panel/            # 观测面板（React 19 + Vite，SSE ← core 事件总线）
+├── data/                 # 评论数据集 / DuckDB 数仓 / 指标字典 YAML
+├── evals/                # golden 集 + 三档对比 + 问数 50 题回归 + 路由 30 题
+└── docs/                 # 本蓝图 + 应用详细设计 + PRD + 评测报告
+```
+
+**红线**：`core/` 不得出现任何业务逻辑；两条流水线之间不共享业务代码，只共享底座。core 的节奏是"**M3 机械搬运、M4 修正接口**"——M3 只把内联在 rihua 里的编排代码原样搬进 core 目录（不改设计），接口留到 M4 chatbi 接入时由第二个用例修正，不做提前抽象。
+
+---
+
+## 3. 技术选型（2026-11 市场调研后定稿）
+
+### 3.1 技术雷达总览
+
+| 环节 | **采纳** | 备选（为何不选） | 依据 |
+|---|---|---|---|
+| 语言/运行时 | **TypeScript + Node 22.19+** | Python（pi 是 TS 生态，跨语言状态同步得不偿失） | pi 官方要求 Node ≥ 22.19 |
+| Agent 运行时 | **pi-agent-core**（turn 级运行时） | LangGraph.js（见 3.2 专项对比） | 企业实证：[Eleiris 用 pi-agent-core 做调度型 agent 平台](https://github.com/earendil-works/pi/discussions/3337) |
+| 会话/资源层 | **@earendil-works/pi-coding-agent SDK**（`createAgentSession`） | CLI 子进程集成（SDK 进程内更可控） | [pi SDK 文档](https://docs.pi.dev/latest/sdk) |
+| 编排层 | **自写状态机**（core/state-machine） | LangGraph.js / Mastra workflow（图 DSL 与上层编排重复，见 3.2） | 同上实证 + [Anthropic：生产系统多为 workflow](https://www.anthropic.com/research/building-effective-agents) |
+| 工具协议 | **MCP**（pi 内置 `createMcpExtension`，stdio/HTTP） | 直连 SDK 硬编码工具（失去标准化与可替换性） | [pi MCP 文档](https://pi.dev/docs/latest/mcp)；MCP 已是 2026 事实标准 |
+| 批量工具组合 | **Codemode**（pi 内置，JS 沙箱；二期启用，一期 Scout 逐个 tool call 已够） | 多轮逐个 tool call（token 与延迟浪费） | pi 1.0 内置 |
+| 分析型数仓 | **DuckDB**（进程内 OLAP，MIT） | SQLite（OLTP 导向）/ Postgres（重部署） | 嵌入式分析事实标准；湖仓场景可讲 DuckLake |
+| 语义层 | **自建轻量语义层**（YAML 指标字典 → DSL → SQL 编译）+ MCP 暴露 | 裸 NL2SQL（口径漂移、无治理，见 3.3）；Cube Core（Apache 2.0，生产级备选） | [Cube: Semantic Layer for AI Agents (2026)](https://cube.dev/articles/semantic-layer-for-ai-agents-2026) |
+| Schema 校验 | **Zod**（TS 生态事实标准） | 手写校验 / JSON Schema 裸用 | LLM 输出校验的主力方案 |
+| 前端面板 | **React 19 + Vite + TS**（用户选定；面板只消费 RPC/SSE，框架无耦合） | Vue 3（等价可行，弃用原因：用户偏好 React） | React 生态成熟，ChatBI/看板类组件丰富 |
+| 测试/评测 | **Vitest** + 自建 golden-set 评测 harness | Promptfoo / Langfuse（优秀但集成成本大于校招作品收益；思路已吸收：known-answer evals） | [Cube 六项控制之 known-answer evals](https://cube.dev/articles/semantic-layer-for-ai-agents-2026) |
+| 可观测性 | **自建 ledger.jsonl + 事件日志**；OTel 适配二期 | 全量 OpenTelemetry 接入（一期过重；pi 事件流可挂 OTel adapter，接口已预留） | 同上 Eleiris 实证中 OTel 为企业标配方向 |
+| 模型接入 | **pi-ai 统一 API**，分层选型：采集用小模型、推理/写作用 DeepSeek-V3 级 | 全强模型（成本失控） | 成本分层是企业落地核心关切 |
+
+### 3.2 专项对比：为什么编排层自写而不是 LangGraph.js / Mastra
+
+这是本方案最重要的技术决策，有三重证据：
+
+1. **企业实证**（[pi discussions #3337](https://github.com/earendil-works/pi/discussions/3337)，2026-04）：Eleiris AI 评估了 LangGraph.js 与 pi-agent-core，选择后者的决定性理由——"durable orchestration 层在 agent 之上，LangGraph 的 graph DSL + checkpointing 会与之重复/冲突；pi-agent-core 刻意只做 'agent turn'，恰好是 durable-orchestration activity 需要的"。同时认可其 `beforeToolCall/afterToolCall` 钩子（正是我们预算闸与权限矩阵的挂载点）、上下文为纯 JSON 可持久化、TS 小面积极易读。
+2. **框架全景**（[2026 框架对比](https://mastra.ai/blog/best-ai-agent-frameworks)、[LangChain 对比文](https://www.langchain.com/resources/ai-agent-frameworks)）：LangGraph/Mastra/OpenAI Agents SDK/CrewAI 各有生态位，但共同点是**它们解决的是"agent turn 内部"与"托管部署"问题**；我们的编排需求（显式状态机 + blackboard + 预算闸）恰在其上，引入框架只会重复。
+3. **Anthropic 官方建议**（[Building Effective Agents](https://www.anthropic.com/research/building-effective-agents)）：最成功的实现往往不用复杂框架，而是简单可组合的模式；用框架的前提是理解底层代码。我们的自写编排约 300–500 行，每一行可答辩。
+
+> 面试话术："我评估过 LangGraph.js 和 Mastra，选了自写编排——不是因为它们不好，而是我的编排层在 agent 之上，图 DSL 的 checkpoint 语义会和我的 blackboard 续跑语义打架。这个取舍有企业团队在 pi 社区公开过同样的结论。"
+
+### 3.3 专项设计：智能问数的语义层（对齐 2026 主流模式）
+
+调研结论：**"语义层 + MCP + compile-time governance + known-answer evals" 是 2026 年 analytics agent 的事实标准模式**（[Cube 2026 指南](https://cube.dev/articles/semantic-layer-for-ai-agents-2026)，Brex 等企业生产验证）。本作品完整采纳该模式，用轻量自建实现：
+
+1. **指标定义在 prompt 之外**：YAML 指标字典（指标/维度/join path/时间行为），数据"团队"（=作者本人）拥有并版本化；
+2. **agent 只做选择不做发明**：问数 Agent 经 MCP `search_metrics` 发现 certified 指标，按名构造结构化查询请求，**不写裸 SQL**；
+3. **编译期治理（compile-time governance）**：角色/范围约束在 DSL→SQL 编译期注入（演示用单角色，但机制真实实现），不走事后过滤——这是"能放进生产"与"聪明 demo"的分界线；
+4. **答案必须带证据**：返回结果附指标定义、过滤条件、时间范围、query id，可复算；
+5. **known-answer evals**：50 题标注集含歧义表述、空结果、越权题——对齐 Cube 提出的六项控制。
+
+生产级备选：Cube Core（Apache 2.0 开源，自带 MCP server 与预聚合缓存）或 dbt Semantic Layer（MetricFlow）。文档中明确标注：本作品自建语义层是为了讲清原理，生产环境应采用上述成熟件——这句话本身就是面试加分项。
+
+### 3.4 技术趋势对齐清单（这套选型为什么"不过时"）
+
+- ✅ **MCP 作为工具协议**：2026 事实标准，pi 内置支持（含 Codemode / tool_search 延迟加载）
+- ✅ **durable orchestration 在上、agent turn 在下**：与 Eleiris 等企业架构同构
+- ✅ **语义层 + compile-time governance**：analytics agent 主流模式
+- ✅ **workflow 为主、agent loop 按需**：Anthropic 生产经验
+- ✅ **known-answer evals / 评测驱动**：业界共识（agent 工程化核心）
+- ✅ **嵌入式 OLAP（DuckDB）**：AI 时代分析底座趋势（DuckLake 进一步补湖仓叙事）
+- ⏸️ 暂缓观察（明确不入一期）：A2A/ACP 等 agent 间协议（[综述](https://arxiv.org/pdf/2505.02279)——单编排器场景 MCP 已足够）、多租户行级权限全量实现、全量 OTel 接入
+
+---
+
+## 4. 架构总览（四层，两个应用共用）
+
+```
+┌────────────────────────────────────────────────────────────┐
+│ ① 控制层 Workflow（自写状态机，core/state-machine）           │
+│    rihua: Plan→Scout→Analyst→Designer→Critic(条件边≤2轮)     │
+│    chatbi: 理解→口径匹配→[CLARIFYING]→查询→校验→作答          │
+├────────────────────────────────────────────────────────────┤
+│ ② 执行层（pi-agent-core / pi SDK AgentSession）              │
+│    agent loop 仅用于开放式节点（Scout / 问数 Agent）           │
+│    beforeToolCall/afterToolCall 钩子 = 预算闸 + 权限矩阵挂载点 │
+│    function calling 统一协议：原生 tool / MCP tool / Codemode │
+├────────────────────────────────────────────────────────────┤
+│ ③ 知识层 Skills（编排层显式注入，progressive disclosure）      │
+│    rihua: 品类/方法论/PRD规范/广告法                          │
+│    chatbi: 指标口径知识/行业分析套路                          │
+├────────────────────────────────────────────────────────────┤
+│ ④ 数据/工具层                                                │
+│    MCP: mcp-rihua-data / mcp-dw(语义层+治理) / web-search     │
+│    数据: 评论 JSONL / DuckDB 星型模型 / 指标字典 YAML         │
+├────────────────────────────────────────────────────────────┤
+│ ⑤ 状态层 blackboard（任务目录/幂等/续跑/ledger/降级）          │
+└────────────────────────────────────────────────────────────┘
+```
+
+边界容错（死循环四道闸、预算降级阶梯、LLM/MCP 故障处置、数据边界、PII 脱敏）沿用 rihua-agent-architecture.md 第 9 章，两个应用通用，不再重复维护。
+
+### 4.1 意图识别与应用级路由（core/routing.ts，harness 层）
+
+意图识别分**两层**，放置原则："路由"是 pipeline 无关的基础设施 → harness；"语义理解"是业务判断 → 各流水线节点内。
+
+**第一层：应用级路由（harness 的 ROUTING 状态）** —— 统一智能输入框用；三个标签页的显式入口**不走识别**（确定性优先，演示永远可靠）。
+
+```
+INPUT → ROUTING ─┬─ research → rihua 流水线
+                 ├─ chatbi   → chatbi 流水线
+                 ├─ uncertain → 通用 CLARIFYING（出选项反问）
+                 └─ out_of_scope → 礼貌拒绝 + 能力说明
+```
+
+实现（三级递进，成本递增）：
+
+1. **关键词预过滤**（零成本、确定性）：命中"调研/机会点/PRD"→ research；命中"多少/为什么/环比/趋势"→ chatbi；命中且唯一即直接分发；
+2. **LLM 单次分类**（预过滤不唯一时触发）：cheap 快模型 + Zod 结构化输出 `{intent, confidence, reasoning}` + few-shot 示例；置信阈值 0.7；
+3. **低置信 → CLARIFYING**：给用户两个选项而不是瞎猜——反问也是产品体验的一部分。
+
+边界处理：混合命题（"调研一下华南销量下滑背后的产品机会"）→ 路由到 research，由其 Plan 节点声明需引用问数结论（二期打通跨流水线引用，一期仅声明 gap）；路由决策（含 confidence 与 reasoning）写事件总线，面板展示"为什么分发到这里"——路由可视化本身是演示亮点。
+
+**评测**：30 条标注 route 集（含歧义/混合/越界题），路由准确率进评测报告。
+
+**第二层：任务级语义理解（各流水线节点内，已在设计中）**——chatbi 的 UNDERSTANDING/METRIC_MATCHING（识别涉及哪些指标/维度/时间范围，置信度低进 CLARIFYING）；rihua 的 Plan 节点（命题范畴/品类/受众解析）。这一层不属于 harness，因为其判断标准是业务知识（指标字典、品类结构），换了业务就要换。
+
+## 5. 应用二（chatbi）流水线状态机
+
+```
+ASKED → UNDERSTANDING → METRIC_MATCHING ─┬─ 置信度高 → QUERYING → VALIDATING → ANSWERING → DONE
+                                         └─ 置信度低 → CLARIFYING（出选项等用户）──┘
+QUERYING ↔ SELF_CORRECT（结果合理性检查不过：量纲/空值/环比突变，≤3 轮）
+任意态 → FAILED（预算/超时/不可恢复）→ 带 evidence 缺口声明的降级答案
+```
+
+- **VALIDATING（区别于裸 NL2SQL 的核心）**：代码检查结果合理性（行数、量纲、同环比突变阈值），不过则带结构化原因自纠错；
+- **ANSWERING**：答案 = 数字 + 口径解释 + 证据链（指标定义/filters/query id）+ 归因仅标"假设"（无维度查询支撑时不给因果结论——Cube 六项控制之 6）；
+- 口径裁决 Agent（LLM 节点）：同一指标多口径时输出裁决建议 + 审计记录。
+
+## 6. 路线图（阶段制 M1–M6，门禁=验收标准，非日历时间）
+
+> 开发方式：全程由编码 agent 执行，人工只做阶段门禁验收。阶段顺序与依赖不变，时长弹性——**验收标准全绿才进下一阶段**，卡住就做减法而不是延期。每阶段对编码 agent 是一组可独立验收的任务包（目标 + 涉及目录 + 验收命令），做完一个包人工验收一次，避免无人审查的连续大改。
+
+| 阶段 | 里程碑（编码 agent 任务包） | 门禁验收 |
+|---|---|---|
+| M1 | rihua 主线（编排内联）+ mcp-rihua-data + Scout | 命题→采集落库，续跑可用 |
+| M2 | rihua 全链路 + skills + 返工循环 | 完整报告一次跑通 |
+| M3 | 三档评测 + **core 机械搬运**（原样搬进 core 目录，不改接口；接口修正留给 M4 chatbi 接入时） | 评测表成型 |
+| M4 | chatbi：DuckDB 建模 + 语义层 YAML→SQL 编译 + mcp-dw + 问数 Agent（顺带修正 core 接口） | 50 题首跑 |
+| M5 | 澄清/自纠错/口径裁决 + panel（React 19, SSE） | 双应用面板可跑 |
+| M6 | 评测报告 + PRD/文档 + 演示视频 + 简历话术 | 求职交付物齐 |
+
+**减法红线**：M3 结束（三档评测完成时）rihua 未达标则砍 panel 保评测；评测数据 > 一切架构叙事。每个阶段完成即处于"可演示状态"（任何阶段停下都能拿去面试）。
+
+## 7. 风险与备选
+
+| 风险 | 应对 |
+|---|---|
+| pi 1.0+ API 快速演进（社区反馈文档滞后） | 开工锁版本；只依赖 SDK 公开面（createAgentSession/自定义 tools/扩展工厂）；订阅仓库 release notes |
+| 自建语义层 SQL 编译出错 | 编译器单测覆盖 join/聚合/时间行为三类用例；保底路径：结构化请求失败时降级为"只答 certified 指标的预计算视图" |
+| 问数准确率不达标 | 已内置三重手段（语义层约束/自纠错/澄清）；评测如实报告基线 vs 语义层对比 |
+| 工期失控 | 二期清单已锁定：OTel、Codemode、A2A、多租户全量、跨流水线引用 |

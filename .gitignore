@@ -1,0 +1,7 @@
+node_modules/
+tasks/
+.env*
+!.env.example
+*.duckdb
+.tmp/
+coverage/
