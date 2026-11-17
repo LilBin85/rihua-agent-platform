@@ -11,6 +11,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { listReviews as queryReviews } from './mcp/rihua-data/data-source.js';
 import {
+  createDryRunProvider,
   createZhipuProvider,
   loadZhipuConfig,
   ProviderNotConfiguredError,
@@ -23,7 +24,9 @@ import type { TaskState } from './pipelines/rihua/types.js';
 /** 运行期产物统一落在仓库根的 tasks/（R-LAY-05）。 */
 const TASKS_DIR = 'tasks';
 
-const USAGE = '用法：pnpm dev --topic "<调研命题>" [--task-id <id>]';
+const USAGE =
+  '用法：pnpm dev --topic "<调研命题>" [--task-id <id>] [--dry-run]\n' +
+  '  --dry-run  用确定性 provider 跑通链路，不调用真实模型、零成本';
 
 function readFlag(argv: readonly string[], flag: string): string | undefined {
   const index = argv.indexOf(flag);
@@ -61,8 +64,11 @@ export async function bootstrap(argv: readonly string[]): Promise<TaskState | nu
   // 空命题在 CLI 层直接拒绝：不再让下游 Zod 校验兜底后留下空任务目录
   if (topic === undefined || topic.trim().length === 0) return null;
 
-  loadLocalEnv();
-  const provider = createZhipuProvider(loadZhipuConfig(process.env));
+  // --dry-run：用确定性 provider 跑通链路，不联网、零成本（门禁演示与自检用）
+  const dryRun = argv.includes('--dry-run');
+  if (!dryRun) loadLocalEnv();
+  const provider = dryRun ? createDryRunProvider() : createZhipuProvider(loadZhipuConfig(process.env));
+
   const nodes: NodeDefinition[] = [
     createPlanNode(),
     createScoutNode({ provider, toolset: createDatasetToolset() }),

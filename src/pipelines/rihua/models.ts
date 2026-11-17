@@ -14,9 +14,10 @@ import { openAICompletionsApi } from '@earendil-works/pi-ai/compat';
 /**
  * 模型档位与 provider 装配（R-TYP-05：具体 model id 只出现在本文件）。
  *
- * 本阶段（M1-D）事实：
  * - provider 为智谱（Zhipu GLM），按量计费端点，base URL 从环境变量读（R-ENV-03）
- * - 两档同用 `glm-5.3-flash`，靠思考强度区分（用户决策：个人开发期先用 flash，后续再换）
+ * - strong = glm-5.3（思考 high），cheap = glm-5.3-flash（思考 low）：对应架构 §2 的
+ *   「采集用便宜模型、分析产出用强模型」成本分层
+ * - 另提供 dry-run provider：不联网、零成本，用于门禁演示与链路自检
  */
 
 export type ModelTier = 'strong' | 'cheap';
@@ -45,11 +46,12 @@ export const CNY_PRICE_PER_MILLION_TOKENS: Record<
 };
 
 /**
- * 档位 → 模型映射（用户决策：两档都用 glm-5.3-flash，仅思考强度不同）。
- * 后续要恢复「采集用小模型 / 分析用大模型」的分层叙事，只改这里。
+ * 档位 → 模型映射（R-TYP-05：具体 model id 只在这里出现）。
+ * 与架构 §2 的分层一致：采集用便宜快模型（cheap），分析与产出用强模型（strong）。
+ * Scout 固定走 cheap；M2 的 Analyst/Designer/Critic 走 strong。
  */
 export const TIER_CONFIG: Record<ModelTier, TierConfig> = {
-  strong: { modelId: 'glm-5.3-flash', reasoning: 'high' },
+  strong: { modelId: 'glm-5.3', reasoning: 'high' },
   cheap: { modelId: 'glm-5.3-flash', reasoning: 'low' },
 };
 
@@ -176,6 +178,111 @@ export function createZhipuProvider(config: ZhipuConfig): ScoutProvider {
         tokens: message.usage.totalTokens,
         costCNY: calculateCost(model, message.usage).total,
       };
+    },
+  };
+}
+
+// ---------------------------------------------------------------------------
+// dry-run provider：不联网、零成本，用于门禁演示与链路自检（--dry-run）
+// ---------------------------------------------------------------------------
+
+/** 取一条消息里的纯文本（三种 role 的 content 形态不同，统一成 string）。 */
+function messageText(message: Message): string {
+  if (message.role === 'toolResult' || message.role === 'assistant') {
+    return message.content.flatMap((block) => (block.type === 'text' ? [block.text] : [])).join('\n');
+  }
+  const content = message.content;
+  return typeof content === 'string'
+    ? content
+    : content.flatMap((block) => (block.type === 'text' ? [block.text] : [])).join('\n');
+}
+
+/** Scout 的首条用户消息固定含「品类：X；」，dry-run 从它取品类，避免硬编码业务值。 */
+function extractCategory(messages: Message[]): string {
+  for (const message of messages) {
+    if (message.role !== 'user') continue;
+    const matched = /品类：([^；\n]+)/.exec(messageText(message));
+    if (matched?.[1] !== undefined) return matched[1].trim();
+  }
+  return '';
+}
+
+/** 从最近一条 toolResult 里取 list_reviews 返回的 sourceId，dry-run 用它构造 save_batch。 */
+function extractSourceIds(messages: Message[]): string[] {
+  for (let index = messages.length - 1; index >= 0; index -= 1) {
+    const message = messages[index];
+    if (message === undefined || message.role !== 'toolResult') continue;
+    let parsed: unknown;
+    try {
+      parsed = JSON.parse(messageText(message));
+    } catch {
+      continue; // 不是 JSON（例如错误提示文本），换上一条继续找
+    }
+    if (typeof parsed !== 'object' || parsed === null || !('items' in parsed)) continue;
+    const items = (parsed as { items?: unknown }).items;
+    if (!Array.isArray(items)) continue;
+    return items.flatMap((item) => {
+      if (typeof item !== 'object' || item === null || !('sourceId' in item)) return [];
+      return [String((item as { sourceId: unknown }).sourceId)];
+    });
+  }
+  return [];
+}
+
+const DRY_RUN_USAGE = {
+  input: 0,
+  output: 0,
+  cacheRead: 0,
+  cacheWrite: 0,
+  totalTokens: 0,
+  cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 },
+} as const;
+
+/**
+ * 确定性 provider：两轮工具调用 + 一轮收尾，全程零 tokens、零成本。
+ * 只用于 `pnpm dev --dry-run` 与链路自检，不代表真实模型行为。
+ */
+export function createDryRunProvider(): ScoutProvider {
+  const complete = (
+    content: AssistantMessage['content'],
+    stopReason: AssistantMessage['stopReason'] = 'toolUse',
+  ): ScoutCompletion => ({
+    message: {
+      role: 'assistant',
+      content,
+      api: 'openai-completions',
+      provider: 'dry-run',
+      model: 'dry-run',
+      usage: DRY_RUN_USAGE,
+      stopReason,
+      timestamp: Date.now(),
+    },
+    tokens: 0,
+    costCNY: 0,
+  });
+
+  return {
+    name: 'dry-run',
+    async chat({ messages }: ScoutChatRequest): Promise<ScoutCompletion> {
+      const round = messages.filter((message) => message.role === 'assistant').length + 1;
+
+      if (round === 1) {
+        return complete([
+          { type: 'toolCall', id: 'dry-run-list', name: 'list_reviews', arguments: { category: extractCategory(messages), limit: 50, offset: 0 } },
+        ]);
+      }
+      if (round === 2) {
+        const ids = extractSourceIds(messages).slice(0, 5);
+        if (ids.length > 0) {
+          return complete([
+            { type: 'toolCall', id: 'dry-run-save', name: 'save_batch', arguments: { sourceIds: ids } },
+          ]);
+        }
+      }
+      return complete(
+        [{ type: 'text', text: '[dry-run] 采集完成，本次未调用任何真实模型。' }],
+        'stop',
+      );
     },
   };
 }

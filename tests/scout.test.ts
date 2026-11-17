@@ -7,8 +7,11 @@ import { Blackboard, type Clock } from '../src/pipelines/rihua/blackboard.js';
 import { PLAN_FILE, REVIEWS_FILE } from '../src/pipelines/rihua/constants.js';
 import { Ledger } from '../src/pipelines/rihua/ledger.js';
 import {
+  CNY_PRICE_PER_MILLION_TOKENS,
+  createDryRunProvider,
   loadZhipuConfig,
   ProviderNotConfiguredError,
+  TIER_CONFIG,
   ZHIPU_API_KEY_ENV,
   ZHIPU_BASE_URL_ENV,
   type ScoutChatRequest,
@@ -315,6 +318,56 @@ describe('Scout × FakeProvider 端到端（命题 → 采集 → reviews.jsonl�
     const raw = Blackboard.open(rootDir, 'task-2', fakeClock()).readJsonl('scout', REVIEWS_FILE);
     expect(raw).toEqual([]);
     expect(state.checkpoints.scout?.usage.toolCalls).toBe(0);
+  });
+});
+
+describe('models：档位表与 dry-run provider', () => {
+  it('档位映射符合成本分层：strong=glm-5.3（贵）、cheap=glm-5.3-flash（便宜）', () => {
+    expect(TIER_CONFIG.strong.modelId).toBe('glm-5.3');
+    expect(TIER_CONFIG.cheap.modelId).toBe('glm-5.3-flash');
+    expect(TIER_CONFIG.strong.modelId).not.toBe(TIER_CONFIG.cheap.modelId);
+  });
+
+  it('每个档位引用的模型都有人民币价目表（防止新增模型漏定价）', () => {
+    for (const tier of Object.values(TIER_CONFIG)) {
+      const price = CNY_PRICE_PER_MILLION_TOKENS[tier.modelId];
+      expect(price.input).toBeGreaterThan(0);
+      expect(price.output).toBeGreaterThan(0);
+    }
+  });
+
+  it('强模型单价高于便宜模型（成本分层的前提）', () => {
+    const strong = CNY_PRICE_PER_MILLION_TOKENS[TIER_CONFIG.strong.modelId];
+    const cheap = CNY_PRICE_PER_MILLION_TOKENS[TIER_CONFIG.cheap.modelId];
+    expect(strong.input).toBeGreaterThan(cheap.input);
+  });
+
+  it('dry-run provider 零成本跑完两轮工具调用并产出评论', async () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'rihua-dry-'));
+    try {
+      const env = createScoutEnv(dir);
+      const output = await createScoutNode({
+        provider: createDryRunProvider(),
+        toolset: createFakeToolset(),
+      }).run({
+        taskId: 'task-1',
+        topic: '洗衣凝珠在年轻家庭市场的产品机会',
+        round: 1,
+        blackboard: env.blackboard,
+        ledger: env.ledger,
+        clock: env.clock,
+      });
+
+      const collected = z.array(ReviewSchema).parse(output.data);
+      expect(collected.length).toBe(5);
+      expect(output.status).toBe('ok');
+      // 全程零 tokens / 零成本
+      expect(output.usage.tokens).toBe(0);
+      expect(output.usage.costCNY).toBe(0);
+      expect(output.usage.toolCalls).toBe(2);
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
   });
 });
 
