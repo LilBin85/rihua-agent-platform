@@ -2,6 +2,7 @@ import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js';
 import { createRihuaDataServer } from '../src/mcp/rihua-data/server.js';
+import { getManifest, loadDataset } from '../src/mcp/rihua-data/data-source.js';
 import type { CompetitorSpec, QueryResult, Review, SalesPoint } from '../src/mcp/rihua-data/types.js';
 
 /**
@@ -60,6 +61,30 @@ describe('mcp-rihua-data 工具清单', () => {
   });
 });
 
+describe('数据集自检：manifest 不得与实际文件漂移（R-DAT-02）', () => {
+  it('manifest 声明的条数与实际加载条数一致', () => {
+    const manifest = getManifest();
+    const actual = loadDataset();
+    const declared = (name: string) =>
+      manifest.files.find((file) => file.name === name)?.records;
+
+    expect(declared('reviews.jsonl')).toBe(actual.reviews.length);
+    expect(declared('competitor-specs.json')).toBe(actual.specs.length);
+    expect(declared('sales-trend.json')).toBe(actual.trend.length);
+  });
+
+  it('manifest 的星级分布与实际评论一致', () => {
+    const manifest = getManifest();
+    const actual = loadDataset();
+    const counted: Record<string, number> = {};
+    for (const review of actual.reviews) {
+      const key = String(review.rating);
+      counted[key] = (counted[key] ?? 0) + 1;
+    }
+    expect(counted).toEqual(manifest.coverage.ratingDistribution);
+  });
+});
+
 describe('工具 1：list_reviews', () => {
   it('按品类返回分页结果，每条带 sourceId', async () => {
     const result = (await callTool('list_reviews', {
@@ -68,7 +93,7 @@ describe('工具 1：list_reviews', () => {
       offset: 0,
     })) as QueryResult<Review>;
 
-    expect(result.total).toBe(30);
+    expect(result.total).toBe(120);
     expect(result.items).toHaveLength(5);
     for (const review of result.items) {
       expect(review.sourceId).toMatch(/^(jd|tmall)-2024-\d{4}$/);
@@ -95,7 +120,7 @@ describe('工具 1：list_reviews', () => {
       limit: 50,
       offset: 0,
     })) as QueryResult<Review>;
-    expect(jdOnly.total).toBe(15);
+    expect(jdOnly.total).toBe(60);
     expect(jdOnly.items.every((review) => review.platform === 'jd')).toBe(true);
   });
 

@@ -6,6 +6,7 @@ import {
   type CompetitorSpec,
   CompetitorSpecSchema,
   type DatasetManifest,
+  DatasetManifestSchema,
   type QueryResult,
   type Review,
   ReviewSchema,
@@ -52,15 +53,7 @@ export function loadDataset(dataDir: string = DEFAULT_DATA_DIR): {
     trend: readJsonFile(path.join(dataDir, 'sales-trend.json'), z.array(SalesPointSchema)),
     manifest: readJsonFile(
       path.join(dataDir, 'dataset-manifest.json'),
-      z.object({
-        datasetName: z.string(),
-        source: z.string(),
-        isSynthetic: z.boolean(),
-        generatedAt: z.string(),
-        files: z.array(z.object({ name: z.string(), records: z.number() })),
-        coverage: z.record(z.string(), z.array(z.string())),
-        notes: z.array(z.string()),
-      }),
+      DatasetManifestSchema,
     ),
   };
 }

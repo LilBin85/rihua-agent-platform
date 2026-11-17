@@ -45,10 +45,23 @@ export interface QueryResult<T> {
   note?: string;
 }
 
-export interface DatasetManifest {
-  datasetName: string;
-  source: string;
-  isSynthetic: boolean;
-  generatedAt: string;
-  notes: string[];
-}
+/**
+ * 数据集声明（R-DAT-02）。
+ * 用 Zod 声明而不是手写 interface：R-TYP-02 要求类型一律由 z.infer 派生。
+ */
+export const DatasetManifestSchema = z.object({
+  datasetName: z.string().min(1),
+  source: z.string().min(1),
+  isSynthetic: z.boolean(),
+  generatedAt: z.string().min(1),
+  files: z.array(z.object({ name: z.string().min(1), records: z.number().int().nonnegative() })),
+  coverage: z.object({
+    categories: z.array(z.string()),
+    platforms: z.array(z.string()),
+    regions: z.array(z.string()),
+    months: z.array(z.string()),
+    ratingDistribution: z.record(z.string(), z.number()),
+  }),
+  notes: z.array(z.string()),
+});
+export type DatasetManifest = z.infer<typeof DatasetManifestSchema>;

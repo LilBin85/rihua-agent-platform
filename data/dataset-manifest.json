@@ -4,18 +4,20 @@
   "isSynthetic": true,
   "generatedAt": "2026-11-18",
   "files": [
-    { "name": "reviews.jsonl", "records": 40, "fields": ["sourceId", "platform", "category", "rating", "text"] },
+    { "name": "reviews.jsonl", "records": 200, "fields": ["sourceId", "platform", "category", "rating", "text"] },
     { "name": "competitor-specs.json", "records": 6, "fields": ["sku", "brand", "title", "netWeightG", "unitPriceCNY", "formula", "keyClaims"] },
     { "name": "sales-trend.json", "records": 48, "fields": ["sku", "region", "month", "units"] }
   ],
   "coverage": {
-    "categories": ["洗衣凝珠", "洗衣液"],
+    "categories": ["洗衣凝珠", "洗衣液", "衣物柔顺剂"],
     "platforms": ["jd", "tmall"],
     "regions": ["华东", "华南"],
-    "months": ["2026-06", "2026-07", "2026-08", "2026-09", "2026-10", "2026-11"]
+    "months": ["2026-06", "2026-07", "2026-08", "2026-09", "2026-10", "2026-11"],
+    "ratingDistribution": { "5": 65, "4": 64, "3": 38, "2": 25, "1": 8 }
   },
   "notes": [
     "全部数据为模拟数据，仅用于演示 mcp-rihua-data 的只读查询能力（R-DAT-02）",
+    "评论文本为原创撰写，未复制任何平台的真实用户评论原文；撰写前参考了公开报道中的常见痛点（外膜溶解、单颗克重、单次成本、留香强度、包装与儿童安全、深色衣物残留等）",
     "sales-trend.json 的销量数字为模拟值，不代表任何真实销售",
     "接入真实数据源属后续阶段，本数据集不承担真实性声明"
   ]
