@@ -5,7 +5,7 @@
 
 | 项 | 内容 |
 |---|---|
-| 文档状态 | v1.6（M1 门禁同步：回填裁决 #7、增裁决 #16、精简 -78 行后校正口径） |
+| 文档状态 | v1.7（M1 门禁通过：勾选 M1 清单八项） |
 | 适用范围 | 全仓库、全阶段（M1–M6）；脚手架落地后回填附录 B |
 | 上位文档 | `platform-blueprint.md`（平台级）、`rihua-agent-architecture.md`（应用一） |
 | 规则编号 | `R-<域>-<序号>`；域：ENV/FLOW/LAY/TYP/NOD/BUD/ERR/OBS/TST/DAT/DOC/EXC/SIM/CHG |
@@ -203,14 +203,16 @@
 > **M1 证据归档**：逐条证据与偏差登记见 `docs/M1-gate-report.md`。下列 checkbox 由验收人签字时勾选；未经签字不提前勾。
 
 ### M1 — rihua 主线（编排内联）+ mcp-rihua-data + Scout
-- [ ] `node -v` ≥ 22.19，`package.json` 声明 engines，单一 lockfile 已提交（R-ENV-01/02/05）
-- [ ] 状态机骨架跑通：命题 → plan.json → COLLECTING → `tasks/{task_id}/raw/reviews.jsonl` 落库
-- [ ] 断点续跑演示：中断后重入，已完成节点不重跑，Scout 从已保存 batch 续采
-- [ ] ledger 已工作：一次任务的 LLM/tool 调用数与 ledger 行数一致（R-BUD-01）
-- [ ] 幂等键 `task_id+node+round` 生效：重复执行同一节点直接复用产出
-- [ ] mcp-rihua-data 三个工具可调用，返回带 `sourceId`，server 只读
-- [ ] Scout 四道闸至少 2 道可用（15 轮上限 + 边际收益），并有对应单测
-- [ ] `core/` 尚无业务词，跨流水线 import 为零（R-LAY-01/02）
+
+> **状态：已通过（2026-11-18）**。证据归档 `docs/M1-gate-report.md`；本清单 8 项经验收人确认后勾选。
+- [x] `node -v` ≥ 22.19，`package.json` 声明 engines，单一 lockfile 已提交（R-ENV-01/02/05）
+- [x] 状态机骨架跑通：命题 → plan.json → COLLECTING → `tasks/{task_id}/raw/reviews.jsonl` 落库
+- [x] 断点续跑演示：中断后重入，已完成节点不重跑，Scout 从已保存 batch 续采
+- [x] ledger 已工作：一次任务的 LLM/tool 调用数与 ledger 行数一致（R-BUD-01）
+- [x] 幂等键 `task_id+node+round` 生效：重复执行同一节点直接复用产出
+- [x] mcp-rihua-data 三个工具可调用，返回带 `sourceId`，server 只读
+- [x] Scout 四道闸至少 2 道可用（15 轮上限 + 边际收益），并有对应单测
+- [x] `core/` 尚无业务词，跨流水线 import 为零（R-LAY-01/02）
 
 ### M2 — rihua 全链路 + skills + 返工循环
 - [ ] 命题 → 完整报告链路一次跑通（insights → prd → review-report → final-report）
@@ -297,7 +299,7 @@
 | R-CHG-01 | 本文件由人工批准修改；agent 只能提出"加哪一条、为什么"，不得直接改（与全局约定一致） | 纪律若可被执行者私自放宽就失效 | 修改记录是否先有提议再有批准 |
 | R-CHG-02 | 每次修改升版本号并在文首更新状态行；破坏性改动（删规则/改判据）升大版本 | 让评审知道依据哪一版 | 文首状态行与最新改动是否对应 |
 | R-CHG-03 | 每个阶段门禁时做一次"纪律 vs 仓库现状"对齐，漂移项按第 13 章登记 | 防止纪律腐化成装饰 | 门禁清单末项是否含对齐动作 |
-| R-CHG-04 | 本文件超过 400 行时拆分：共性纪律留此，前端/评测分册另立 | 单文件超过一屏半即不可读 | 行数统计（当前 354 行） |
+| R-CHG-04 | 本文件超过 400 行时拆分：共性纪律留此，前端/评测分册另立 | 单文件超过一屏半即不可读 | 行数统计（当前 356 行） |
 
 ---
 
