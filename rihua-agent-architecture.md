@@ -63,11 +63,13 @@
 
 模型选型（经 pi-ai 统一接入，按节点分配）：
 
-| 节点 | 模型档位 | 理由 |
-|---|---|---|
-| Plan / Orchestrator | 强（DeepSeek-V3 级） | 拆解质量决定全局 |
-| Scout | 便宜快（DeepSeek-V3-lite / 小参数模型） | 长上下文机械任务，占 80% token 量 |
-| Analyst / Designer / Critic | 强 | 需要推理与专业写作 |
+| 节点 | 模型档位 | 具体模型（M1-D 落地） | 理由 |
+|---|---|---|---|
+| Plan / Orchestrator | 强 | `glm-5.3`（思考 high） | 拆解质量决定全局 |
+| Scout | 便宜快 | `glm-5.3-flash`（思考 low） | 长上下文机械任务，占 80% token 量 |
+| Analyst / Designer / Critic | 强 | `glm-5.3`（思考 high） | 需要推理与专业写作 |
+
+> provider 为智谱 GLM（按量计费，OpenAI 兼容端点），档位到模型 id 的映射只出现在 `src/pipelines/rihua/models.ts`（R-TYP-05）；人民币价目表同文件集中维护。具体选型依据见纪律第 14 章裁决 #7。
 
 ---
 
@@ -175,6 +177,8 @@ interface NodeOutput<T> {
 
 **Loop 守卫**：通过 pi extension 拦截每次 tool call——计数、扣预算、校验参数 schema；超限直接返回终止信号给模型（"预算已耗尽，请汇总现有数据并结束"），**给模型优雅收尾的机会而不是硬杀**。
 
+> **M1-D 落地范围**：只实现 `list_reviews`（数据经装配层从 `mcp-rihua-data` 的数据模块注入）与 `save_batch`（落 `raw/reviews.jsonl`，按 sourceId 去重）。`web_search`、`clean_text`、`dedupe_reviews` 分别属 M1-D 禁止项与 M2 范围。工具参数用 Zod 校验；节点不直接 import `mcp/`，避免 pipelines → mcp 的反向耦合。
+
 **Codemode（二期）**：把"拉取→清洗→去重→入库"串成 JS 沙箱脚本一次执行，减少 tool call 往返。
 
 ### 5.2 Analyst / Designer / Critic（LLM 节点 + 代码节点）
@@ -270,12 +274,14 @@ tasks/{task_id}/
 
 ### 9.1 死循环防护（四道闸）
 
-| # | 闸门 | 参数 | 触发动作 |
-|---|---|---|---|
-| 1 | agent loop 轮次上限 | Scout ≤ 15 轮 | 通知模型汇总收尾，输出已有数据 |
-| 2 | 返工循环上限 | Designer↔Critic ≤ 2 轮 | degraded 输出 + 评审意见附录 |
-| 3 | 边际收益检测 | 连续 3 轮新增 < 5% | 提前终止采集 |
-| 4 | 全局 wallclock | ≤ 15 分钟 | 跳过剩余节点，FINALIZING 兜底 |
+| # | 闸门 | 参数 | 触发动作 | M1 状态 |
+|---|---|---|---|---|
+| 1 | agent loop 轮次上限 | Scout ≤ 15 轮 | 通知模型汇总收尾，输出已有数据 | ✅ 已实现（+1 个收尾回合） |
+| 2 | 返工循环上限 | Designer↔Critic ≤ 2 轮 | degraded 输出 + 评审意见附录 | ⏳ M2 |
+| 3 | 边际收益检测 | 连续 3 轮新增 < 5% | 提前终止采集 | ✅ 已实现 |
+| 4 | 全局 wallclock | ≤ 15 分钟 | 跳过剩余节点，FINALIZING 兜底 | ✅ 已实现（状态机守卫；M1 无 FINALIZING，转 FAILED 并记 gap） |
+
+> M1-D 的任务包只要求"四道闸至少 2 道"，实际落了 3 道；闸 2 依赖 Designer/Critic，随 M2 返工循环一起做。闸门阈值集中在 `nodes/scout.ts` 顶部导出（R-NOD-06），预算常量在 `constants.ts`。
 
 兜底原则：**任何异常路径都必须产出"带降级标注的部分报告"**，绝不静默返回空。报告头声明 `status: degraded` 与缺口清单。
 
@@ -391,5 +397,5 @@ tasks/{task_id}/
 |---|---|
 | 概念堆砌、做不完 | Codemode、合规 MCP 均为二期；面板由平台蓝图 M5 承接（可砍项）；先保 M1–M2 主线 |
 | 评测工作量失控 | golden 集固定 20 条，人工评分只做一轮 |
-| 数据集说服力不足 | 手工补采 200+ 条真实评论（半天工作量），来源与规模在报告中透明声明 |
+| 数据集说服力不足 | **M1 已落地口径**：200 条手写模拟评论（原创撰写、未复制任何平台原文），来源与规模在 `data/dataset-manifest.json` 与 README 声明；真实数据采集属后续可选动作，见纪律第 14 章裁决 #16 |
 | pi 版本变动 | 锁定版本 + 只依赖 SDK 公开接口（agent-core / durable / MCP 配置），不碰内部 API |

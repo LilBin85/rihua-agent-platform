@@ -70,7 +70,7 @@ rihua-agent-platform/
 | 前端面板 | **React 19 + Vite + TS**（用户选定；面板只消费 RPC/SSE，框架无耦合） | Vue 3（等价可行，弃用原因：用户偏好 React） | React 生态成熟，ChatBI/看板类组件丰富 |
 | 测试/评测 | **Vitest** + 自建 golden-set 评测 harness | Promptfoo / Langfuse（优秀但集成成本大于校招作品收益；思路已吸收：known-answer evals） | [Cube 六项控制之 known-answer evals](https://cube.dev/articles/semantic-layer-for-ai-agents-2026) |
 | 可观测性 | **自建 ledger.jsonl + 事件日志**；OTel 适配二期 | 全量 OpenTelemetry 接入（一期过重；pi 事件流可挂 OTel adapter，接口已预留） | 同上 Eleiris 实证中 OTel 为企业标配方向 |
-| 模型接入 | **pi-ai 统一 API**，分层选型：采集用小模型、推理/写作用 DeepSeek-V3 级 | 全强模型（成本失控） | 成本分层是企业落地核心关切 |
+| 模型接入 | **pi-ai 统一 API**，分层选型：采集用小模型、推理/写作用强模型。**M1 已定：智谱 GLM**——`cheap = glm-5.3-flash`、`strong = glm-5.3`（档位映射只在 `src/pipelines/rihua/models.ts`，见纪律第 14 章裁决 #7） | 全强模型（成本失控） | 成本分层是企业落地核心关切 |
 
 ### 3.2 专项对比：为什么编排层自写而不是 LangGraph.js / Mastra
 
