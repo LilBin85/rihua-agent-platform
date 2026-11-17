@@ -1,0 +1,3 @@
+# 换行符策略写进仓库，不依赖各机器 core.autocrlf 的默认值。
+# 工作区与仓库统一 LF，跨平台 diff 一致。
+* text=auto eol=lf
