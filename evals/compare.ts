@@ -2,7 +2,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { createDryRunProvider, createZhipuProvider, loadZhipuConfig, ProviderNotConfiguredError } from '../src/pipelines/rihua/models.js';
 import { runTierA } from './runners/tier-a.js';
-import { runTierB, runTierC } from './runners/workflow-tiers.js';
+import { runTierC } from './runners/tier-c.js';
 import { EVAL_CONFIG, readTierArtifact, type TierArtifact } from './runners/harness.js';
 import {
   checkFeatureRules,
@@ -101,6 +101,61 @@ function renderGoldenSheet(
   return lines.join('\n');
 }
 
+/**
+ * 洞察并排对比（人工评分用）：三档产出的洞察原文横向摆开，
+ * 只需对每档整体的洞察质量打一个 1-5 分，不必逐条对照。
+ */
+function renderInsightsSideBySide(
+  golden: { topic: string; items: GoldenItem[] },
+  artifacts: readonly TierArtifact[],
+): string {
+  const lines = [
+    '# 三档洞察并排对比（人工评分用）',
+    '',
+    `命题：${golden.topic}`,
+    '',
+    '## 怎么用（3 分钟）',
+    '',
+    '1. 先扫一眼下面「参考要点」20 条——这是数据集里真实存在的痛点，理想产出应当覆盖其中多数。',
+    '2. 再读「三档产出」三段洞察。',
+    '3. 最后给每档整体打一个 1-5 分，填在文末表格里。',
+    '',
+    '评分参考（不强制）：',
+    '- 5 = 覆盖 ≥8 条参考要点，且有 2 条以上有独到价值、能指导决策的结论',
+    '- 4 = 覆盖 5-7 条，结论基本可用',
+    '- 3 = 覆盖 3-4 条，多数是复述评论原文，缺少归因',
+    '- 2 = 覆盖 1-2 条，或明显编造数据之外的结论',
+    '- 1 = 空泛、跑题，或把单条极端评论当趋势',
+    '',
+    '## 参考要点（golden 集，数据集里真实存在的痛点）',
+    '',
+  ];
+  for (const item of golden.items) {
+    lines.push(`- **${item.id} ${item.theme}**：${item.statement}`);
+  }
+  lines.push('', '## 三档产出', '');
+  for (const artifact of artifacts) {
+    lines.push(`### ${artifact.tier} 档（${artifact.insights.length} 条）`, '');
+    if (artifact.insights.length === 0) {
+      lines.push('（无洞察产出）', '');
+      continue;
+    }
+    for (const insight of artifact.insights) {
+      lines.push(`- **${insight.id}**：${insight.statement}`);
+    }
+    lines.push('');
+  }
+  lines.push(
+    '## 评分栏',
+    '',
+    '| 档 | 覆盖了几条参考要点（约数） | 洞察质量 1-5 分 | 一句话理由（可选） |',
+    '|---|---|---|---|',
+    ...artifacts.map((a) => `| ${a.tier} | ____ | ____ | |`),
+    '',
+  );
+  return lines.join('\n');
+}
+
 async function main(): Promise<void> {
   const dryRun = process.argv.includes('--dry-run');
   const scoreOnly = process.argv.includes('--score-only');
@@ -112,15 +167,14 @@ async function main(): Promise<void> {
   fs.mkdirSync(EVAL_ROOT, { recursive: true });
   const suffix = dryRun ? 'dry-run' : 'real';
 
-  process.stdout.write(`[eval] 三档评测开始（seed=${EVAL_CONFIG.seed}，${suffix}${scoreOnly ? '，仅重新打分' : ''}）\n`);
+  process.stdout.write(`[eval] 评测开始（A 单 agent / C 混合，seed=${EVAL_CONFIG.seed}，${suffix}${scoreOnly ? '，仅重新打分' : ''}）\n`);
   if (!scoreOnly) {
-    // 三档互不依赖（独立任务目录与记忆 pipeline），并行跑压 wallclock
-    const [stateB, stateC] = await Promise.all([runTierB(provider), runTierC(provider)]);
-    await runTierA(provider, dryRun);
-    process.stdout.write(`[eval] B=${stateB.state} C=${stateC.state}\n`);
+    // A/C 互不依赖（独立任务目录与记忆 pipeline），并行跑压 wallclock
+    const [, stateC] = await Promise.all([runTierA(provider, dryRun), runTierC(provider)]);
+    process.stdout.write(`[eval] C=${stateC.state}\n`);
   }
 
-  const artifacts = [readTierArtifact('A', path.resolve(process.cwd(), 'tasks', 'evals')), readTierArtifact('B', path.resolve(process.cwd(), 'tasks', 'evals')), readTierArtifact('C', path.resolve(process.cwd(), 'tasks', 'evals'))];
+  const artifacts = [readTierArtifact('A', path.resolve(process.cwd(), 'tasks', 'evals')), readTierArtifact('C', path.resolve(process.cwd(), 'tasks', 'evals'))];
   const rows = artifacts.map(tierRow);
 
   const report = [
@@ -139,8 +193,13 @@ async function main(): Promise<void> {
   const sheetPath = path.join(EVAL_ROOT, `golden-scoring-sheet-${suffix}.md`);
   fs.writeFileSync(sheetPath, renderGoldenSheet(goldenFile(), artifacts), 'utf8');
 
+  const sideBySidePath = path.join(EVAL_ROOT, `insights-side-by-side-${suffix}.md`);
+  fs.writeFileSync(sideBySidePath, renderInsightsSideBySide(goldenFile(), artifacts), 'utf8');
+
   process.stdout.write(report);
-  process.stdout.write(`\n[eval] 汇总已写入 ${reportPath}\n[eval] golden 评分表已写入 ${sheetPath}\n`);
+  process.stdout.write(
+    `\n[eval] 汇总：${reportPath}\n[eval] 洞察并排对比（打分用这个）：${sideBySidePath}\n[eval] golden 逐条评分表：${sheetPath}\n`,
+  );
 }
 
 try {

@@ -24,13 +24,20 @@ export const CHECKLIST = JSON.parse(
 
 export const EVALS_TASKS_ROOT = path.resolve(process.cwd(), 'tasks', 'evals');
 
-/** 三档各自的任务 id：同一命题加档位后缀，互不覆盖。 */
-export function evalTaskId(tier: 'A' | 'B' | 'C'): string {
+/** 评测档位：A 单 agent / C 混合（B 纯 workflow 档按验收人要求移除，见 docs/M3-eval-report.md）。 */
+export type TierName = 'A' | 'C';
+
+/** 各档的任务 id：同一命题加档位后缀，互不覆盖。 */
+export function evalTaskId(tier: TierName): string {
   return `eval-${tier}-${EVAL_CONFIG.seed}`;
 }
 
-/** 解析 insights.md 的洞察行：`- **<id>**（P0） statement —— 引用：a、b`（analyst 渲染格式；id 由模型/代码生成，如 I-1 / INS-04）。 */
-const INSIGHT_LINE = /^-\s+\*\*([A-Za-z]+-\d+)\*\*[^ ]*\s*(.*?)\s*—— 引用：(.+)$/;
+/**
+ * 解析 insights.md 的洞察行：`- **<id>**（P0） statement —— 引用：a、b`（analyst 渲染格式）。
+ * id 由模型自由生成（实测有 I-1 / INS-04 / ins-2 / opp-01-family-usability 等形态），
+ * 故加粗内容不作字符集限制，只要求非空。
+ */
+const INSIGHT_LINE = /^-\s+\*\*([^*]+)\*\*\s*(?:（[^）]*）)?\s*(.*?)\s*—— 引用：(.+)$/;
 
 export function parseInsightsMarkdown(markdown: string): ParsedInsight[] {
   const insights: ParsedInsight[] = [];
@@ -47,7 +54,7 @@ export function parseInsightsMarkdown(markdown: string): ParsedInsight[] {
 }
 
 export interface TierArtifact {
-  tier: 'A' | 'B' | 'C';
+  tier: TierName;
   taskId: string;
   stateName: string;
   insights: ParsedInsight[];
@@ -58,8 +65,8 @@ export interface TierArtifact {
   wallclockMs: number;
 }
 
-/** 统一从任务目录读产物（三档同一读法，产物即契约）。 */
-export function readTierArtifact(tier: 'A' | 'B' | 'C', tasksRoot: string): TierArtifact {
+/** 统一从任务目录读产物（各档同一读法，产物即契约）。 */
+export function readTierArtifact(tier: TierName, tasksRoot: string): TierArtifact {
   const taskDir = path.join(tasksRoot, evalTaskId(tier));
   const read = (rel: string): string | null =>
     fs.existsSync(path.join(taskDir, rel)) ? fs.readFileSync(path.join(taskDir, rel), 'utf8') : null;

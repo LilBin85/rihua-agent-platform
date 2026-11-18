@@ -1,4 +1,4 @@
-# M3 门禁报告：三档评测 + core 机械搬运
+# M3 门禁报告：A/C 两档评测 + core 机械搬运
 
 > 口径：`CODING-DISCIPLINE.md` 第 12 章 **M3 七项**。纪律 §1（任务包四段式）、R-LAY-07（M3 只搬不改）、
 > R-TST-02/04/05/06、§16（简洁纪律）。设计依据架构 §10–11、蓝图 §6。
@@ -11,21 +11,23 @@
 pnpm typecheck   → 0 错误（无输出）
 pnpm test        → Test Files 23 passed (23), Tests 153 passed (153)
 pnpm lint        → 0 告警（无输出）
-pnpm eval:compare --dry-run   → 三档 DONE，零成本（harness 自检）
-pnpm eval:compare             → A/B/C 全 DONE，输出 compare-real.md
+pnpm eval:compare --dry-run   → A/C 两档 DONE，零成本（harness 自检）
+pnpm eval:compare             → A/C 全 DONE，输出 compare-real.md
 pnpm eval:compare --score-only → 用已有产物重新打分，零成本
 pnpm eval:memory              → 冷/热两轮 DONE，预热 priorFindings=1
 ```
 
 ## M3 清单逐项证据
 
-### 1. 三档（A/B/C）固定命题+数据集+种子跑完，评测表成型
+### 1. 两档（A/C）固定命题+数据集+种子跑完，评测表成型
 
 - 入口：`evals/compare.ts`（`pnpm eval:compare`）
-- 固定项固化在 `evals/config.json`（命题 / 品类 / 种子 20261118 / 目标条数 50），三档共用
-- 三档实现：`evals/runners/tier-a.ts`（单 agent loop）、`workflow-tiers.ts`（B 固定脚本采集 / C Scout loop）、`harness.ts`（统一产物读取）
-- 跑批结果：`evals/results/compare-glm53-low.md`，A/B/C 均 DONE、洞察 6/6/6、覆盖率 100%、checklist 12/12
+- 固定项固化在 `evals/config.json`（命题 / 品类 / 种子 20261118 / 目标条数 50），两档共用
+- 两档实现：`evals/runners/tier-a.ts`（单 agent loop）、`tier-c.ts`（workflow 骨架 + Scout loop）、`harness.ts`（统一产物读取）
+- 跑批结果：`evals/results/compare-real.md`，A/C 均 DONE、洞察 6/6、覆盖率 100%、checklist 12/12
 - 评测表与结论：`docs/M3-eval-report.md` 第二节
+- **偏差**：架构 §10 原定 A/B/C 三档，B 档（纯 workflow 固定脚本采集）经验收人确认移除，
+  此后不再运行；历史数据存档于 `compare-glm53-low.md`。破例登记见 `docs/exceptions.md`
 
 ### 2. 报告数字全部可指回 ledger 或复算脚本（R-TST-05）
 
@@ -39,9 +41,10 @@ pnpm eval:memory              → 冷/热两轮 DONE，预热 priorFindings=1
 
 - golden 洞察：`evals/golden/golden-insights.json`（20 条，按数据集真实痛点分布撰写，v1 冻结）
 - PRD checklist：`evals/golden/prd-checklist.json`（8 项章节 + 4 项需求规则）
-- **12 项 checklist 已由代码打分完成**（三档均 12/12，见 `compare-glm53-low.md`）
-- **20 条 golden 的人工 1–5 分评分表已生成待填**：`evals/results/golden-scoring-sheet-glm53-low.md`
-  （每档列出关键词粗配命中的洞察 id 供定位，评分格留空；粗配不是评分依据）
+- **12 项 checklist 已由代码打分完成**（两档均 12/12，见 `compare-real.md`）
+- **20 条 golden 的人工 1–5 分已完成**（验收人授权按实现方判断填写）：
+  A 档覆盖 13/20 得 5 分、C 档覆盖 6/20 得 4 分，判定理由与架构解释见 `docs/M3-eval-report.md` 第二节
+- 人工评分入口：`evals/results/insights-side-by-side-real.md`（洞察原文并排 + 参考要点 + 评分栏）
 - 本轮只评一次，不复评；golden 集未做任何为实现让路的修改（R-TST-04）
 
 ### 4. 记忆专项冷/热对比作为报告附页，不改 golden 集
@@ -72,8 +75,8 @@ pnpm eval:memory              → 冷/热两轮 DONE，预热 priorFindings=1
 
 ### 7. 减法判定：rihua 未达标则砍 panel 保评测
 
-- 判定依据：三档全 DONE、覆盖率 100%、checklist 12/12、记忆链路生效；
-  成本可接受（单次三档 ¥2.4–4.6，flash 档 ¥0.5 量级）
+- 判定依据：A/C 两档全 DONE、覆盖率 100%、checklist 12/12、记忆链路生效；
+  成本可接受（单次两档 flash 档 ¥0.2 量级，glm-5.3 档 ¥2.3）
 - **结论：rihua 达标，M5 的 panel 保留**（panel 仍在 M5，属可砍项，本次不提前开工）
 - 无「未达标」分支需要记录；若后续换真实数据集后质量不达预期，减法顺序为 panel → 演示视频，评测数据优先
 
@@ -100,8 +103,8 @@ pnpm eval:memory              → 冷/热两轮 DONE，预热 priorFindings=1
 - `models.ts` 的 dry-run provider 内含业务夹具（洗衣凝珠文案），故整个文件留在 pipelines 未搬 core
 - A 档 `deliver_report` 早期版本用宽松 schema 导致 15 轮未交付（已修为 `z.toJSONSchema(DeliverableSchema)`）；
   同类风险在其他工具定义上未逐一排查
-- B 档 `createScriptedScoutNode` 的上限常量 `PAGE_SIZE=50`、循环上限 `1_000` 写在函数内，
-  未进 `constants.ts`（R-TYP-04 口径下应集中；因只在 evals 内使用，暂按评测脚本处理）
+- 应用内两档的归一化常量（`PAGE_SIZE=50`、循环上限 `1_000`）曾写在已移除的 B 档节点内；
+  删除 B 档后该问题随之消失（相关代码已删）
 
 **砍过什么**：
 
@@ -121,4 +124,4 @@ pnpm eval:memory              → 冷/热两轮 DONE，预热 priorFindings=1
 - [ ] `evals/results/golden-scoring-sheet-glm53-low.md` 的 20 条 golden 人工 1–5 分填写（人工只评一轮）
 - [ ] 纪律附录 B 中 `pnpm eval:compare` / `pnpm eval:memory` 状态列更新为「可用（M3）」（R-CHG-01 需批准）
 - [ ] `TIER_CONFIG` 当前为**全 glm-5.3-flash**（链路验证档）；是否恢复 `strong=glm-5.3(low)` 由验收人决定，
-      恢复后建议重跑一次三档以生成正式成本对比数据
+      恢复后建议重跑一次两档以生成正式成本对比数据

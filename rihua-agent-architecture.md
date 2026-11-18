@@ -22,7 +22,7 @@
 2. **分层模型控成本**：采集用便宜模型、分析与产出用强模型，成本可量化对比。
 3. **工具三层封装**：原生 function calling（进程内私有逻辑）/ MCP（标准化外部能力）/ Codemode（批量组合），并明确"什么时候不用 MCP"。
 4. **知识工程**：领域 know-how（品类知识、广告法合规、PRD 规范）沉淀为 skill，按需加载（progressive disclosure）。
-5. **数据驱动验证**：单 agent / 纯 workflow / 混合架构三档评测对比。
+5. **数据驱动验证**：单 agent / 纯 workflow / 混合架构三档评测对比（M3 实际运行 A/C 两档，见 §10 注记）。
 
 ### 1.2 非目标（明确不做，防止摊大饼）
 
@@ -463,6 +463,10 @@ interface MemoryEntry {
 ---
 
 ## 10. 评测方案（三档对比）
+
+> **M3 实施偏差（2026-11-18，验收人确认）**：B 档（纯 workflow 固定脚本采集）已从评测中移除，
+> 实际运行 A/C 两档。移除理由与影响范围见 [docs/exceptions.md](docs/exceptions.md) 破例登记；
+> B 档原始数据存档于 `evals/results/compare-glm53-low.md`。本节三档定义保留作设计依据。
 
 **同一份任务**（固定命题 + 固定数据集 + 固定随机种子）跑三档：
 

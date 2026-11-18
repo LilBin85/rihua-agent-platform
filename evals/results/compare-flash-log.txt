@@ -1,0 +1,18 @@
+$ tsx evals/compare.ts
+[eval] 三档评测开始（seed=20261118，real）
+[eval] B=DONE C=DONE
+# 三档评测汇总（real，seed=20261118）
+
+命题：洗衣凝珠在年轻家庭市场的产品机会
+
+| 档 | 终态 | 洞察 | 引用覆盖率 | checklist | tokens | ¥ | LLM 调用 | tool 调用 | wallclock(ms) | 缺口 |
+|---|---|---|---|---|---|---|---|---|---|---|
+| A | DONE | 6 | 100.0% | 12/12 | 17783 | 0.0363 | 2 | 2 | 127526 | 0 |
+| B | DONE | 0 | 0.0% | 12/12 | 55498 | 0.1345 | 5 | 0 | 960689 | 1 |
+| C | DONE | 6 | 100.0% | 12/12 | 80158 | 0.1668 | 9 | 2 | 973489 | 0 |
+
+> 洞察质量（golden 1–5 分）为人工评分，见 golden 评分表；表中其余数字全部来自各档任务目录的 ledger.jsonl / 复算脚本（R-TST-05）。
+
+[eval] 汇总：D:\TSProject\rihua-agent-platform\evals\results\compare-real.md
+[eval] 洞察并排对比（打分用这个）：D:\TSProject\rihua-agent-platform\evals\results\insights-side-by-side-real.md
+[eval] golden 逐条评分表：D:\TSProject\rihua-agent-platform\evals\results\golden-scoring-sheet-real.md

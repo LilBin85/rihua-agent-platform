@@ -1,4 +1,4 @@
-# M3 阶段任务包清单（三档评测 + core 机械搬运）
+# M3 阶段任务包清单（A/C 两档评测 + core 机械搬运）
 
 > 依据：CODING-DISCIPLINE.md §12「M3」门禁清单、蓝图 §6、架构 §10–11。每包四段式（纪律 §1.1），缺段不开工。
 > 口径说明：语义层编译器属 M4（chatbi），M3 不提前建（R-SIM-04），故 §12「编译器三类必测」在本阶段落为「状态机 / 预算闸必测保持全绿」。
@@ -19,11 +19,11 @@
 
 ## M3-2 evals 基建 + golden 集
 
-**目标**：新建 `evals/`（20 条 golden 洞察 JSON + PRD 12 项 checklist + A/B/C 三档 runner + 打分汇总纯函数），`pnpm eval:compare` 可用；固定命题 / 数据集 / 种子（R-TST-06）。A 档 = 单 agent 直调 strong 模型；B 档 = 纯 workflow（固定顺序拉取，无 agent loop）；C 档 = 现有混合链路。
+**目标**：新建 `evals/`（20 条 golden 洞察 JSON + PRD 12 项 checklist + A/C 两档 runner + 打分汇总纯函数），`pnpm eval:compare` 可用；固定命题 / 数据集 / 种子（R-TST-06）。A 档 = 单 agent 直调 strong 模型（B 档纯 workflow 经验收人确认移除，破例登记见 `docs/exceptions.md`）；C 档 = 现有混合链路。
 
 **涉及目录**：`evals/`（新建）、`package.json`（`eval:compare` 脚本）、`tests/`（打分/汇总单测）、`src/index.ts` 或 `src/pipelines/rihua/` 仅允许新增「B 档固定脚本采集」所需的最小接线，不改既有函数签名。
 
-**验收命令 / 判据**：`pnpm eval:compare --dry-run` 零成本跑出三档汇总表；`pnpm test` 全绿（新增打分/汇总用例）。
+**验收命令 / 判据**：`pnpm eval:compare --dry-run` 零成本跑出两档汇总表；`pnpm test` 全绿（新增打分/汇总用例）。
 
 **禁止项**：改 golden 集迁就实现（R-TST-04）、动 `src/core/` 已搬迁文件的签名、引新 npm 依赖（R-SIM-07）、实现蓝图二期能力。
 
@@ -39,7 +39,7 @@
 
 ## M3-4 真实模型评测跑批 + 门禁报告
 
-**目标**：真实 API（智谱）跑三档 + 记忆专项，golden 打分留人工一轮的入口文件；产出 `docs/M3-gate-report.md`（含三栏交付说明、减法判定、纪律对齐）。
+**目标**：真实 API（智谱）跑 A/C 两档 + 记忆专项，golden 打分留人工一轮的入口文件；产出 `docs/M3-gate-report.md`（含三栏交付说明、减法判定、纪律对齐）。
 
 **涉及目录**：`tasks/`（运行产物，gitignore）、`docs/`、`README.md`（进度行）、`CODING-DISCIPLINE.md` 仅在用户批准下更新 M3 清单勾选。
 
@@ -56,14 +56,14 @@
 | 包 | 状态 | 提交 | 证据 |
 |---|---|---|---|
 | M3-1 core 机械搬运 | 完成 | `6829982` | `pnpm typecheck/test/lint` 全绿；`core/` 零业务词；git 记录为 rename |
-| M3-2 evals 基建 + golden 集 | 完成 | `7ea0e22` | `pnpm eval:compare --dry-run` 三档 DONE；`tests/eval-score.test.ts` 9 用例 |
+| M3-2 evals 基建 + golden 集 | 完成 | `7ea0e22` | `pnpm eval:compare --dry-run` A/C DONE；`tests/eval-score.test.ts` 9 用例 |
 | M3-3 记忆冷/热对比 | 完成 | `3a5171c`（后续修复见 `9ec41d3`） | `pnpm eval:memory --dry-run` 两轮 DONE；真实跑批预热 `priorFindings=1` |
-| M3-4 真实跑批 + 门禁报告 | 完成 | 见 `docs/M3-gate-report.md` | 三档全 DONE、`compare-glm53-low.md` / `ledger-glm53-low.txt` |
+| M3-4 真实跑批 + 门禁报告 | 完成 | 见 `docs/M3-gate-report.md` | A/C 全 DONE、`compare-real.md` / `ledger-glm53-low.txt` |
 
 **与计划的偏差**（已登记，不需破例）：
 - A 档预算档从「复用 Scout 档」改为「全局预算档」：15 轮单 agent loop 的上下文累积超出 Scout 档，实测撞 300k tokens 上限
 - A 档工具结果改为增量 + 截断回传：全量回传导致单次跑批烧 26 万 tokens（¥1.88），改后降至 ¥0.05 量级
 - analyst/designer 增加输出长度硬约束：单次输出 21.6k tokens 导致 205 秒延迟，实测瓶颈是解码速率（70–110 t/s）
-- 三档改为并行执行：三档互不依赖（独立任务目录与记忆 pipeline），wallclock 约减半
+- 两档改为并行执行：A/C 互不依赖（独立任务目录与记忆 pipeline），wallclock 约减半
 - `memory-compare` 接线 `memoryWriter`：首版漏传导致冷启动未写记忆、预热召回恒为 0
 
