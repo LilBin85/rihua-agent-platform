@@ -85,7 +85,7 @@ tests/                      # 单元测试与测试辅助
 - **M3-1** 编排底座机械搬运：`src/core/` 收纳 blackboard / retry / context-budget / ledger / budget-guard / llm-node（`git mv` 整文件）+ types/constants 通用切片，**零接口改动**，`core/` 零业务词
 - **M3-2** 评测 harness：`evals/` 含 golden 集（20 条洞察 + 12 项 PRD checklist）、A 单 agent / C 混合两档 runner（原 B 纯 workflow 档已移除，见 [docs/exceptions.md](docs/exceptions.md)）、代码打分与汇总纯函数；`pnpm eval:compare`
 - **M3-3** 记忆冷/热对比：`pnpm eval:memory`，held-out 双命题冷启动 vs 预热，预热跑 `priorFindings=1` 证明召回生效
-- **M3-4** 真实跑批与门禁归档：A/C 全 DONE（洞察 6/6、引用覆盖率 100%、checklist 12/12），成本 A ¥0.036 / C ¥0.167（glm-5.3 口径 A ¥0.28 / C ¥1.96）；人工评分 A 覆盖 13/20 得 5 分、C 覆盖 6/20 得 4 分；返工是成本与耗时第一大头
+- **M3-4** 真实跑批与门禁归档：A/C 全 DONE（洞察 6/6、引用覆盖率 100%、checklist 12/12），成本 A ¥0.057 / C ¥0.167（glm-5.3 口径 A ¥0.28 / C ¥1.96）；人工评分 A 覆盖 11/20 得 5 分、C 覆盖 6/20 得 4 分；返工是成本与耗时第一大头
 
 下一步为 M4（chatbi：DuckDB + 语义层 + mcp-dw + 问数 Agent），M3 签字后开工。
 记忆层设计与选型见 [platform-blueprint.md](platform-blueprint.md) §3.5、[rihua-agent-architecture.md](rihua-agent-architecture.md) §8.3–§8.5、[docs/adr/0002-memory-layer.md](docs/adr/0002-memory-layer.md)；门禁见 [CODING-DISCIPLINE.md](CODING-DISCIPLINE.md) §12。

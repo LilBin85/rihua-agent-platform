@@ -5,7 +5,7 @@
 
 | 项 | 内容 |
 |---|---|
-| 文档状态 | v1.10（M2.5 门禁通过：勾选 M2.5 清单五项并签字；附录 B memory:list 置为可用） |
+| 文档状态 | v1.11（M3：B 档移除——R-TST-06 与 §12 M3 第 1 项改为 A/C 两档；附录 B 增 eval:compare / eval:memory 为可用） |
 | 适用范围 | 全仓库、全阶段（M1–M6）；脚手架落地后回填附录 B |
 | 上位文档 | `platform-blueprint.md`（平台级）、`rihua-agent-architecture.md`（应用一） |
 | 规则编号 | `R-<域>-<序号>`；域：ENV/FLOW/LAY/TYP/NOD/BUD/ERR/OBS/TST/DAT/DOC/EXC/SIM/CHG |
@@ -168,7 +168,7 @@
 | R-TST-03 | 修 bug 先写能复现的失败测试，再改到通过 | 否则无法证明修的是同一个问题 | 交付说明里的"红灯→绿灯"输出 |
 | R-TST-04 | **禁止修改 golden 集 / 标注集来迁就实现**；确需修正标注，单独任务包 + 说明理由 | 评测可信度是作品的核心卖点 | 检查 `evals/` diff 是否出现在实现包里 |
 | R-TST-05 | 评测报告中的每个数字必须来自 ledger 或可复算脚本，禁止手填 | 数据背书是面试话术的地基 | 抽查报告数字 → 脚本 → ledger 行 |
-| R-TST-06 | 三档对比（A 单 agent / B 纯 workflow / C 混合）必须固定命题、固定数据集、固定随机种子 | 否则对比不成立 | 检查评测入口的参数固化 |
+| R-TST-06 | 两档对比（A 单 agent / C 混合）必须固定命题、固定数据集、固定随机种子；原 B 档（纯 workflow）已按验收人要求移除，见 `docs/exceptions.md` | 否则对比不成立 | 检查评测入口的参数固化 |
 
 ---
 
@@ -234,8 +234,8 @@
 - [x] 安全隔离：无来源 / PII / 路径穿越候选被拒；`--dry-run` 不读不写；跨品类不召回
 - [x] 记忆失败不改变任务终态且审计可见；三命令全绿；`docs/adr/0002-memory-layer.md`；文档同步
 
-### M3 — 三档评测 + core 机械搬运
-- [ ] 三档（A/B/C）固定命题+数据集+种子跑完，评测表成型
+### M3 — 两档评测 + core 机械搬运
+- [ ] 两档（A/C）固定命题+数据集+种子跑完，评测表成型（原三档，B 档已移除见 `docs/exceptions.md`）
 - [ ] 报告数字全部可指回 ledger 或复算脚本（R-TST-05）
 - [ ] golden 集 20 条洞察 + 12 项 PRD checklist 打分完成，人工只评一轮
 - [ ] 记忆专项冷/热对比作为报告附页，不改 golden 集（R-TST-04）
@@ -388,5 +388,6 @@
 | 链路自检（零成本） | `pnpm dev --dry-run --topic "<命题>"` | 可用（M1-D：确定性 provider，不联网、不耗 token，用于门禁演示与回归） |
 | 启动 mcp-rihua-data | `pnpm mcp:rihua-data` | 可用（M1-C，stdio，只读） |
 | 查看长期记忆 | `pnpm memory:list [--store <dir>] [--all]` | 可用（M2.5） |
-| 三档评测 | `pnpm eval:compare` | 待启用（M3） |
+| 两档评测（A/C） | `pnpm eval:compare` | 可用（M3） |
+| 记忆冷/热对比 | `pnpm eval:memory` | 可用（M3） |
 | 问数回归 | `pnpm eval:chatbi` | 待启用（M4） |

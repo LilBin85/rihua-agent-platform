@@ -3,7 +3,7 @@ import path from 'node:path';
 import { createDryRunProvider, createZhipuProvider, loadZhipuConfig, ProviderNotConfiguredError } from '../src/pipelines/rihua/models.js';
 import { runTierA } from './runners/tier-a.js';
 import { runTierC } from './runners/tier-c.js';
-import { EVAL_CONFIG, readTierArtifact, type TierArtifact } from './runners/harness.js';
+import { EVAL_CONFIG, EVALS_TASKS_ROOT, readTierArtifact, type TierArtifact } from './runners/harness.js';
 import {
   checkFeatureRules,
   checkPrdSections,
@@ -174,7 +174,7 @@ async function main(): Promise<void> {
     process.stdout.write(`[eval] C=${stateC.state}\n`);
   }
 
-  const artifacts = [readTierArtifact('A', path.resolve(process.cwd(), 'tasks', 'evals')), readTierArtifact('C', path.resolve(process.cwd(), 'tasks', 'evals'))];
+  const artifacts = [readTierArtifact('A', EVALS_TASKS_ROOT), readTierArtifact('C', EVALS_TASKS_ROOT)];
   const rows = artifacts.map(tierRow);
 
   const report = [

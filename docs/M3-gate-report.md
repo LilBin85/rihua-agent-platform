@@ -43,7 +43,7 @@ pnpm eval:memory              → 冷/热两轮 DONE，预热 priorFindings=1
 - PRD checklist：`evals/golden/prd-checklist.json`（8 项章节 + 4 项需求规则）
 - **12 项 checklist 已由代码打分完成**（两档均 12/12，见 `compare-real.md`）
 - **20 条 golden 的人工 1–5 分已完成**（验收人授权按实现方判断填写）：
-  A 档覆盖 13/20 得 5 分、C 档覆盖 6/20 得 4 分，判定理由与架构解释见 `docs/M3-eval-report.md` 第二节
+  A 档覆盖 11/20 得 5 分、C 档覆盖 6/20 得 4 分，判定理由与架构解释见 `docs/M3-eval-report.md` 第二节
 - 人工评分入口：`evals/results/insights-side-by-side-real.md`（洞察原文并排 + 参考要点 + 评分栏）
 - 本轮只评一次，不复评；golden 集未做任何为实现让路的修改（R-TST-04）
 

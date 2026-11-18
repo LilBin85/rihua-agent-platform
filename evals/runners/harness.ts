@@ -22,7 +22,15 @@ export const CHECKLIST = JSON.parse(
   fs.readFileSync(new URL('../golden/prd-checklist.json', import.meta.url), 'utf8'),
 );
 
-export const EVALS_TASKS_ROOT = path.resolve(process.cwd(), 'tasks', 'evals');
+/**
+ * 评测产物根目录。dry-run 走独立目录：dry-run 的确定性夹具若写进真实目录，
+ * 会把上一次真实跑批的 insights.md / prd.md 覆盖掉（实测发生过，A 档产物被覆盖成 3 条夹具）。
+ */
+export const EVALS_TASKS_ROOT = path.resolve(
+  process.cwd(),
+  'tasks',
+  process.argv.includes('--dry-run') ? 'evals-dryrun' : 'evals',
+);
 
 /** 评测档位：A 单 agent / C 混合（B 纯 workflow 档按验收人要求移除，见 docs/M3-eval-report.md）。 */
 export type TierName = 'A' | 'C';
