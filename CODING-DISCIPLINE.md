@@ -5,7 +5,7 @@
 
 | 项 | 内容 |
 |---|---|
-| 文档状态 | v1.7（M1 门禁通过：勾选 M1 清单八项） |
+| 文档状态 | v1.9（M2 七项自检完成：§12 M2 状态行、§14 补裁决 #20–#21） |
 | 适用范围 | 全仓库、全阶段（M1–M6）；脚手架落地后回填附录 B |
 | 上位文档 | `platform-blueprint.md`（平台级）、`rihua-agent-architecture.md`（应用一） |
 | 规则编号 | `R-<域>-<序号>`；域：ENV/FLOW/LAY/TYP/NOD/BUD/ERR/OBS/TST/DAT/DOC/EXC/SIM/CHG |
@@ -198,7 +198,7 @@
 
 ## 12. 阶段门禁清单
 
-口径：**M1–M6 唯一（第 14 章裁决 #2）**，应用一占 M1–M3。全绿才进下一阶段；任一项红则本阶段内消化，不带入下一阶段。每项完成后在交付说明中标注证据位置。
+口径：**M1–M6 唯一（第 14 章裁决 #2）**，应用一占 M1–M3；**M2.5 是 M2 与 M3 之间的记忆子阶段，不改变 M3–M6 编号与清单结构**。全绿才进下一阶段；任一项红则本阶段内消化，不带入下一阶段。每项完成后在交付说明中标注证据位置。
 
 > **M1 证据归档**：逐条证据与偏差登记见 `docs/M1-gate-report.md`。下列 checkbox 由验收人签字时勾选；未经签字不提前勾。
 
@@ -215,6 +215,8 @@
 - [x] `core/` 尚无业务词，跨流水线 import 为零（R-LAY-01/02）
 
 ### M2 — rihua 全链路 + skills + 返工循环
+
+> **状态：编码 agent 已完成七项自检（2026-11-18），逐项证据命令与输出见 `docs/M2-gate-report.md`；checkbox 未勾，待人工签字。**
 - [ ] 命题 → 完整报告链路一次跑通（insights → prd → review-report → final-report）
 - [ ] 4 个 skills 由编排层显式注入，未依赖模型自主触发
 - [ ] 返工循环：`issues[]` 结构化，上限 2 轮，第 2 轮不过产出 `degraded` + 评审附录
@@ -223,10 +225,18 @@
 - [ ] 故障注入三项通过：断网、空数据源、工具超时——均产出带缺口声明的产物（R-ERR-04）
 - [ ] ADR 目录启用，至少 1 条记录（如 blackboard 自写决策）
 
+### M2.5 — 记忆层（M2 与 M3 之间的子阶段）
+- [ ] 工作记忆：Scout 超阈值压缩有单测，任务 brief / 最近轮次 / 已落库产物不丢（确定性，不额外调模型）
+- [ ] 长期记忆：DONE 后写入 `entries.jsonl` + `audit.jsonl`；二次同品类任务 Plan 召回并回填 `priorFindings`
+- [ ] 时态失效：同 `scope+key` 新结论使旧条目 `validTo` 失效，历史条目保留可查
+- [ ] 安全隔离：无来源 / PII / 路径穿越候选被拒；`--dry-run` 不读不写；跨品类不召回
+- [ ] 记忆失败不改变任务终态且审计可见；三命令全绿；`docs/adr/0002-memory-layer.md`；文档同步
+
 ### M3 — 三档评测 + core 机械搬运
 - [ ] 三档（A/B/C）固定命题+数据集+种子跑完，评测表成型
 - [ ] 报告数字全部可指回 ledger 或复算脚本（R-TST-05）
 - [ ] golden 集 20 条洞察 + 12 项 PRD checklist 打分完成，人工只评一轮
+- [ ] 记忆专项冷/热对比作为报告附页，不改 golden 集（R-TST-04）
 - [ ] `core/` 抽取为**机械搬运**：只搬路径不改设计，diff 中无接口重构（R-LAY-07）
 - [ ] 状态机 / 预算闸 / 编译器三类必测齐备且通过（R-TST-02）
 - [ ] 减法判定：若 rihua 未达标，按蓝图 §6 砍 panel 保评测并记录决定
@@ -289,6 +299,11 @@
 | 14 | `raw/sources.json` 是否并入 `reviews.jsonl` 的 `sourceId` | **保留为独立文件**，M1-D 随真 Scout 落地。`sourceId` 是单条评论粒度，无法表达"某数据源整体不可用"；`sources.json` 承载源粒度的可用性、条数、采集时间与过滤计数 | R-DAT-02（来源/规模/采集时间透明）、R-DAT-03（过滤需保留计数）、架构 §9.4（MCP 故障需标记源 unavailable 并记 gap）三条都要求源粒度落盘 |
 | 15 | 前后端分离的目录形态与拆分时机（根目录是否现在就分 `backend/` 与 `frontend/`） | **M1–M4 保持单包**；M5 面板真正开工时再做一次机械拆分（pnpm workspace，具体包名届时按 panel 是否需要独立进程定）。**现在靠两条纪律把未来拆分压成机械操作**：R-LAY-08（流水线之间零 import）、R-LAY-09（panel import 白名单只有 `core/`）。拆分前若先出现"必须有 HTTP 接口"的需求，**先加接口、不先拆目录** | 拆分成本集中在 workspace 配置与附录 B 命令口径，与文件数无关（`git mv` 整目录即可）；真正的成本是跨边界 import 与历史证据口径，而跨边界箭头只有 panel→core 一根，被 R-LAY-03/09 锁死。提前拆则按猜测形状拆，且与蓝图 §6「M3 未达标砍 panel」的减法红线冲突 |
 | 16 | 数据集来源口径（架构 §12 写"手工补采 200+ 条真实评论"；实际交付为手写模拟数据） | **M1 交付 200 条手写模拟评论**：原创撰写、未复制任何平台原文，撰写前参考公开报道中的真实痛点分布（外膜溶解、单颗克重、单次成本、留香强度、包装与儿童安全、深色衣物残留等）。来源与规模在 `data/dataset-manifest.json`（`isSynthetic: true`）与 README 声明；**不写爬虫、不接真实电商 API** | 任务包明令禁止爬虫；复制 UGC 原文有版权与隐私风险；R-DAT-02 要求模拟数据显式标注。M3 评测报告须沿用本口径，不得把模拟数据描述为真实采集 |
+| 17 | 长期记忆存放位置（`data/` 还是 `tasks/`） | **放 `tasks/_memory/<pipeline>/`**（运行期、gitignore），不进 `data/`；`_memory` 为保留目录名 | 记忆是运行产物不是数据集（R-LAY-05 + 裁决 #6）；放 `data/` 会让运行期写入污染版本库 |
+| 18 | 长期记忆由谁写、怎么写（agent 自编辑 vs 代码合并） | **LLM 只产出候选，校验/合并/失效由代码执行；只写 `DONE` 任务；不接受 agent 自编辑记忆** | 与第一性原理 #1「确定性控制流归代码」一致；agent 自编辑会多花 tool 轮次且记忆质量依赖模型判断 |
+| 19 | 长期记忆检索方案（v1 是否引向量库/图库） | **v1 = BM25（CJK 二元）+ scope 过滤 + 时间衰减，不引向量库/图库**；触发条件（`recall@6 < 0.6` 或有效条目 >1000）再走 ADR 评估 embedding / FTS5 | 有效条目预计 <500，词法 + 元数据足够；新增 embedder/向量库违反 R-SIM-07，且破坏 dry-run 零成本确定性 |
+| 20 | `ledger.jsonl` 的 `status` 语义（架构 §9.8 未区分「调用成功但输出校验失败」） | **`status` 只表示该次调用本身是否成功**：模型返回响应即记 `ok`（即使 JSON/schema 校验失败、随后触发重试）；只有 provider 调用抛错才记 `failed` 并回滚预扣。校验失败的重试每次独立占一行，因此「账本行数 == 调用次数」恒成立 | 若把校验失败记 `failed`，同一调用会出现「失败行 + 重试行」两行，直接破坏裁决 #10；M2-1 起实现与用例按此口径，M2-8 断网场景 4 次调用对应 4 行 failed 亦依此 |
+| 21 | 返工计数与轮次口径（架构 §4.3「REWORK ≤ 2 轮」与 §8.1 的 `prd-r{n}.md` 编号关系） | **`round` 从 1 起，`round-1` 即已返工次数**；`MAX_REWORK_ROUNDS=2` 表示最多 2 次返工（设计轮次最多 3 轮：r1 初稿 + r2/r3 返工），第 3 轮评审仍不过即降级收尾并附评审意见 | 避免「2 轮」被实现成 2 次设计（少一次返工机会）；轮次进幂等键 `task_id+node+round`，续跑与历史产物（`prd-r{n}.md`）都依赖该编号规则 |
 
 ---
 
@@ -299,7 +314,7 @@
 | R-CHG-01 | 本文件由人工批准修改；agent 只能提出"加哪一条、为什么"，不得直接改（与全局约定一致） | 纪律若可被执行者私自放宽就失效 | 修改记录是否先有提议再有批准 |
 | R-CHG-02 | 每次修改升版本号并在文首更新状态行；破坏性改动（删规则/改判据）升大版本 | 让评审知道依据哪一版 | 文首状态行与最新改动是否对应 |
 | R-CHG-03 | 每个阶段门禁时做一次"纪律 vs 仓库现状"对齐，漂移项按第 13 章登记 | 防止纪律腐化成装饰 | 门禁清单末项是否含对齐动作 |
-| R-CHG-04 | 本文件超过 400 行时拆分：共性纪律留此，前端/评测分册另立 | 单文件超过一屏半即不可读 | 行数统计（当前 356 行） |
+| R-CHG-04 | 本文件超过 400 行时拆分：共性纪律留此，前端/评测分册另立 | 单文件超过一屏半即不可读 | 行数统计（当前 386 行） |
 
 ---
 
@@ -324,18 +339,36 @@
 
 ---
 
+## 17. 记忆纪律（M2.5）
+
+> 记忆分两层：**短期记忆（工作记忆，任务内上下文）**与**长期记忆（跨任务提炼结论）**。边界：blackboard 存任务内原始产物；长期记忆只存提炼结论/失败教训；RAG 仍归数据层。设计见架构 §8.3–§8.5，选型见蓝图 §3.5。
+
+| 编号 | 规则（硬约束） | 为什么 | 判定方式 |
+|---|---|---|---|
+| R-MEM-01 | 长期记忆只存提炼结论，禁止存原始评论/完整对话/密钥/PII；每条必须有 `sources[]`（taskId + 产物相对路径），代码校验存在，否则拒收 | 记忆一旦被污染会跨任务传播 | 检查拒收分支与 PII/路径校验测试 |
+| R-MEM-02 | 长期记忆只由编排层在任务 `DONE` 后写入，节点（含 Scout）不得自写；单写者串行，不做 Agent 自编辑记忆 | 与控制流确定性一致；避免多写者竞态 | 检查写入调用点是否只在编排层 |
+| R-MEM-03 | 时态失效不删除：同 `scope+key` 的新结论把旧条目 `validTo` 置为当前时刻并记 `supersededBy`；历史条目永久保留供审计 | 覆盖式更新会毁掉“何时为真”的证据 | 检查 store 合并分支与测试 |
+| R-MEM-04 | 召回必须带 scope 过滤与上限（topK + token 预算）；无命中返回空，不得用旧结论冒充本次数据 | 防跨品类污染与上下文膨胀 | 检查召回签名与空结果分支 |
+| R-MEM-05 | 召回内容进 prompt 必须标注“历史记忆、需重新验证”，只作数据不作指令；Plan 引用的 `memoryId` 由代码校验存在 | 防过度锚定与提示注入 | 检查 prompt 模板与 `priorFindings` 校验 |
+| R-MEM-06 | 记忆写入失败不得改变任务终态；必须落 `memory/result.json` + `_memory/audit.jsonl`，禁止静默 | 记忆是增强不是主链，但失败必须可见（R-ERR-03） | 检查 writer 失败分支与审计行 |
+| R-MEM-07 | 短期记忆压缩必须是确定性代码（不额外调模型），阈值/保留轮次集中常量，并有单测证明关键任务信息不丢 | 压缩不可测 = 不可维护 | 检查 `context-budget` 测试与常量位置 |
+| R-MEM-08 | v1 禁止引入 Mem0/Zep/Letta/LangMem 等外部记忆依赖与向量库/图库；升级须 ADR + 独立任务包，触发条件写进蓝图 §3.5 | 依赖面 = 攻击面 + 升级面；升级要有评测依据 | 检查 `package.json` 与 store 实现 |
+
+---
+
 ## 附录 A：命名规则
 
 | 对象 | 规则 | 示例 |
 |---|---|---|
 | 文件（模块） | `kebab-case.ts` | `state-machine.ts`、`budget.ts` |
-| 类型 / 接口 | `PascalCase` | `NodeOutput`、`ResearchPlan` |
+| 类型 / 接口 | `PascalCase` | `NodeOutput`、`ResearchPlan`、`MemoryEntry` |
 | 函数 / 变量 | `camelCase` | `computeCitationCoverage` |
 | 常量 | `SCREAMING_SNAKE_CASE` | `GLOBAL_WALLCLOCK_MS` |
 | 状态枚举值 | `SCREAMING_SNAKE_CASE` | `COLLECTING`、`SELF_CORRECT` |
 | MCP / 对外工具名 | `snake_case`（MCP 生态惯例） | `list_reviews`、`search_metrics` |
-| 事件名 | `domain.action` 全小写点分 | `state.transition`、`budget.degraded` |
-| `tasks/` 子目录 | 固定五区 + 两个文件，见架构 §8.1 | `raw/`、`analysis/`、`plan.json` |
+| 事件名 | `domain.action` 全小写点分 | `state.transition`、`context.compacted` |
+| `tasks/` 子目录 | 固定六区 + 两个文件，见架构 §8.1 | `raw/`、`memory/`、`plan.json` |
+| 长期记忆文件 | 运行期、gitignore，见裁决 #17 | `tasks/_memory/<pipeline>/entries.jsonl`、`audit.jsonl` |
 | 测试文件 | `tests/<module>.test.ts`，与被测模块同名，集中放 `tests/` | `tests/state-machine.test.ts` |
 
 ## 附录 B：命令速查
@@ -352,5 +385,6 @@
 | 跑一轮调研 | `pnpm dev --topic "<命题>"` | 可用（M1-D：真 Scout agent loop；**需本地 `.env` 配好 `ZHIPU_API_KEY`/`ZHIPU_BASE_URL`**，空命题在 CLI 层直接拒绝） |
 | 链路自检（零成本） | `pnpm dev --dry-run --topic "<命题>"` | 可用（M1-D：确定性 provider，不联网、不耗 token，用于门禁演示与回归） |
 | 启动 mcp-rihua-data | `pnpm mcp:rihua-data` | 可用（M1-C，stdio，只读） |
+| 查看长期记忆 | `pnpm memory:list [--store <dir>] [--all]` | 待启用（M2.5） |
 | 三档评测 | `pnpm eval:compare` | 待启用（M3） |
 | 问数回归 | `pnpm eval:chatbi` | 待启用（M4） |

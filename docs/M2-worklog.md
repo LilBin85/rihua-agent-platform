@@ -515,6 +515,54 @@ pnpm lint      → $ eslint .（无告警，EXIT=0）
 
 ---
 
-## 包 M2-9：阶段门禁归档
+## 包 M2-9：阶段门禁归档（2026-11-18）
 
-（待填）
+### 目标与白名单
+
+- 目标：产出 `docs/M2-gate-report.md`（七项 × 命令 × 输出 × 结论 + 偏差登记 + 白名单外修复表 + 签字栏留空）；`docs/adr/0001-blackboard-self-built.md`（背景 / 选项 / 决定 / 后果，裁决 #1）；同步 README 进度行与纪律 §12 的 M2 状态行（只写状态，不勾 checkbox）；契约变更按 R-DOC-02 同步文档。
+- 白名单：`docs/M2-gate-report.md`（新）、`docs/adr/`（新）、`README.md`、`CODING-DISCIPLINE.md`（仅 §12 状态行与 §14 回填）、`AGENTS.md`（仅进度那一行）。
+- 禁止项：不勾 M2 checkbox、不写"已通过"、不改 `docs/M1-gate-report.md`、不动 M3–M6 清单。
+
+### 改动清单
+
+| 文件 | 说明 |
+|---|---|
+| `docs/M2-gate-report.md` | 新：七项逐条证据（命令 → 关键输出）+ 总门禁 + 契约变更登记（10 项，全部只增不改）+ 偏差登记（#7/#10/#11/#12/#13/#14/#16 + 新增 #20/#21）+ 白名单外修复/自我批准扩包表 + M1 测试适配表 + 签字栏留空 |
+| `docs/adr/0001-blackboard-self-built.md` | 新：背景（pi-durable 不存在）/ 三个选项 / 决定（自写 blackboard，pi-durable 只做薄适配）/ 后果 |
+| `CODING-DISCIPLINE.md` | §12 M2 状态行（只写状态，未勾 checkbox）；§14 新增裁决 #20（账本 status 语义）、#21（返工轮次口径）；文首版本 v1.8 → v1.9 |
+| `README.md` | 「当前进度」改为「M2 已完成七项自检（待人工签字）」，补 M2-7/8/9 三行，下一步指向 M2.5/M3 |
+| `AGENTS.md` | 进度行同步为「M2 九包已完成七项自检、待签字」 |
+| `docs/M2-worklog.md` | 本文件：补齐 M2-1～M2-9 全部过程记录 |
+
+### 关键决策
+
+1. **不写"已通过"、不勾 checkbox**：签字是人工动作（任务包禁止项）。报告只列可复核证据与"达成/未达成"的状态判断，签字栏留空。
+2. **裁决 #20/#21 回填纪律**：M2-1 的账本 status 口径与 M2-6 的返工轮次口径是跨包影响的全局约定，写进 §14 而不是散落在 worklog 里，避免后续包各自解释。
+3. **外部既有改动一并提交**：工作树里存在会话外产生的工作树（纪律 v1.8 记忆纪律、蓝图 §3.5、架构 §8.3–8.5、ADR 0002、M2-kickoff-prompt 存档），M2-9 的「git status 干净」门禁要求把它们一并入库；提交信息单独说明来源，不改其内容。
+
+### 主动砍掉（R-SIM-09）
+
+- 不做 M2.5 记忆层代码 —— 它是独立子阶段（纪律 §12 M2.5），本阶段只保留规划文档与 ADR。
+- 不写评测/对比数字 —— 属 M3（R-TST-05：报告数字必须来自 ledger 或复算脚本）。
+- 不迁移根目录两份设计文档 —— 裁决 #9：M6 统一迁移。
+
+### 验收证据
+
+```
+pnpm test      → Test Files 17 passed (17) / Tests 112 passed (112)
+pnpm typecheck → $ tsc --noEmit（无诊断，EXIT=0）
+pnpm lint      → $ eslint .（无告警，EXIT=0）
+pnpm dev --dry-run --task-id m2-gate-check --topic "洗衣凝珠在年轻家庭市场的产品机会"
+               → taskId=m2-gate-check state=DONE
+               → tasks/m2-gate-check/ 11 个产物 + final-report.md；ledger 9 行；events 7 条转移
+git status     → 干净
+```
+
+### 遗留（进入 M2.5 / M3 前）
+
+| 遗留 | 归属 |
+|---|---|
+| M2 七项 checkbox 与签字 | 人工 |
+| M2.5 记忆层（工作记忆 + 长期记忆 + 审计） | M2.5 阶段五个包 |
+| 真实模型全链跑一次（¥0.1 量级）与成本数字 | 需用户批准后执行，用于 M3 报告 |
+| 三档评测（A/B/C）+ golden 集 | M3 |
