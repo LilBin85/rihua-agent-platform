@@ -1,5 +1,5 @@
 import { PLAN_FILE, MEMORY_PRIOR_FINDINGS_MAX } from '../constants.js';
-import { runLlmNode } from '../llm-node.js';
+import { runLlmNode } from '../../../core/llm-node.js';
 import { applySkills } from '../skills.js';
 import { recallMemories, type RecallResult } from '../memory/recall.js';
 import { MemoryStore } from '../memory/store.js';

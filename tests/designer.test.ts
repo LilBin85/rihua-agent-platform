@@ -2,7 +2,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
-import { Blackboard, type Clock } from '../src/pipelines/rihua/blackboard.js';
+import { Blackboard, type Clock } from '../src/core/blackboard.js';
 import {
   DESIGN_FEATURES_FILE,
   DESIGN_PROTOTYPE_FILE,
@@ -10,7 +10,7 @@ import {
   PLAN_FILE,
   nodeOutputFile,
 } from '../src/pipelines/rihua/constants.js';
-import { Ledger } from '../src/pipelines/rihua/ledger.js';
+import { Ledger } from '../src/core/ledger.js';
 import { createDesignerNode } from '../src/pipelines/rihua/nodes/designer.js';
 import {
   FeaturesFileSchema,

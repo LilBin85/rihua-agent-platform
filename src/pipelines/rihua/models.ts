@@ -6,10 +6,9 @@ import {
   type AssistantMessage,
   type Message,
   type Model,
-  type Tool,
 } from '@earendil-works/pi-ai';
 import { openAICompletionsApi } from '@earendil-works/pi-ai/compat';
-import type { NodeName } from './types.js';
+import type { ModelTier, ScoutChatRequest, ScoutCompletion, ScoutProvider } from '../../core/types.js';
 
 /**
  * 模型档位与 provider 装配（R-TYP-05：具体 model id 只出现在本文件）。
@@ -18,9 +17,18 @@ import type { NodeName } from './types.js';
  * - strong = glm-5.3（思考 high），cheap = glm-5.3-flash（思考 low）：对应架构 §2 的
  *   「采集用便宜模型、分析产出用强模型」成本分层
  * - 另提供 dry-run provider：不联网、零成本，用于门禁演示与链路自检
+ *
+ * M3 机械切片：provider 契约类型（ModelTier / Scout* / LlmProvider）已搬至
+ * `src/core/types.ts`，此处 re-export 保持既有 import 路径不变（R-TYP-06）。
  */
 
-export type ModelTier = 'strong' | 'cheap';
+export type {
+  ModelTier,
+  ScoutCompletion,
+  ScoutChatRequest,
+  ScoutProvider,
+  LlmProvider,
+} from '../../core/types.js';
 
 /** 思考强度取值与 pi-ai 的 ThinkingLevel 对齐（low/medium/high/max/minimal/xhigh）。 */
 export type ReasoningEffort = 'low' | 'high';
@@ -117,32 +125,10 @@ function buildModel(modelId: ModelId, baseUrl: string): Model<'openai-completion
 }
 
 /** 一次 chat 调用的结果：原始 AssistantMessage + 从账本角度要用的用量。 */
-export interface ScoutCompletion {
-  readonly message: AssistantMessage;
-  readonly tokens: number;
-  readonly costCNY: number;
-}
-
-export interface ScoutChatRequest {
-  readonly tier: ModelTier;
-  readonly system: string;
-  readonly messages: Message[];
-  readonly tools: Tool[];
-  /** 发起调用的节点名：dry-run provider 据此返回确定性结果，真 provider 忽略。 */
-  readonly node?: NodeName;
-}
-
 /**
  * Scout 与各 LLM 节点共用的 provider 抽象（任务包要求：接口 + 注入，节点内不碰 env/fetch）。
- * 测试用 FakeProvider（确定性），生产用 createZhipuProvider。
+ * 测试用 FakeProvider（确定性），生产用 createZhipuProvider。契约本体见 `src/core/types.ts`。
  */
-export interface ScoutProvider {
-  readonly name: string;
-  chat(request: ScoutChatRequest): Promise<ScoutCompletion>;
-}
-
-/** 语义别名：LLM 节点不叫 Scout，但复用同一个 provider 契约（R-TYP-05 档位抽象）。 */
-export type LlmProvider = ScoutProvider;
 
 /** 真 provider：配置缺失时在构造阶段就抛明确错误，不静默降级。 */
 export function createZhipuProvider(config: ZhipuConfig): ScoutProvider {

@@ -4,15 +4,15 @@ import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { z } from 'zod';
 import type { AssistantMessage, JsonObject, ToolCall } from '@earendil-works/pi-ai';
-import { Blackboard } from '../src/pipelines/rihua/blackboard.js';
+import { Blackboard } from '../src/core/blackboard.js';
 import {
   CLUSTERS_FILE,
   INSIGHTS_FILE,
   PLAN_FILE,
   REVIEWS_FILE,
 } from '../src/pipelines/rihua/constants.js';
-import { Ledger } from '../src/pipelines/rihua/ledger.js';
-import { runLlmNode } from '../src/pipelines/rihua/llm-node.js';
+import { Ledger } from '../src/core/ledger.js';
+import { runLlmNode } from '../src/core/llm-node.js';
 import { createAnalystNode } from '../src/pipelines/rihua/nodes/analyst.js';
 import { createScoutNode, type ScoutToolset } from '../src/pipelines/rihua/nodes/scout.js';
 import type { Review } from '../src/pipelines/rihua/types.js';

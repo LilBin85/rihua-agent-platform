@@ -2,7 +2,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
-import { Blackboard } from '../src/pipelines/rihua/blackboard.js';
+import { Blackboard } from '../src/core/blackboard.js';
 import { PLAN_FILE, TASK_SUBDIRS } from '../src/pipelines/rihua/constants.js';
 import { fakeClock } from './helpers/clock.js';
 

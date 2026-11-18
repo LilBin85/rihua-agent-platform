@@ -5,12 +5,12 @@ import {
   REVIEWS_FILE,
   nodeOutputFile,
 } from '../constants.js';
-import { estimateTokens } from '../context-budget.js';
-import { runLlmNode } from '../llm-node.js';
+import { estimateTokens } from '../../../core/context-budget.js';
+import { runLlmNode } from '../../../core/llm-node.js';
 import { memoryIdOf, type MemoryStore } from './store.js';
 import { validateCandidates } from './validate.js';
-import type { Clock } from '../blackboard.js';
-import type { Ledger } from '../ledger.js';
+import type { Clock } from '../../../core/blackboard.js';
+import type { Ledger } from '../../../core/ledger.js';
 import type { LlmProvider, ModelTier } from '../models.js';
 import {
   MemoryCandidateListSchema,
@@ -20,7 +20,7 @@ import {
   type NodeOutput,
   ResearchPlanSchema,
 } from '../types.js';
-import type { Blackboard } from '../blackboard.js';
+import type { Blackboard } from '../../../core/blackboard.js';
 
 /**
  * MemoryWriter（M2.5-3 / 架构 §8.3 写入路径）：任务 DONE 后由编排层调用（R-MEM-02）。

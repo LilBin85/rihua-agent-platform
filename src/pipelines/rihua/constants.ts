@@ -1,65 +1,23 @@
-import type { NodeName } from './types.js';
+import { FIRST_ROUND } from '../../core/constants.js';
+import type { NodeName } from '../../core/types.js';
 
 /**
  * 常量集中一处（R-TYP-04）：逻辑里不出现裸数字。
+ *
+ * M3 机械切片（R-LAY-07）：编排底座的通用常量已搬至 `src/core/constants.ts`，
+ * 此处 re-export 保持既有 import 路径不变（R-TYP-06）；业务产物文件名与阈值留在本文件。
  */
 
-export interface Budget {
-  tokens: number;
-  toolCalls: number;
-  llmCalls: number;
-  wallclockMs: number;
-}
-
-export const MINUTE_MS = 60_000;
-
-/**
- * 架构 §9.2 预算表默认值。
- * PLANNING 档在架构表中未列出，M2-7 回填：单次强模型调用 + 至多两次纠错重试，
- * 不需要工具调用额度（Plan 不调用工具），因此与 Analyst 档解耦。
- */
-export const NODE_BUDGETS: Record<NodeName, Budget> = {
-  // toolCalls 给 1：Plan 不调用工具，但 0 额度会被「已用 >= 上限」判成已耗尽
-  plan: { tokens: 60_000, toolCalls: 1, llmCalls: 3, wallclockMs: 2 * MINUTE_MS },
-  scout: { tokens: 300_000, toolCalls: 50, llmCalls: 20, wallclockMs: 6 * MINUTE_MS },
-  analyst: { tokens: 100_000, toolCalls: 10, llmCalls: 3, wallclockMs: 3 * MINUTE_MS },
-  designer: { tokens: 150_000, toolCalls: 5, llmCalls: 6, wallclockMs: 4 * MINUTE_MS },
-  critic: { tokens: 80_000, toolCalls: 5, llmCalls: 4, wallclockMs: 3 * MINUTE_MS },
-  // 代码节点：不发起任何 LLM/tool 调用，预算不参与守卫（M2-6）
-  finalize: { tokens: 0, toolCalls: 0, llmCalls: 0, wallclockMs: MINUTE_MS },
-  // M2.5 记忆写入（架构 §9.2）：DONE 后跑一次，失败不改变任务终态
-  memory: { tokens: 20_000, toolCalls: 1, llmCalls: 2, wallclockMs: MINUTE_MS },
-};
-
-/** 架构 §4.3：返工上限 2 轮（REWORK ≤ 2），第 2 轮仍不过则降级收尾。 */
-export const MAX_REWORK_ROUNDS = 2;
-
-/** 状态机单次运行的转移上限：防死循环（R-ERR-01 的代码兜底，不靠人工盯）。 */
-export const MAX_STATE_TRANSITIONS = 64;
-
-/** 架构 §9.3：LLM 网络失败退避序列（重试 ≤3 次，2s / 4s / 8s）。 */
-export const LLM_RETRY_DELAYS_MS = [2_000, 4_000, 8_000] as const;
-
-/** 架构 §9.4：单次工具调用超时 10s，超时重试 1 次后标记该源不可用。 */
-export const TOOL_TIMEOUT_MS = 10_000;
-export const TOOL_RETRY_LIMIT = 1;
-
-/** 架构 §9.2 / R-BUD-05：预算 80% 预警、100% 触发降级阶梯。 */
-export const BUDGET_WARNING_RATIO = 0.8;
-
-/** 降级阶梯第 2 步的上下文上限（字）：超了就截断，只保留任务关键段。 */
-export const CONTEXT_MAX_CHARS = 8_000;
-
-/** 降级阶梯第 3 步的范围上限（条）：范围收缩时只保留最重要的 N 项。 */
-export const SCOPE_MAX_ITEMS = 3;
-
-/** 架构 §8.4：Scout 上下文预算（估算 tokens，非计费口径），超限触发确定性压缩。 */
-export const SCOUT_CONTEXT_MAX_TOKENS = 32_000;
-/** 架构 §8.4：压缩时保留的最近轮次（按 assistant 消息计）。 */
-export const SCOUT_COMPACT_KEEP_TURNS = 2;
+export { Budget, MINUTE_MS, NODE_BUDGETS, GLOBAL_BUDGET } from '../../core/constants.js';
+export { MAX_REWORK_ROUNDS, MAX_STATE_TRANSITIONS } from '../../core/constants.js';
+export { LLM_RETRY_DELAYS_MS, TOOL_TIMEOUT_MS, TOOL_RETRY_LIMIT } from '../../core/constants.js';
+export { BUDGET_WARNING_RATIO, CONTEXT_MAX_CHARS, SCOPE_MAX_ITEMS } from '../../core/constants.js';
+export { SCOUT_CONTEXT_MAX_TOKENS, SCOUT_COMPACT_KEEP_TURNS } from '../../core/constants.js';
+export { STATE_FILE, LEDGER_FILE, EVENTS_FILE, FIRST_ROUND } from '../../core/constants.js';
+export { NODE_WRITE_DIR, TASK_SUBDIRS } from '../../core/constants.js';
 
 // ---------------------------------------------------------------------------
-// M2.5 长期记忆（架构 §8.3 / 纪律 §17 / 裁决 #17–#19）
+// 以下为 rihua 业务常量（任务目录六区的产物文件名 / rubric 阈值 / 记忆参数）
 // ---------------------------------------------------------------------------
 
 /** 长期记忆根目录：tasks/_memory/<pipeline>/（裁决 #17：运行期产物，不进 data/）。 */
@@ -80,36 +38,6 @@ export const MEMORY_WRITER_INPUT_TOKENS = 6_000;
 /** MemoryWriter 候选上限（架构 §8.3：≤6 条）。 */
 export const MEMORY_WRITER_MAX_CANDIDATES = 6;
 
-/** 架构 §9.2：全局上限硬编码，不可被 plan.json 覆盖（R-BUD-06）。 */
-export const GLOBAL_BUDGET: Budget = {
-  tokens: 800_000,
-  toolCalls: 120,
-  llmCalls: 40,
-  wallclockMs: 15 * MINUTE_MS,
-};
-
-/**
- * 单写者（架构 §8.2）：每个节点只能写自己的目录，'.' 表示任务根（plan.json）。
- */
-export const NODE_WRITE_DIR: Record<NodeName, string> = {
-  plan: '.',
-  scout: 'raw',
-  analyst: 'analysis',
-  designer: 'design',
-  critic: 'review',
-  // 编排层合并者，唯一被允许在任务根写最终报告（架构 §4.2）
-  finalize: '.',
-  // M2.5：MemoryWriter 专属写区（架构 §8.1）
-  memory: 'memory',
-};
-
-/** 架构 §8.1：任务目录的子区，建任务时一次建齐。 */
-export const TASK_SUBDIRS = ['raw', 'analysis', 'design', 'review', 'memory'] as const;
-
-export const STATE_FILE = 'state.json';
-export const LEDGER_FILE = 'ledger.jsonl';
-/** 事件日志（纪律 §14 裁决 #10）：与账本分文件，保证 ledger 行数 == 调用次数。 */
-export const EVENTS_FILE = 'events.jsonl';
 export const PLAN_FILE = 'plan.json';
 export const REVIEWS_FILE = 'reviews.jsonl';
 /** 架构 §8.1：Analyst 的两个产物，insights.md 为规范产出（checkpoint 记它）。 */
@@ -131,9 +59,6 @@ export const NODE_OUTPUT_FILE: Record<NodeName, string> = {
   finalize: FINAL_REPORT_FILE,
   memory: MEMORY_RESULT_FILE,
 };
-
-/** 幂等键与状态机共用的初始轮次（架构 §8.2：round 从 1 起）。 */
-export const FIRST_ROUND = 1;
 
 /** 架构 §8.1：Designer 的三个产物（prd 按轮次命名，另外两个每轮覆盖）。 */
 export const DESIGN_FEATURES_FILE = 'features.json';

@@ -1,48 +1,51 @@
 import { z } from 'zod';
+import { PlanBudgetSchema, ReviewIssueSchema, ReviewVerdictSchema } from '../../core/types.js';
 
 /**
  * 契约唯一真源（R-TYP-02）：本文件所有 TS 类型均由 z.infer 派生。
  * 每个结构只在 `rihua-agent-architecture.md` 已有定义时才落地，不提前造字段。
+ *
+ * M3 机械切片（R-LAY-07）：编排底座的通用契约已搬至 `src/core/types.ts`，
+ * 此处 re-export 保持既有 import 路径与公开 API 不变（R-TYP-06）；业务契约留在本文件。
  */
 
-/** 架构 §4.2：节点名。M2-6 增加 finalize（代码节点，不做 LLM/tool 调用）。 */
-export const NodeNameSchema = z.enum([
-  'plan',
-  'scout',
-  'analyst',
-  'designer',
-  'critic',
-  'finalize',
-  'memory',
-]);
-export type NodeName = z.infer<typeof NodeNameSchema>;
+export {
+  NodeNameSchema,
+  NodeStatusSchema,
+  UsageSchema,
+  NodeEnvelopeSchema,
+  BudgetSchema,
+  PlanBudgetSchema,
+  LedgerLineSchema,
+  StateNameSchema,
+  IssueSeveritySchema,
+  ReviewIssueSchema,
+  ReviewVerdictSchema,
+  NodeCheckpointSchema,
+  TaskStateSchema,
+  GuardsSchema,
+  EventNameSchema,
+  EventSchema,
+} from '../../core/types.js';
+export type {
+  NodeName,
+  NodeStatus,
+  Usage,
+  NodeEnvelope,
+  NodeOutput,
+  BudgetValue,
+  PlanBudget,
+  LedgerLine,
+  StateName,
+  ReviewIssue,
+  TaskState,
+  Guards,
+  PlatformEvent,
+} from '../../core/types.js';
 
-/** 架构 §4.2：节点状态。degraded 视为可继续，failed 走 §9.3。 */
-export const NodeStatusSchema = z.enum(['ok', 'degraded', 'failed']);
-
-/** 架构 §4.2：usage 四项。costCNY 为人民币，账本直接记它（R-BUD-01）。 */
-export const UsageSchema = z.object({
-  tokens: z.number().int().nonnegative(),
-  toolCalls: z.number().int().nonnegative(),
-  costCNY: z.number().nonnegative(),
-  wallclockMs: z.number().int().nonnegative(),
-});
-export type Usage = z.infer<typeof UsageSchema>;
-
-/**
- * 架构 §4.2：NodeOutput<T> 信封（R-TYP-03）。
- * 信封本体是 schema；泛型只做组合，不重复声明字段。
- */
-export const NodeEnvelopeSchema = z.object({
-  node: NodeNameSchema,
-  status: NodeStatusSchema,
-  usage: UsageSchema,
-  gaps: z.array(z.string()).optional(),
-});
-export type NodeEnvelope = z.infer<typeof NodeEnvelopeSchema>;
-
-/** data 由各节点自己的 schema 校验，故信封上留泛型位置。 */
-export type NodeOutput<T> = NodeEnvelope & { data?: T };
+// ---------------------------------------------------------------------------
+// 以下为 rihua 业务契约
+// ---------------------------------------------------------------------------
 
 /** 架构 §4.2：ResearchPlan。budget 字段的覆盖逻辑属 M2 降级阶梯，本阶段不落地。 */
 export const DataSourceSchema = z.enum(['dataset', 'web_search', 'manual']);
@@ -51,19 +54,6 @@ export const ResearchScopeSchema = z.object({
   region: z.string().min(1),
   audience: z.string().min(1),
 });
-
-/** 架构 §9.2 预算四维（R-BUD-06：plan.json 可覆盖节点上限，但不得超过全局硬上限）。 */
-export const BudgetSchema = z.object({
-  tokens: z.number().int().nonnegative(),
-  toolCalls: z.number().int().nonnegative(),
-  llmCalls: z.number().int().nonnegative(),
-  wallclockMs: z.number().int().nonnegative(),
-});
-export type BudgetValue = z.infer<typeof BudgetSchema>;
-
-/** plan.json 的预算覆盖：按节点给部分维度（M2-7 新增字段，只增不改）。 */
-export const PlanBudgetSchema = z.partialRecord(NodeNameSchema, BudgetSchema.partial());
-export type PlanBudget = z.infer<typeof PlanBudgetSchema>;
 
 /** Plan 输出的历史记忆回填（R-MEM-05：memoryId 与 text 由代码校验，不符即丢弃）。 */
 export const PriorFindingSchema = z.object({
@@ -176,15 +166,6 @@ export type Prd = z.infer<typeof PrdSchema>;
 export const FeaturesFileSchema = z.object({ features: z.array(FeatureSchema) });
 export type FeaturesFile = z.infer<typeof FeaturesFileSchema>;
 
-/** 架构 §4.3：结构化问题（返工指令的唯一输入，禁止自然语言"再改改"）。 */
-export const IssueSeveritySchema = z.enum(['P0', 'P1', 'P2']);
-export const ReviewIssueSchema = z.object({
-  severity: IssueSeveritySchema,
-  location: z.string().min(1),
-  suggestion: z.string().min(1),
-});
-export type ReviewIssue = z.infer<typeof ReviewIssueSchema>;
-
 /** 一条未通过溯源的表述（覆盖率 < 80% 时在评审报告里标「未经数据验证」）。 */
 export const UnverifiedClaimSchema = z.object({
   location: z.string().min(1),
@@ -213,109 +194,12 @@ export const CriticReviewSchema = z.object({
 });
 export type CriticReview = z.infer<typeof CriticReviewSchema>;
 
-export const ReviewVerdictSchema = z.enum(['pass', 'rework']);
 export const CriticOutputSchema = z.object({
   review: CriticReviewSchema,
   coverage: CitationCoverageSchema,
   verdict: ReviewVerdictSchema,
 });
 export type CriticOutput = z.infer<typeof CriticOutputSchema>;
-
-/** 架构 §4.1：状态枚举。 */
-export const StateNameSchema = z.enum([
-  'INIT',
-  'PLANNING',
-  'COLLECTING',
-  'ANALYZING',
-  'DESIGNING',
-  'REVIEWING',
-  'REWORK',
-  'FINALIZING',
-  'DONE',
-  'FAILED',
-  'CANCELLED',
-]);
-export type StateName = z.infer<typeof StateNameSchema>;
-
-/** 架构 §8.2：checkpoint = 幂等键（task_id+node+round）的落盘形态。 */
-export const NodeCheckpointSchema = z.object({
-  node: NodeNameSchema,
-  round: z.number().int().positive(),
-  status: NodeStatusSchema,
-  outputPath: z.string().min(1),
-  usage: UsageSchema,
-  updatedAt: z.string().min(1),
-  /**
-   * M2-6 新增（只增不改）：Critic 的评审结论与结构化问题随 checkpoint 落盘，
-   * 这样「评审完成 → 决策 → 返工」之间崩溃后重入不需要重跑模型也能拿到 verdict 与 issues。
-   */
-  verdict: ReviewVerdictSchema.optional(),
-  issues: z.array(ReviewIssueSchema).optional(),
-});
-
-/** 架构 §8.1：state.json = 当前状态 + 各节点 checkpoint。 */
-export const TaskStateSchema = z.object({
-  taskId: z.string().min(1),
-  state: StateNameSchema,
-  startedAt: z.string().min(1),
-  updatedAt: z.string().min(1),
-  checkpoints: z.partialRecord(NodeNameSchema, NodeCheckpointSchema),
-  /** M2-6 新增：当前设计/评审轮次（缺省视为 1，M1/M2-1~5 的 state.json 仍可读）。 */
-  round: z.number().int().positive().optional(),
-  /** M2-6 新增：是否已发生过降级（节点 degraded / 返工耗尽 / wallclock 兜底），最终报告状态头用。 */
-  degraded: z.boolean().optional(),
-  /** M2-6 新增：累积的缺口声明，供 final-report 的缺口清单（复跑时从 state 恢复）。 */
-  gaps: z.array(z.string()).optional(),
-  /** M2-6 新增：上一轮评审的结构化返工指令（Designer 返工时消费）。 */
-  issues: z.array(ReviewIssueSchema).optional(),
-});
-export type TaskState = z.infer<typeof TaskStateSchema>;
-
-/** 架构 §4.4 的四条守卫结果，随转移事件一起落盘（R-OBS-01）。 */
-export const GuardsSchema = z.object({
-  status: z.boolean(),
-  budget: z.boolean(),
-  schema: z.boolean(),
-  wallclock: z.boolean(),
-});
-export type Guards = z.infer<typeof GuardsSchema>;
-
-/**
- * 事件（R-OBS-01/02）：v 为版本号，字段只增不改。
- * 落 tasks/{id}/events.jsonl，与 ledger.jsonl 分开（纪律 §14 裁决 #10）。
- */
-export const EventNameSchema = z.enum([
-  'state.transition',
-  'node.reused',
-  'budget.warning',
-  'context.compacted',
-]);
-export const EventSchema = z.object({
-  v: z.literal(1),
-  ts: z.string().min(1),
-  name: EventNameSchema,
-  taskId: z.string().min(1),
-  node: NodeNameSchema.optional(),
-  round: z.number().int().positive().optional(),
-  from: StateNameSchema,
-  to: StateNameSchema,
-  guards: GuardsSchema,
-  reason: z.string().optional(),
-});
-export type PlatformEvent = z.infer<typeof EventSchema>;
-
-/** 架构 §9.8：账本行。一次 LLM/tool 调用一行，failed 也记（R-BUD-02）。 */
-export const LedgerLineSchema = z.object({
-  ts: z.string().min(1),
-  node: NodeNameSchema,
-  type: z.enum(['llm', 'tool']),
-  name: z.string().min(1),
-  tokens: z.number().int().nonnegative(),
-  costCNY: z.number().nonnegative(),
-  latencyMs: z.number().int().nonnegative(),
-  status: z.enum(['ok', 'failed']),
-});
-export type LedgerLine = z.infer<typeof LedgerLineSchema>;
 
 // ---------------------------------------------------------------------------
 // M2.5 长期记忆（架构 §8.3 / 纪律 §17）

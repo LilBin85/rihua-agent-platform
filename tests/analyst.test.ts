@@ -3,14 +3,14 @@ import os from 'node:os';
 import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { z } from 'zod';
-import { Blackboard, type Clock } from '../src/pipelines/rihua/blackboard.js';
+import { Blackboard, type Clock } from '../src/core/blackboard.js';
 import {
   CLUSTERS_FILE,
   INSIGHTS_FILE,
   PLAN_FILE,
   REVIEWS_FILE,
 } from '../src/pipelines/rihua/constants.js';
-import { Ledger } from '../src/pipelines/rihua/ledger.js';
+import { Ledger } from '../src/core/ledger.js';
 import {
   ANALYST_CLUSTER_K,
   clusterReviews,

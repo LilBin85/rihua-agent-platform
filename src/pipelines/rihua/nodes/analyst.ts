@@ -1,6 +1,6 @@
 import { z } from 'zod';
 import { CLUSTERS_FILE, INSIGHTS_FILE, PLAN_FILE, REVIEWS_FILE } from '../constants.js';
-import { runLlmNode } from '../llm-node.js';
+import { runLlmNode } from '../../../core/llm-node.js';
 import { applySkills } from '../skills.js';
 import type { LlmProvider, ModelTier } from '../models.js';
 import type { NodeContext, NodeDefinition } from '../state-machine.js';

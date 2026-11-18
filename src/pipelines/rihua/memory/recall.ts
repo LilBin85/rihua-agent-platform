@@ -3,7 +3,7 @@ import {
   MEMORY_RECALL_TOKEN_BUDGET,
   MEMORY_RECALL_TOP_K,
 } from '../constants.js';
-import { estimateTokens } from '../context-budget.js';
+import { estimateTokens } from '../../../core/context-budget.js';
 import { MemoryStore, normalizeKey } from './store.js';
 import { bm25Scores } from './bm25.js';
 import type { MemoryEntry } from '../types.js';

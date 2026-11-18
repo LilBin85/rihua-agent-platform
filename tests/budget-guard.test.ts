@@ -2,7 +2,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
-import { Blackboard } from '../src/pipelines/rihua/blackboard.js';
+import { Blackboard } from '../src/core/blackboard.js';
 import {
   applyBudgetLadder,
   applyModelDowngrade,
@@ -11,7 +11,7 @@ import {
   shouldFinishEarly,
   shrinkScope,
   truncateContext,
-} from '../src/pipelines/rihua/budget-guard.js';
+} from '../src/core/budget-guard.js';
 import {
   CONTEXT_MAX_CHARS,
   GLOBAL_BUDGET,
@@ -19,7 +19,7 @@ import {
   NODE_BUDGETS,
   SCOPE_MAX_ITEMS,
 } from '../src/pipelines/rihua/constants.js';
-import { Ledger } from '../src/pipelines/rihua/ledger.js';
+import { Ledger } from '../src/core/ledger.js';
 import { createDesignerNode } from '../src/pipelines/rihua/nodes/designer.js';
 import { fakeClock } from './helpers/clock.js';
 import { createScriptedProvider } from './helpers/fake-llm-provider.js';

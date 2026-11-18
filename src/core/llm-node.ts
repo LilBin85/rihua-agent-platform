@@ -4,7 +4,7 @@ import { applyBudgetLadder, describeDegradation, evaluateBudget } from './budget
 import type { Clock } from './blackboard.js';
 import { BudgetExceededError, type Ledger } from './ledger.js';
 import { retryWithBackoff } from './retry.js';
-import type { LlmProvider, ModelTier, ScoutCompletion } from './models.js';
+import type { LlmProvider, ModelTier, ScoutCompletion } from './types.js';
 import type { NodeName, NodeOutput } from './types.js';
 
 /**
@@ -34,7 +34,7 @@ export interface LlmNodeRunOptions<T> {
   tier: ModelTier;
   /** 角色与判断依据（skill 正文也拼在这里）。 */
   system: string;
-  /** 本次任务的具体输入，如「调研命题：…」。 */
+  /** 本次任务的具体输入，如「任务输入：…」。 */
   prompt: string;
   /** 唯一真源（R-TYP-02）：输出 JSON 用它校验，同时由它生成给模型的字段约束。 */
   schema: z.ZodType<T>;

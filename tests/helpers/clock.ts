@@ -1,4 +1,4 @@
-import type { Clock } from '../../src/pipelines/rihua/blackboard.js';
+import type { Clock } from '../../src/core/blackboard.js';
 
 /** 确定性时钟基准：所有需要可复现时间的用例共用它。 */
 export const CLOCK_BASE = 1_700_000_000_000;

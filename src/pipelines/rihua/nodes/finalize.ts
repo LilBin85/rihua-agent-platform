@@ -1,4 +1,4 @@
-import type { Blackboard, Clock } from '../blackboard.js';
+import type { Blackboard, Clock } from '../../../core/blackboard.js';
 import { computeCitationCoverage, parseInsightCitations } from '../citations.js';
 import {
   DESIGN_FEATURES_FILE,

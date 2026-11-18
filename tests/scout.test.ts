@@ -3,10 +3,10 @@ import os from 'node:os';
 import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import type { AssistantMessage, JsonObject, ToolCall } from '@earendil-works/pi-ai';
-import { Blackboard, type Clock } from '../src/pipelines/rihua/blackboard.js';
+import { Blackboard, type Clock } from '../src/core/blackboard.js';
 import { CLOCK_BASE, fakeClock } from './helpers/clock.js';
 import { PLAN_FILE, REVIEWS_FILE } from '../src/pipelines/rihua/constants.js';
-import { Ledger } from '../src/pipelines/rihua/ledger.js';
+import { Ledger } from '../src/core/ledger.js';
 import {
   CNY_PRICE_PER_MILLION_TOKENS,
   createDryRunProvider,

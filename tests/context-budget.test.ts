@@ -4,7 +4,7 @@ import {
   compactMessages,
   estimateMessageTokens,
   estimateTokens,
-} from '../src/pipelines/rihua/context-budget.js';
+} from '../src/core/context-budget.js';
 import { CLOCK_BASE, fakeClock } from './helpers/clock.js';
 
 function userMessage(text: string): Message {

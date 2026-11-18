@@ -7,7 +7,7 @@ import {
   nodeOutputFile,
 } from '../constants.js';
 import { computeCitationCoverage } from '../citations.js';
-import { runLlmNode } from '../llm-node.js';
+import { runLlmNode } from '../../../core/llm-node.js';
 import type { LlmProvider, ModelTier } from '../models.js';
 import { applySkills } from '../skills.js';
 import type { NodeContext, NodeDefinition } from '../state-machine.js';

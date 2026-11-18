@@ -6,8 +6,10 @@ import {
   SCOPE_MAX_ITEMS,
   type Budget,
 } from './constants.js';
-import type { ModelTier } from './models.js';
-import type { NodeName, PlanBudget } from './types.js';
+import type { BudgetUsage, ModelTier, NodeName, PlanBudget } from './types.js';
+
+/** 预算用量维度复用 core 契约切片；re-export 保持既有公开 API（R-TYP-06）。 */
+export type { BudgetUsage };
 
 /**
  * 预算四步降级阶梯（架构 §9.2，R-BUD-04/05）。
@@ -29,12 +31,6 @@ export type DegradationStep =
   | 'context-truncate'
   | 'scope-reduce'
   | 'immediate-finish';
-
-export interface BudgetUsage {
-  tokens: number;
-  toolCalls: number;
-  llmCalls: number;
-}
 
 export interface BudgetStatus {
   /** 各维度使用率的最大值（0 起点，可 >1）。 */

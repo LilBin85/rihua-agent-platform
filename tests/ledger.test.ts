@@ -2,8 +2,8 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
-import { Blackboard } from '../src/pipelines/rihua/blackboard.js';
-import { BudgetExceededError, Ledger } from '../src/pipelines/rihua/ledger.js';
+import { Blackboard } from '../src/core/blackboard.js';
+import { BudgetExceededError, Ledger } from '../src/core/ledger.js';
 import { fakeClock } from './helpers/clock.js';
 
 describe('ledger 预扣式核算（R-BUD-03）', () => {

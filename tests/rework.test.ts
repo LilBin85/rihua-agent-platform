@@ -3,7 +3,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { z } from 'zod';
-import { Blackboard } from '../src/pipelines/rihua/blackboard.js';
+import { Blackboard } from '../src/core/blackboard.js';
 import { REVIEWS_FILE } from '../src/pipelines/rihua/constants.js';
 import { createAnalystNode } from '../src/pipelines/rihua/nodes/analyst.js';
 import { createCriticNode } from '../src/pipelines/rihua/nodes/critic.js';
