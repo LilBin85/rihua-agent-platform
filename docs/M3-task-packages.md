@@ -50,3 +50,20 @@
 ---
 
 **执行顺序**：M3-1 → M3-2 → M3-3 → M3-4；每包验收通过才开下一包（R-FLOW-01）。真实跑批成本预计 ¥1–5 量级，执行前向用户报数。
+
+## 执行结果
+
+| 包 | 状态 | 提交 | 证据 |
+|---|---|---|---|
+| M3-1 core 机械搬运 | 完成 | `6829982` | `pnpm typecheck/test/lint` 全绿；`core/` 零业务词；git 记录为 rename |
+| M3-2 evals 基建 + golden 集 | 完成 | `7ea0e22` | `pnpm eval:compare --dry-run` 三档 DONE；`tests/eval-score.test.ts` 9 用例 |
+| M3-3 记忆冷/热对比 | 完成 | `3a5171c`（后续修复见 `9ec41d3`） | `pnpm eval:memory --dry-run` 两轮 DONE；真实跑批预热 `priorFindings=1` |
+| M3-4 真实跑批 + 门禁报告 | 完成 | 见 `docs/M3-gate-report.md` | 三档全 DONE、`compare-glm53-low.md` / `ledger-glm53-low.txt` |
+
+**与计划的偏差**（已登记，不需破例）：
+- A 档预算档从「复用 Scout 档」改为「全局预算档」：15 轮单 agent loop 的上下文累积超出 Scout 档，实测撞 300k tokens 上限
+- A 档工具结果改为增量 + 截断回传：全量回传导致单次跑批烧 26 万 tokens（¥1.88），改后降至 ¥0.05 量级
+- analyst/designer 增加输出长度硬约束：单次输出 21.6k tokens 导致 205 秒延迟，实测瓶颈是解码速率（70–110 t/s）
+- 三档改为并行执行：三档互不依赖（独立任务目录与记忆 pipeline），wallclock 约减半
+- `memory-compare` 接线 `memoryWriter`：首版漏传导致冷启动未写记忆、预热召回恒为 0
+

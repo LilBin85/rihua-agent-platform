@@ -1,0 +1,77 @@
+# 三档评测 ledger 明细快照（glm-5.3 / reasoning=low，seed=20261118）
+
+> **来源与完整性声明**：本文件是跑批结束后、从各档任务目录 `tasks/evals/eval-{A,B,C}-20261118/ledger.jsonl`
+> 逐行打印出的快照。跑批本身由 `pnpm eval:compare` 生成，数字未经手工修改。
+> **已知问题**：随后清理运行期目录时误将上述三个任务目录一并删除，原始 ledger.jsonl 已不存在；
+> 汇总表 `compare-glm53-low.md` 与本快照是仅存的证据。重建方式见文末。
+> 该问题已记入 `docs/M3-gate-report.md` 的「发现未改」。
+
+## A 档（单 agent，6 次 LLM + 3 次 tool）
+
+```
+analyst agent-a.turn.1    tokens=1268   cacheRead=0  cost=CNY 0.011864  latency=6374ms
+analyst list_reviews      tokens=0      cacheRead=0  cost=CNY 0          latency=0ms
+analyst agent-a.turn.2    tokens=3130   cacheRead=0  cost=CNY 0.019768  latency=5521ms
+analyst list_reviews      tokens=0      cacheRead=0  cost=CNY 0          latency=0ms
+analyst agent-a.turn.3    tokens=0      cacheRead=0  cost=CNY 0          latency=52425ms
+analyst agent-a.turn.4    tokens=0      cacheRead=0  cost=CNY 0          latency=19040ms
+analyst agent-a.turn.5    tokens=0      cacheRead=0  cost=CNY 0          latency=179149ms
+analyst agent-a.turn.6    tokens=12984  cacheRead=0  cost=CNY 0.251792  latency=82859ms
+analyst deliver_report    tokens=0      cacheRead=0  cost=CNY 0          latency=0ms
+```
+
+合计：LLM 6 次（其中 3 次 tokens=0、cost=0，见下方说明）、tool 3 次；¥0.2834；wallclock 345376ms。
+
+## B 档（纯 workflow，8 次 LLM + 0 次 tool）
+
+```
+plan     plan.complete      tokens=1756   cacheRead=0     cost=CNY 0.035568  latency=16186ms
+analyst  analyst.complete   tokens=17861  cacheRead=0     cost=CNY 0.458368  latency=210170ms
+designer designer.complete  tokens=8627   cacheRead=0     cost=CNY 0.197736  latency=96780ms
+critic   critic.complete    tokens=10139  cacheRead=0     cost=CNY 0.239332  latency=94595ms
+designer designer.complete  tokens=21477  cacheRead=1280  cost=CNY 0.535956  latency=241175ms
+critic   critic.complete    tokens=15298  cacheRead=640   cost=CNY 0.374944  latency=199416ms
+designer designer.complete  tokens=0      cacheRead=0     cost=CNY 0          latency=19111ms
+designer designer.complete  tokens=20367  cacheRead=2176  cost=CNY 0.5009    latency=220822ms
+```
+
+合计：LLM 8 次、tool 0 次；¥2.3428；wallclock 1098509ms。
+
+## C 档（混合：workflow + Scout agent loop，10 次 LLM + 2 次 tool）
+
+```
+plan     plan.complete      tokens=1189   cacheRead=0     cost=CNY 0.019692  latency=7091ms
+scout    scout.turn.1       tokens=1185   cacheRead=0     cost=CNY 0.001306  latency=7987ms
+scout    list_reviews       tokens=0      cacheRead=0     cost=CNY 0          latency=0ms
+scout    scout.turn.2       tokens=8186   cacheRead=0     cost=CNY 0.0095688 latency=21936ms
+scout    save_batch         tokens=0      cacheRead=0     cost=CNY 0          latency=0ms
+scout    scout.turn.3       tokens=8611   cacheRead=0     cost=CNY 0.0077108 latency=12675ms
+analyst  analyst.complete   tokens=17098  cacheRead=0     cost=CNY 0.437004  latency=176024ms
+designer designer.complete  tokens=13638  cacheRead=0     cost=CNY 0.339904  latency=165249ms
+critic   critic.complete    tokens=9783   cacheRead=0     cost=CNY 0.225404  latency=110602ms
+critic   critic.complete    tokens=0      cacheRead=0     cost=CNY 0          latency=19115ms
+critic   critic.complete    tokens=12034  cacheRead=640   cost=CNY 0.284012  latency=129981ms
+designer designer.complete  tokens=24751  cacheRead=2048  cost=CNY 0.63786   latency=310155ms
+```
+
+合计：LLM 10 次、tool 2 次；¥1.9625；wallclock 961016ms。
+
+## 两处需要解释的记账事实（不是缺陷，均为已有契约行为）
+
+1. **tokens=0 且 cost=0 的调用行**：A 档 turn.3/4/5、B 档 designer 第 7 次、C 档 critic 第 10 次。
+   这些是 provider 返回 `stopReason='error'` 的空响应（多为限流/超时），
+   按裁决 #20 口径「模型返回响应即记 ok」落行，但 provider 未给用量故 tokens/cost 为 0。
+   它们如实计入了调用次数，因此「账本行数 == 调用次数」仍成立（R-BUD-01）。
+2. **cacheRead 非零的行**：B 档 designer ×2、B 档 critic ×1、C 档 critic ×1、C 档 designer ×1。
+   这些是**返工轮重复发送相同前缀**触发的隐式缓存命中（1280 / 2176 / 640 / 640 / 2048 tokens），
+   占该次调用总量 1–6%。首轮调用全部 cacheRead=0（详见 `docs/M3-eval-report.md`「上下文缓存实测」）。
+
+## 重建方式（如需重新取得原始 ledger）
+
+```
+pnpm eval:compare            # 当前 TIER_CONFIG = 全 glm-5.3-flash
+```
+
+若要复现本快照的 glm-5.3 口径，先把 `src/pipelines/rihua/models.ts` 的
+`TIER_CONFIG.strong` 改为 `{ modelId: 'glm-5.3', reasoning: 'low' }`，再执行上面命令。
+成本约 ¥4.6（三档合计），耗时约 40 分钟。

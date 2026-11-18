@@ -80,7 +80,14 @@ tests/                      # 单元测试与测试辅助
 - **M2.5-3** MemoryWriter：DONE 后编排层写入（LLM 只产候选，代码做白名单/路径穿越/PII/置信度校验，R-MEM-01），失败不改任务终态（R-MEM-06）；dry-run 全链路零成本含记忆
 - **M2.5-4** `pnpm memory:list` CLI + 文档同步 + 本门禁报告
 
-下一步为 M3（三档评测 + golden 集 + core 机械搬运），M2.5 签字后开工。
+**M3 已完成（待人工签字）**（4 个包；逐项证据见 [docs/M3-gate-report.md](docs/M3-gate-report.md)，评测数据见 [docs/M3-eval-report.md](docs/M3-eval-report.md)）：
+
+- **M3-1** 编排底座机械搬运：`src/core/` 收纳 blackboard / retry / context-budget / ledger / budget-guard / llm-node（`git mv` 整文件）+ types/constants 通用切片，**零接口改动**，`core/` 零业务词
+- **M3-2** 三档评测 harness：`evals/` 含 golden 集（20 条洞察 + 12 项 PRD checklist）、A 单 agent / B 纯 workflow / C 混合三档 runner、代码打分与汇总纯函数；`pnpm eval:compare`
+- **M3-3** 记忆冷/热对比：`pnpm eval:memory`，held-out 双命题冷启动 vs 预热，预热跑 `priorFindings=1` 证明召回生效
+- **M3-4** 真实跑批与门禁归档：三档全 DONE（洞察 6/6/6、引用覆盖率 100%、checklist 12/12），成本 A ¥0.28 / B ¥2.34 / C ¥1.96，返工是成本与耗时第一大头
+
+下一步为 M4（chatbi：DuckDB + 语义层 + mcp-dw + 问数 Agent），M3 签字后开工。
 记忆层设计与选型见 [platform-blueprint.md](platform-blueprint.md) §3.5、[rihua-agent-architecture.md](rihua-agent-architecture.md) §8.3–§8.5、[docs/adr/0002-memory-layer.md](docs/adr/0002-memory-layer.md)；门禁见 [CODING-DISCIPLINE.md](CODING-DISCIPLINE.md) §12。
 
 ## 数据声明（R-DAT-02）
