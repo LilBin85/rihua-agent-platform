@@ -1,3 +1,4 @@
+import { NODE_BUDGETS, RIHUA_LAYOUT } from '../src/pipelines/rihua/constants.js';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -26,9 +27,9 @@ describe('故障注入 1/3：断网（provider 请求失败）', () => {
     const rootDir = fs.mkdtempSync(path.join(os.tmpdir(), 'rihua-net-'));
     const sleepLog: number[] = [];
     const clock = fakeClock(CLOCK_BASE, sleepLog);
-    const blackboard = Blackboard.open(rootDir, 'task-1', clock);
+    const blackboard = Blackboard.open(rootDir, 'task-1', RIHUA_LAYOUT, clock);
     blackboard.initState('task-1');
-    const ledger = new Ledger(blackboard, clock);
+    const ledger = new Ledger(blackboard, clock, NODE_BUDGETS);
     const provider = createScriptedProvider(() => new Error('网络不可达'));
 
     const output = await runLlmNode({
@@ -59,7 +60,7 @@ describe('故障注入 1/3：断网（provider 请求失败）', () => {
   it('Analyst 遇断网：仍产出 clusters.json 与降级 insights.md（R-ERR-04）', async () => {
     const rootDir = fs.mkdtempSync(path.join(os.tmpdir(), 'rihua-net-analyst-'));
     const clock = fakeClock();
-    const blackboard = Blackboard.open(rootDir, 'task-1', clock);
+    const blackboard = Blackboard.open(rootDir, 'task-1', RIHUA_LAYOUT, clock);
     blackboard.initState('task-1');
     blackboard.writeJson('plan', PLAN_FILE, {
       topic: TOPIC,
@@ -72,7 +73,7 @@ describe('故障注入 1/3：断网（provider 请求失败）', () => {
       { sourceId: 'jd-1', platform: 'jd', category: '洗衣凝珠', rating: 2, text: '外膜没化' },
       { sourceId: 'jd-2', platform: 'jd', category: '洗衣凝珠', rating: 1, text: '快洗不化' },
     ]);
-    const ledger = new Ledger(blackboard, clock);
+    const ledger = new Ledger(blackboard, clock, NODE_BUDGETS);
 
     const output = await createAnalystNode({
       provider: createScriptedProvider(() => new Error('网络不可达')),
@@ -90,7 +91,7 @@ describe('故障注入 2/3：空数据源（reviews.jsonl 为空）', () => {
   it('不调用模型、产出带缺口的 insights.md 与空 clusters.json', async () => {
     const rootDir = fs.mkdtempSync(path.join(os.tmpdir(), 'rihua-empty-'));
     const clock = fakeClock();
-    const blackboard = Blackboard.open(rootDir, 'task-1', clock);
+    const blackboard = Blackboard.open(rootDir, 'task-1', RIHUA_LAYOUT, clock);
     blackboard.initState('task-1');
     blackboard.writeJson('plan', PLAN_FILE, {
       topic: TOPIC,
@@ -100,7 +101,7 @@ describe('故障注入 2/3：空数据源（reviews.jsonl 为空）', () => {
       deliverables: ['insights'],
     });
     blackboard.writeJsonl('scout', REVIEWS_FILE, []);
-    const ledger = new Ledger(blackboard, clock);
+    const ledger = new Ledger(blackboard, clock, NODE_BUDGETS);
     const provider = createScriptedProvider(() => '{}');
 
     const output = await createAnalystNode({ provider }).run({
@@ -160,7 +161,7 @@ describe('故障注入 3/3：工具超时（10s，重试 1 次）', () => {
   it('list_reviews 挂起：10s 超时 → 重试 1 次 → 记 gap 并继续，产物仍落盘', async () => {
     vi.useFakeTimers();
     const clock = fakeClock();
-    const blackboard = Blackboard.open(rootDir, 'task-1', clock);
+    const blackboard = Blackboard.open(rootDir, 'task-1', RIHUA_LAYOUT, clock);
     blackboard.initState('task-1');
     blackboard.writeJson('plan', PLAN_FILE, {
       topic: TOPIC,
@@ -169,7 +170,7 @@ describe('故障注入 3/3：工具超时（10s，重试 1 次）', () => {
       targetReviewCount: 200,
       deliverables: ['reviews'],
     });
-    const ledger = new Ledger(blackboard, clock);
+    const ledger = new Ledger(blackboard, clock, NODE_BUDGETS);
 
     const hangingToolset: ScoutToolset = {
       // 永不 resolve：模拟 MCP server 挂死

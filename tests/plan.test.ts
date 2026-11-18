@@ -1,3 +1,4 @@
+import { NODE_BUDGETS, RIHUA_LAYOUT } from '../src/pipelines/rihua/constants.js';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -69,9 +70,9 @@ describe('Plan 节点：真 LLM 调用 + plan.json 落盘（M2-1）', () => {
 
   function createEnv(): { clock: Clock; blackboard: Blackboard; ledger: Ledger } {
     const clock = fakeClock();
-    const blackboard = Blackboard.open(rootDir, 'task-1', clock);
+    const blackboard = Blackboard.open(rootDir, 'task-1', RIHUA_LAYOUT, clock);
     blackboard.initState('task-1');
-    return { clock, blackboard, ledger: new Ledger(blackboard, clock) };
+    return { clock, blackboard, ledger: new Ledger(blackboard, clock, NODE_BUDGETS) };
   }
 
   it('模型输出合法时落盘 plan.json，且不再有 M1 占位 gap', async () => {
@@ -122,7 +123,7 @@ describe('Plan 节点：真 LLM 调用 + plan.json 落盘（M2-1）', () => {
     expect(state.checkpoints.plan?.status).toBe('ok');
     expect(fs.existsSync(path.join(rootDir, 'task-1', PLAN_FILE))).toBe(true);
 
-    const ledger = Blackboard.open(rootDir, 'task-1', fakeClock()).readLedgerLines();
+    const ledger = Blackboard.open(rootDir, 'task-1', RIHUA_LAYOUT, fakeClock()).readLedgerLines();
     expect(ledger).toHaveLength(1);
     expect(ledger[0]?.node).toBe('plan');
     expect(ledger[0]?.type).toBe('llm');
@@ -148,9 +149,9 @@ describe('Plan × 长期记忆召回（M2.5-2 / R-MEM-04/05）', () => {
 
   function env(): { clock: Clock; blackboard: Blackboard; ledger: Ledger } {
     const clock = fakeClock();
-    const blackboard = Blackboard.open(rootDir, 'task-1', clock);
+    const blackboard = Blackboard.open(rootDir, 'task-1', RIHUA_LAYOUT, clock);
     blackboard.initState('task-1');
-    return { clock, blackboard, ledger: new Ledger(blackboard, clock) };
+    return { clock, blackboard, ledger: new Ledger(blackboard, clock, NODE_BUDGETS) };
   }
 
   function planProviderWithPriorFindings(priorFindings: unknown): ScriptedProvider {

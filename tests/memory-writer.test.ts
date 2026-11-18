@@ -1,3 +1,4 @@
+import { NODE_BUDGETS, RIHUA_LAYOUT } from '../src/pipelines/rihua/constants.js';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -36,9 +37,9 @@ describe('MemoryWriter（M2.5-3 / 架构 §8.3 写入路径）', () => {
   beforeEach(() => {
     rootDir = fs.mkdtempSync(path.join(os.tmpdir(), 'rihua-mem-writer-'));
     clock = fakeClock();
-    board = Blackboard.open(rootDir, TASK, clock);
+    board = Blackboard.open(rootDir, TASK, RIHUA_LAYOUT, clock);
     board.initState(TASK);
-    ledger = new Ledger(board, clock);
+    ledger = new Ledger(board, clock, NODE_BUDGETS);
     store = new MemoryStore(rootDir, 'rihua');
     board.writeJson('plan', 'plan.json', {
       topic: '洗衣凝珠在年轻家庭市场的产品机会',

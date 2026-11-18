@@ -2,7 +2,8 @@ import type { AssistantMessage, Message, Tool } from '@earendil-works/pi-ai';
 import { z } from 'zod';
 import { Blackboard, systemClock } from '../../src/core/blackboard.js';
 import { Ledger } from '../../src/core/ledger.js';
-import { GLOBAL_BUDGET, NODE_BUDGETS } from '../../src/core/constants.js';
+import { GLOBAL_BUDGET } from '../../src/core/constants.js';
+import { NODE_BUDGETS, RIHUA_LAYOUT } from '../../src/pipelines/rihua/constants.js';
 import type { LlmProvider } from '../../src/core/types.js';
 import { InsightsSchema, PrdSchema, type Feature, type Review, type TaskState } from '../../src/pipelines/rihua/types.js';
 import { INSIGHTS_FILE } from '../../src/pipelines/rihua/constants.js';
@@ -157,7 +158,7 @@ function renderPrdMarkdown(deliverable: ADeliverable): string {
 
 export async function runTierA(provider: LlmProvider, dryRun: boolean): Promise<TaskState> {
   const clock = systemClock;
-  const blackboard = Blackboard.open(EVALS_TASKS_ROOT, evalTaskId('A'), clock);
+  const blackboard = Blackboard.open(EVALS_TASKS_ROOT, evalTaskId('A'), RIHUA_LAYOUT, clock);
   // A 档是 15 轮单 agent loop，不能套 analyst 的「单次调用+重试」档；
   // 用全局预算档做 A 档的 agent loop 上限（复用既有常量，不自造数字，R-TYP-04）
   const agentBudgets = { ...NODE_BUDGETS, analyst: GLOBAL_BUDGET };

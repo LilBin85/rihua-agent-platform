@@ -1,3 +1,4 @@
+import { NODE_BUDGETS, RIHUA_LAYOUT } from '../src/pipelines/rihua/constants.js';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -13,8 +14,8 @@ describe('ledger 预扣式核算（R-BUD-03）', () => {
 
   beforeEach(() => {
     rootDir = fs.mkdtempSync(path.join(os.tmpdir(), 'rihua-ledger-'));
-    blackboard = Blackboard.open(rootDir, 'task-1', fakeClock());
-    ledger = new Ledger(blackboard, fakeClock());
+    blackboard = Blackboard.open(rootDir, 'task-1', RIHUA_LAYOUT, fakeClock());
+    ledger = new Ledger(blackboard, fakeClock(), NODE_BUDGETS);
   });
 
   afterEach(() => {
@@ -97,7 +98,7 @@ describe('ledger 预扣式核算（R-BUD-03）', () => {
     });
     ledger.commit(reservation);
 
-    const reopened = new Ledger(blackboard, fakeClock());
+    const reopened = new Ledger(blackboard, fakeClock(), NODE_BUDGETS);
     expect(reopened.usageOf('scout', 0).tokens).toBe(3_000);
   });
 });

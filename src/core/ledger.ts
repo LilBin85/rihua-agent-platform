@@ -1,5 +1,5 @@
 import type { Blackboard, Clock } from './blackboard.js';
-import { NODE_BUDGETS, GLOBAL_BUDGET, type Budget } from './constants.js';
+import { GLOBAL_BUDGET, type Budget } from './constants.js';
 import type { BudgetUsage } from './budget-guard.js';
 import type { LedgerLine, NodeName, Usage } from './types.js';
 
@@ -52,15 +52,15 @@ const COUNTED_DIMENSIONS = ['tokens', 'toolCalls', 'llmCalls'] as const;
  * 账本是唯一事实来源：计数器在构造时由既有 ledger.jsonl 派生，不另建状态文件。
  */
 export class Ledger {
-  private budgetsRef: Record<NodeName, Budget>;
+  private budgetsRef: Readonly<Record<NodeName, Budget>>;
   private readonly perNode = new Map<NodeName, Counters>();
   private readonly global: Counters = emptyCounters();
 
   constructor(
     private readonly blackboard: Blackboard,
     private readonly clock: Clock,
-    /** 节点预算（M2-7：可被 plan.json 覆盖，但已由 resolveBudgets 钳制到全局上限内）。 */
-    budgets: Record<NodeName, Budget> = NODE_BUDGETS,
+    /** 节点预算由各流水线注入（M4-1：core 不再持有 rihua 的预算表）。 */
+    budgets: Readonly<Record<NodeName, Budget>>,
   ) {
     this.budgetsRef = budgets;
 
@@ -89,13 +89,15 @@ export class Ledger {
   }
 
   /** plan.json 中途产出后可刷新节点预算（R-BUD-06：已由 resolveBudgets 钳制）。 */
-  updateBudgets(budgets: Record<NodeName, Budget>): void {
+  updateBudgets(budgets: Readonly<Record<NodeName, Budget>>): void {
     this.budgetsRef = budgets;
   }
 
   /** 该节点的预算上限（plan.json 覆盖后的结果）。 */
   limitOf(node: NodeName): Budget {
-    return this.budgetsRef[node] ?? NODE_BUDGETS[node];
+    const budget = this.budgetsRef[node];
+    if (budget === undefined) throw new Error(`节点预算未配置：${node}`);
+    return budget;
   }
 
   /** 该节点已用量（供预算水位与降级阶梯判定；R-BUD-05）。 */

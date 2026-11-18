@@ -1,3 +1,4 @@
+import { NODE_BUDGETS, RIHUA_LAYOUT } from '../src/pipelines/rihua/constants.js';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -98,7 +99,7 @@ describe('Analyst 节点：sourceId 溯源由代码断言（R-NOD-07）', () => 
     ledger: Ledger;
   } {
     const clock = fakeClock();
-    const blackboard = Blackboard.open(rootDir, 'task-1', clock);
+    const blackboard = Blackboard.open(rootDir, 'task-1', RIHUA_LAYOUT, clock);
     blackboard.initState('task-1');
     blackboard.writeJson('plan', PLAN_FILE, {
       topic: TOPIC,
@@ -108,7 +109,7 @@ describe('Analyst 节点：sourceId 溯源由代码断言（R-NOD-07）', () => 
       deliverables: ['insights', 'prd'],
     });
     blackboard.writeJsonl('scout', REVIEWS_FILE, reviews);
-    return { clock, blackboard, ledger: new Ledger(blackboard, clock) };
+    return { clock, blackboard, ledger: new Ledger(blackboard, clock, NODE_BUDGETS) };
   }
 
   it('引用不存在的 sourceId：带错误重试，第二次合法则通过', async () => {
@@ -181,7 +182,7 @@ describe('Analyst 节点：空数据必须产出带缺口的可用产物（R-ERR
 
   it('reviews.jsonl 为空：不调用模型、status=degraded、clusters.json 与 insights.md 都存在', async () => {
     const clock = fakeClock();
-    const blackboard = Blackboard.open(rootDir, 'task-1', clock);
+    const blackboard = Blackboard.open(rootDir, 'task-1', RIHUA_LAYOUT, clock);
     blackboard.initState('task-1');
     blackboard.writeJson('plan', PLAN_FILE, {
       topic: TOPIC,
@@ -191,7 +192,7 @@ describe('Analyst 节点：空数据必须产出带缺口的可用产物（R-ERR
       deliverables: ['insights'],
     });
     blackboard.writeJsonl('scout', REVIEWS_FILE, []);
-    const ledger = new Ledger(blackboard, clock);
+    const ledger = new Ledger(blackboard, clock, NODE_BUDGETS);
     const provider = createScriptedProvider(() => insightsText(['jd-1']));
 
     const output = await createAnalystNode({ provider }).run({

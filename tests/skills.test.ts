@@ -1,3 +1,4 @@
+import { NODE_BUDGETS, RIHUA_LAYOUT } from '../src/pipelines/rihua/constants.js';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -16,7 +17,7 @@ import {
   SKILL_TEXTS,
   SkillInjectionError,
 } from '../src/pipelines/rihua/skills.js';
-import { NodeNameSchema, type Review } from '../src/pipelines/rihua/types.js';
+import { RiHuaNodeNameSchema, type Review } from '../src/pipelines/rihua/types.js';
 import { fakeClock } from './helpers/clock.js';
 import { createScriptedProvider } from './helpers/fake-llm-provider.js';
 
@@ -46,7 +47,7 @@ describe('skills：显式注入关系表（架构 §7）', () => {
       expect(SKILL_TEXTS[name].trim().length).toBeGreaterThan(200);
     }
     // 注入表覆盖全部节点（缺项会在 resolveSkills 里抛错）
-    for (const node of NodeNameSchema.options) {
+    for (const node of RiHuaNodeNameSchema.options) {
       expect(NODE_SKILL_INJECTION[node]).toBeDefined();
     }
   });
@@ -101,7 +102,7 @@ describe('skills：注入内容真的进了发给模型的 system prompt', () =>
     ledger: Ledger;
   } {
     const clock = fakeClock();
-    const blackboard = Blackboard.open(rootDir, 'task-1', clock);
+    const blackboard = Blackboard.open(rootDir, 'task-1', RIHUA_LAYOUT, clock);
     blackboard.initState('task-1');
     blackboard.writeJson('plan', PLAN_FILE, {
       topic: TOPIC,
@@ -111,7 +112,7 @@ describe('skills：注入内容真的进了发给模型的 system prompt', () =>
       deliverables: ['insights'],
     });
     blackboard.writeJsonl('scout', REVIEWS_FILE, reviews);
-    return { clock, blackboard, ledger: new Ledger(blackboard, clock) };
+    return { clock, blackboard, ledger: new Ledger(blackboard, clock, NODE_BUDGETS) };
   }
 
   it('Analyst 的 system prompt 含品类知识与分析方法论，且不含 Designer 的合规 skill', async () => {

@@ -1,3 +1,4 @@
+import { RIHUA_LAYOUT } from '../src/pipelines/rihua/constants.js';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -132,7 +133,7 @@ describe('M2-6 返工循环与 FINALIZING（架构 §4.3）', () => {
     expect(pipeline.designerProvider.calls).toBe(1);
     expect(pipeline.criticProvider.calls).toBe(1);
 
-    const board = Blackboard.open(rootDir, 'task-1', fakeClock());
+    const board = Blackboard.open(rootDir, 'task-1', RIHUA_LAYOUT, fakeClock());
     const transitions = board.readEvents().filter((event) => event.name === 'state.transition');
     expect(transitions.some((event) => event.to === 'REWORK')).toBe(false);
     const report = board.readFile('finalize', 'final-report.md') ?? '';
@@ -159,7 +160,7 @@ describe('M2-6 返工循环与 FINALIZING（架构 §4.3）', () => {
     expect(pipeline.designerProvider.calls).toBe(3);
     expect(pipeline.criticProvider.calls).toBe(3);
 
-    const board = Blackboard.open(rootDir, 'task-1', fakeClock());
+    const board = Blackboard.open(rootDir, 'task-1', RIHUA_LAYOUT, fakeClock());
     for (const file of ['prd.md', 'prd-r2.md', 'prd-r3.md']) {
       expect(board.readFile('designer', file), file).not.toBeNull();
     }
@@ -201,7 +202,7 @@ describe('M2-6 返工循环与 FINALIZING（架构 §4.3）', () => {
     expect(pipeline.criticProvider.calls).toBe(3); // 3 轮评审，最多 2 次返工
     expect(pipeline.designerProvider.calls).toBe(3);
 
-    const board = Blackboard.open(rootDir, 'task-1', fakeClock());
+    const board = Blackboard.open(rootDir, 'task-1', RIHUA_LAYOUT, fakeClock());
     const transitions = board
       .readEvents()
       .filter((event) => event.name === 'state.transition')
@@ -226,7 +227,7 @@ describe('M2-6 返工循环与 FINALIZING（架构 §4.3）', () => {
       clock: fakeClock(),
     });
 
-    const board = Blackboard.open(rootDir, 'task-1', fakeClock());
+    const board = Blackboard.open(rootDir, 'task-1', RIHUA_LAYOUT, fakeClock());
     const ledgerBefore = board.readLedgerLines().length;
     const prdR2Before = board.readFile('designer', 'prd-r2.md');
 

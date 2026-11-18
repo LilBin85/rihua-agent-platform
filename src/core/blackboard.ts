@@ -1,12 +1,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
-import {
-  EVENTS_FILE,
-  LEDGER_FILE,
-  NODE_WRITE_DIR,
-  STATE_FILE,
-  TASK_SUBDIRS,
-} from './constants.js';
+import { EVENTS_FILE, LEDGER_FILE, STATE_FILE } from './constants.js';
+import type { PipelineLayout } from './pipeline.js';
 import {
   type LedgerLine,
   LedgerLineSchema,
@@ -37,20 +32,27 @@ export const systemClock: Clock = {
 export class Blackboard {
   readonly taskDir: string;
   private readonly clock: Clock;
+  private readonly layout: PipelineLayout;
 
-  private constructor(taskDir: string, clock: Clock) {
+  private constructor(taskDir: string, clock: Clock, layout: PipelineLayout) {
     this.taskDir = taskDir;
     this.clock = clock;
+    this.layout = layout;
   }
 
-  /** 打开（或创建）任务目录，五区 + 两个文件所需目录一次建齐（架构 §8.1）。 */
-  static open(rootDir: string, taskId: string, clock: Clock = systemClock): Blackboard {
+  /** 打开（或创建）任务目录，子目录按注入的流水线布局一次建齐（架构 §8.1）。 */
+  static open(
+    rootDir: string,
+    taskId: string,
+    layout: PipelineLayout,
+    clock: Clock = systemClock,
+  ): Blackboard {
     const taskDir = path.join(rootDir, taskId);
     fs.mkdirSync(taskDir, { recursive: true });
-    for (const sub of TASK_SUBDIRS) {
+    for (const sub of layout.taskSubdirs) {
       fs.mkdirSync(path.join(taskDir, sub), { recursive: true });
     }
-    return new Blackboard(taskDir, clock);
+    return new Blackboard(taskDir, clock, layout);
   }
 
   /**
@@ -58,7 +60,8 @@ export class Blackboard {
    * 节点拿不到别的节点目录的路径，写冲突不可能发生（架构 §8.2）。
    */
   pathFor(node: NodeName, file: string): string {
-    const dir = NODE_WRITE_DIR[node];
+    const dir = this.layout.nodeWriteDir[node];
+    if (dir === undefined) throw new Error(`节点未在流水线布局中声明写区：${node}`);
     return dir === '.' ? path.join(this.taskDir, file) : path.join(this.taskDir, dir, file);
   }
 
@@ -152,7 +155,7 @@ export class Blackboard {
     const nowIso = new Date(this.clock.now()).toISOString();
     const state: TaskState = {
       taskId,
-      state: 'INIT',
+      state: this.layout.initialState,
       startedAt: nowIso,
       updatedAt: nowIso,
       checkpoints: {},

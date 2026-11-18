@@ -1,3 +1,4 @@
+import { NODE_BUDGETS, RIHUA_LAYOUT } from '../src/pipelines/rihua/constants.js';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -123,7 +124,7 @@ describe('Critic 节点：产出 review-r{n}.md 与覆盖率标注', () => {
     ledger: Ledger;
   } {
     const clock = fakeClock();
-    const blackboard = Blackboard.open(rootDir, 'task-1', clock);
+    const blackboard = Blackboard.open(rootDir, 'task-1', RIHUA_LAYOUT, clock);
     blackboard.initState('task-1');
     blackboard.writeJson('plan', PLAN_FILE, {
       topic: TOPIC,
@@ -136,7 +137,7 @@ describe('Critic 节点：产出 review-r{n}.md 与覆盖率标注', () => {
     blackboard.writeJsonl('scout', REVIEWS_FILE, REVIEWS);
     blackboard.writeFile('designer', 'prd.md', PRD_MARKDOWN);
     blackboard.writeJson('designer', DESIGN_FEATURES_FILE, { features });
-    return { clock, blackboard, ledger: new Ledger(blackboard, clock) };
+    return { clock, blackboard, ledger: new Ledger(blackboard, clock, NODE_BUDGETS) };
   }
 
   function run(

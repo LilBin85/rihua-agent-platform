@@ -1,3 +1,4 @@
+import { RIHUA_LAYOUT } from '../src/pipelines/rihua/constants.js';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -12,7 +13,7 @@ describe('blackboard 目录布局与落盘（架构 §8.1/§8.2）', () => {
 
   beforeEach(() => {
     rootDir = fs.mkdtempSync(path.join(os.tmpdir(), 'rihua-bb-'));
-    blackboard = Blackboard.open(rootDir, 'task-1', fakeClock());
+    blackboard = Blackboard.open(rootDir, 'task-1', RIHUA_LAYOUT, fakeClock());
   });
 
   afterEach(() => {

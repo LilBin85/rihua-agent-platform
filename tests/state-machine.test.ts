@@ -1,3 +1,4 @@
+import { RIHUA_LAYOUT } from '../src/pipelines/rihua/constants.js';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -94,7 +95,7 @@ describe('状态机：正常路径与守卫（架构 §4.4）', () => {
       .split('\n');
     expect(reviews).toHaveLength(3);
 
-    const board = Blackboard.open(rootDir, 'task-1', fakeClock());
+    const board = Blackboard.open(rootDir, 'task-1', RIHUA_LAYOUT, fakeClock());
     // 每次转移一条事件（M2-6 起含 REWORK/FINALIZING 路径，本用例是评审一次通过）
     const transitions = board.readEvents().filter((e) => e.name === 'state.transition');
     expect(transitions.map((e) => `${e.from}->${e.to}`)).toEqual([
@@ -132,14 +133,14 @@ describe('状态机：正常路径与守卫（架构 §4.4）', () => {
     });
 
     expect(state.state).toBe('FAILED');
-    const board = Blackboard.open(rootDir, 'task-1', fakeClock());
+    const board = Blackboard.open(rootDir, 'task-1', RIHUA_LAYOUT, fakeClock());
     const last = board.readEvents().at(-1);
     expect(last?.to).toBe('FAILED');
     expect(last?.guards.status).toBe(false);
   });
 
   it('守卫 2：节点预算已触顶 → 不执行该节点，走降级阶梯第 4 步转 FINALIZING（M2-7）', async () => {
-    const board = Blackboard.open(rootDir, 'task-1', fakeClock());
+    const board = Blackboard.open(rootDir, 'task-1', RIHUA_LAYOUT, fakeClock());
     board.initState('task-1');
     // plan 档 llmCalls 上限 3，预置 3 条 ok 行即为触顶
     for (let i = 0; i < 3; i += 1) {
@@ -196,13 +197,13 @@ describe('状态机：正常路径与守卫（架构 §4.4）', () => {
     });
 
     expect(state.state).toBe('FAILED');
-    const board = Blackboard.open(rootDir, 'task-1', fakeClock());
+    const board = Blackboard.open(rootDir, 'task-1', RIHUA_LAYOUT, fakeClock());
     expect(board.readEvents().at(-1)?.guards.schema).toBe(false);
     expect(board.loadState()?.checkpoints.plan).toBeUndefined();
   });
 
   it('守卫 4：全局 wallclock 超限 → 跳过剩余节点，转 FINALIZING 兜底（M2-6 起不再 FAILED）', async () => {
-    const board = Blackboard.open(rootDir, 'task-1', fakeClock());
+    const board = Blackboard.open(rootDir, 'task-1', RIHUA_LAYOUT, fakeClock());
     const initial = board.initState('task-1');
     board.saveState({
       ...initial,
@@ -266,7 +267,7 @@ describe('状态机：幂等与续跑（架构 §8.2）', () => {
     });
     expect(first.state).toBe('DONE');
 
-    const board = Blackboard.open(rootDir, 'task-1', fakeClock());
+    const board = Blackboard.open(rootDir, 'task-1', RIHUA_LAYOUT, fakeClock());
     const ledgerLinesAfterFirst = board.readLedgerLines().length;
     const eventsAfterFirst = board.readEvents().length;
 
@@ -317,7 +318,7 @@ describe('状态机：幂等与续跑（架构 §8.2）', () => {
 
     await runResearch({ rootDir, taskId: 'task-1', topic: TOPIC, nodes, clock: fakeClock() });
 
-    const board = Blackboard.open(rootDir, 'task-1', fakeClock());
+    const board = Blackboard.open(rootDir, 'task-1', RIHUA_LAYOUT, fakeClock());
     const saved = board.loadState();
     expect(saved).not.toBeNull();
     if (saved === null) return;
@@ -383,7 +384,7 @@ describe('M2.5：DONE 后长期记忆写入（编排层钩子，R-MEM-02/06）',
     expect(first.state).toBe('DONE');
     expect(first.checkpoints.memory?.status).toBe('ok');
     expect(writerCalls).toBe(1);
-    const board = Blackboard.open(rootDir, 'task-1', fakeClock());
+    const board = Blackboard.open(rootDir, 'task-1', RIHUA_LAYOUT, fakeClock());
     expect(board.readEvents().some((e) => e.node === 'memory' && e.from === 'DONE' && e.to === 'DONE')).toBe(true);
 
     // 重入：终态 + checkpoint 已存在 → 不再调 writer

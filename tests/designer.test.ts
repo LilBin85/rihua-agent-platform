@@ -1,3 +1,4 @@
+import { NODE_BUDGETS, RIHUA_LAYOUT } from '../src/pipelines/rihua/constants.js';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -85,7 +86,7 @@ describe('Designer：三件产物与 features↔prd 一致性（架构 §5.2/§8
 
   function createEnv(): { clock: Clock; blackboard: Blackboard; ledger: Ledger } {
     const clock = fakeClock();
-    const blackboard = Blackboard.open(rootDir, 'task-1', clock);
+    const blackboard = Blackboard.open(rootDir, 'task-1', RIHUA_LAYOUT, clock);
     blackboard.initState('task-1');
     blackboard.writeJson('plan', PLAN_FILE, {
       topic: TOPIC,
@@ -95,7 +96,7 @@ describe('Designer：三件产物与 features↔prd 一致性（架构 §5.2/§8
       deliverables: ['insights', 'prd'],
     });
     blackboard.writeFile('analyst', INSIGHTS_FILE, INSIGHTS_MARKDOWN);
-    return { clock, blackboard, ledger: new Ledger(blackboard, clock) };
+    return { clock, blackboard, ledger: new Ledger(blackboard, clock, NODE_BUDGETS) };
   }
 
   it('产出 prd.md / features.json / prototype-brief.md，且 features 全部被 prd.md 引用', async () => {

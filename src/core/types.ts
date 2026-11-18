@@ -6,15 +6,12 @@ import { z } from 'zod';
  * 字段与签名不变（R-LAY-07）。业务契约留在 `pipelines/rihua/types.ts`。
  */
 
-export const NodeNameSchema = z.enum([
-  'plan',
-  'scout',
-  'analyst',
-  'designer',
-  'critic',
-  'finalize',
-  'memory',
-]);
+/**
+ * 节点名是各流水线的编排词汇，core 只要求"非空字符串"（M4-1 接口修正）：
+ * rihua 的 plan/scout/... 与 chatbi 的 understand/query/... 共用同一套 blackboard / ledger，
+ * 具体节点清单与预算由各流水线在装配期注入（见 core/pipeline.ts）。
+ */
+export const NodeNameSchema = z.string().min(1);
 export type NodeName = z.infer<typeof NodeNameSchema>;
 
 export const NodeStatusSchema = z.enum(['ok', 'degraded', 'failed']);
@@ -46,7 +43,7 @@ export const BudgetSchema = z.object({
 });
 export type BudgetValue = z.infer<typeof BudgetSchema>;
 
-export const PlanBudgetSchema = z.partialRecord(NodeNameSchema, BudgetSchema.partial());
+export const PlanBudgetSchema = z.record(NodeNameSchema, BudgetSchema.partial());
 export type PlanBudget = z.infer<typeof PlanBudgetSchema>;
 
 /** 预算水位的三个可累计维度（wallclock 由状态机单独守卫）。 */
@@ -98,20 +95,11 @@ export interface ScoutProvider {
 
 export type LlmProvider = ScoutProvider;
 
-/** 架构 §4.1：状态枚举。 */
-export const StateNameSchema = z.enum([
-  'INIT',
-  'PLANNING',
-  'COLLECTING',
-  'ANALYZING',
-  'DESIGNING',
-  'REVIEWING',
-  'REWORK',
-  'FINALIZING',
-  'DONE',
-  'FAILED',
-  'CANCELLED',
-]);
+/**
+ * 架构 §4.1：状态名同样是流水线词汇（rihua 的 PLANNING... / chatbi 的 ASKED...），
+ * core 只校验非空字符串；初始态与终态由 PipelineLayout 注入。
+ */
+export const StateNameSchema = z.string().min(1);
 export type StateName = z.infer<typeof StateNameSchema>;
 
 /** 架构 §4.3：结构化问题（返工指令的唯一输入，禁止自然语言"再改改"）。 */
@@ -147,7 +135,7 @@ export const TaskStateSchema = z.object({
   state: StateNameSchema,
   startedAt: z.string().min(1),
   updatedAt: z.string().min(1),
-  checkpoints: z.partialRecord(NodeNameSchema, NodeCheckpointSchema),
+  checkpoints: z.record(NodeNameSchema, NodeCheckpointSchema),
   /** M2-6 新增：当前设计/评审轮次（缺省视为 1，M1/M2-1~5 的 state.json 仍可读）。 */
   round: z.number().int().positive().optional(),
   /** M2-6 新增：是否已发生过降级（节点 degraded / 返工耗尽 / wallclock 兜底），最终报告状态头用。 */

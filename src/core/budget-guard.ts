@@ -2,7 +2,6 @@ import {
   BUDGET_WARNING_RATIO,
   CONTEXT_MAX_CHARS,
   GLOBAL_BUDGET,
-  NODE_BUDGETS,
   SCOPE_MAX_ITEMS,
   type Budget,
 } from './constants.js';
@@ -168,7 +167,7 @@ function clampToGlobal(value: number, globalLimit: number): number {
  */
 export function resolveBudgets(
   planBudget: PlanBudget | undefined,
-  defaults: Record<NodeName, Budget> = NODE_BUDGETS,
+  defaults: Readonly<Record<NodeName, Budget>>,
 ): Record<NodeName, Budget> {
   const resolved: Record<NodeName, Budget> = { ...defaults };
   if (planBudget === undefined) return resolved;

@@ -1,3 +1,4 @@
+import { NODE_BUDGETS, RIHUA_LAYOUT } from '../src/pipelines/rihua/constants.js';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -33,9 +34,9 @@ describe('LLM 节点骨架：校验、纠错重试与记账（架构 §9.3、R-B
 
   function createEnv(): { clock: Clock; blackboard: Blackboard; ledger: Ledger } {
     const clock = fakeClock();
-    const blackboard = Blackboard.open(rootDir, 'task-1', clock);
+    const blackboard = Blackboard.open(rootDir, 'task-1', RIHUA_LAYOUT, clock);
     blackboard.initState('task-1');
-    return { clock, blackboard, ledger: new Ledger(blackboard, clock) };
+    return { clock, blackboard, ledger: new Ledger(blackboard, clock, NODE_BUDGETS) };
   }
 
   function run(
@@ -63,7 +64,7 @@ describe('LLM 节点骨架：校验、纠错重试与记账（架构 §9.3、R-B
     expect(output.data).toEqual({ topic: '洗衣凝珠', count: 3 });
     expect(provider.calls).toBe(1);
 
-    const ledger = Blackboard.open(rootDir, 'task-1', fakeClock()).readLedgerLines();
+    const ledger = Blackboard.open(rootDir, 'task-1', RIHUA_LAYOUT, fakeClock()).readLedgerLines();
     expect(ledger).toHaveLength(1);
     expect(ledger[0]?.node).toBe('plan');
     expect(ledger[0]?.type).toBe('llm');
@@ -86,7 +87,7 @@ describe('LLM 节点骨架：校验、纠错重试与记账（架构 §9.3、R-B
     expect(retryText).toContain('未通过校验');
     expect(retryText).toContain('topic');
 
-    const ledger = Blackboard.open(rootDir, 'task-1', fakeClock()).readLedgerLines();
+    const ledger = Blackboard.open(rootDir, 'task-1', RIHUA_LAYOUT, fakeClock()).readLedgerLines();
     expect(ledger).toHaveLength(2); // 每次调用恰好一行（R-BUD-01）
     expect(ledger.every((line) => line.status === 'ok')).toBe(true);
   });
@@ -100,7 +101,7 @@ describe('LLM 节点骨架：校验、纠错重试与记账（架构 §9.3、R-B
     expect(provider.calls).toBe(3);
     expect(output.gaps?.some((gap) => gap.includes('连续 3 次'))).toBe(true);
 
-    const ledger = Blackboard.open(rootDir, 'task-1', fakeClock()).readLedgerLines();
+    const ledger = Blackboard.open(rootDir, 'task-1', RIHUA_LAYOUT, fakeClock()).readLedgerLines();
     expect(ledger).toHaveLength(3);
   });
 
@@ -133,7 +134,7 @@ describe('LLM 节点骨架：校验、纠错重试与记账（架构 §9.3、R-B
     expect(output.gaps?.some((gap) => gap.includes('退避重试 3 次'))).toBe(true);
     expect(provider.calls).toBe(4); // 1 次初始 + 3 次退避重试
 
-    const ledger = Blackboard.open(rootDir, 'task-1', fakeClock()).readLedgerLines();
+    const ledger = Blackboard.open(rootDir, 'task-1', RIHUA_LAYOUT, fakeClock()).readLedgerLines();
     expect(ledger).toHaveLength(4); // 账本行数 == 调用次数
     expect(ledger.every((line) => line.status === 'failed')).toBe(true);
     expect(ledger.every((line) => line.tokens === 0)).toBe(true);

@@ -1,3 +1,4 @@
+import { NODE_BUDGETS, RIHUA_LAYOUT } from '../src/pipelines/rihua/constants.js';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -340,7 +341,7 @@ describe('Scout × FakeProvider 端到端（命题 → 采集 → reviews.jsonl�
       'tmall-2024-0007',
     ]);
 
-    const board = Blackboard.open(rootDir, 'task-1', fakeClock());
+    const board = Blackboard.open(rootDir, 'task-1', RIHUA_LAYOUT, fakeClock());
     const ledger = board.readLedgerLines();
     // M2-1 起 plan 换成真 LLM 调用：1 次 plan LLM + 3 次 Scout LLM + 2 次 tool
     expect(ledger.filter((line) => line.type === 'llm')).toHaveLength(4);
@@ -374,7 +375,7 @@ describe('Scout × FakeProvider 端到端（命题 → 采集 → reviews.jsonl�
     expect(state.state).toBe('DONE');
     expect(state.checkpoints.scout?.status).toBe('degraded');
 
-    const raw = Blackboard.open(rootDir, 'task-2', fakeClock()).readJsonl('scout', REVIEWS_FILE);
+    const raw = Blackboard.open(rootDir, 'task-2', RIHUA_LAYOUT, fakeClock()).readJsonl('scout', REVIEWS_FILE);
     expect(raw).toEqual([]);
     expect(state.checkpoints.scout?.usage.toolCalls).toBe(0);
   });
@@ -462,7 +463,7 @@ function createScoutEnv(rootDir: string): {
   ledger: Ledger;
 } {
   const clock = fakeClock();
-  const board = Blackboard.open(rootDir, 'task-1', clock);
+  const board = Blackboard.open(rootDir, 'task-1', RIHUA_LAYOUT, clock);
   board.initState('task-1');
   board.writeJson('plan', PLAN_FILE, {
     topic: '洗衣凝珠在年轻家庭市场的产品机会',
@@ -471,7 +472,7 @@ function createScoutEnv(rootDir: string): {
     targetReviewCount: 200,
     deliverables: ['insights'],
   });
-  return { clock, blackboard: board, ledger: new Ledger(board, clock) };
+  return { clock, blackboard: board, ledger: new Ledger(board, clock, NODE_BUDGETS) };
 }
 
 

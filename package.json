@@ -19,11 +19,13 @@
     "eval:memory": "tsx evals/memory-compare.ts"
   },
   "dependencies": {
+    "@duckdb/node-api": "2.0.0-r.1",
     "@earendil-works/pi-agent-core": "1.5.2",
     "@earendil-works/pi-ai": "1.5.2",
     "@earendil-works/pi-coding-agent": "1.5.2",
     "@earendil-works/pi-mcp": "1.5.2",
     "@modelcontextprotocol/sdk": "1.32.2",
+    "yaml": "^2.9.1",
     "zod": "4.6.7"
   },
   "devDependencies": {

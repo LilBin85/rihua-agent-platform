@@ -1,3 +1,4 @@
+import { NODE_BUDGETS, RIHUA_LAYOUT } from '../src/pipelines/rihua/constants.js';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -16,7 +17,6 @@ import {
   CONTEXT_MAX_CHARS,
   GLOBAL_BUDGET,
   MAX_REWORK_ROUNDS,
-  NODE_BUDGETS,
   SCOPE_MAX_ITEMS,
 } from '../src/pipelines/rihua/constants.js';
 import { Ledger } from '../src/core/ledger.js';
@@ -111,22 +111,25 @@ describe('降级阶梯四步：每步一个函数（R-BUD-04）', () => {
 
 describe('plan.json 预算覆盖（R-BUD-06：可覆盖节点，不可超全局硬上限）', () => {
   it('覆盖节点预算生效；超过全局硬上限时被钳制；全局上限不变', () => {
-    const resolved = resolveBudgets({
-      analyst: { tokens: 50_000 },
-      designer: { tokens: 9_000_000, llmCalls: 999 },
-    });
+    const resolved = resolveBudgets(
+      {
+        analyst: { tokens: 50_000 },
+        designer: { tokens: 9_000_000, llmCalls: 999 },
+      },
+      NODE_BUDGETS,
+    );
 
-    expect(resolved.analyst.tokens).toBe(50_000);
-    expect(resolved.analyst.llmCalls).toBe(NODE_BUDGETS.analyst.llmCalls); // 未覆盖的维度保持默认
-    expect(resolved.designer.tokens).toBe(GLOBAL_BUDGET.tokens); // 钳制
-    expect(resolved.designer.llmCalls).toBe(GLOBAL_BUDGET.llmCalls);
+    expect(resolved.analyst!.tokens).toBe(50_000);
+    expect(resolved.analyst!.llmCalls).toBe(NODE_BUDGETS.analyst.llmCalls); // 未覆盖的维度保持默认
+    expect(resolved.designer!.tokens).toBe(GLOBAL_BUDGET.tokens); // 钳制
+    expect(resolved.designer!.llmCalls).toBe(GLOBAL_BUDGET.llmCalls);
     expect(GLOBAL_BUDGET.tokens).toBe(800_000); // 全局上限常量未被改写
     // 未覆盖的节点完全用默认值
-    expect(resolved.scout).toEqual(NODE_BUDGETS.scout);
+    expect(resolved.scout!).toEqual(NODE_BUDGETS.scout);
   });
 
   it('没有覆盖时返回默认预算表', () => {
-    expect(resolveBudgets(undefined)).toEqual(NODE_BUDGETS);
+    expect(resolveBudgets(undefined, NODE_BUDGETS)).toEqual(NODE_BUDGETS);
   });
 });
 
@@ -143,7 +146,7 @@ describe('预算降级在节点与状态机里可见（R-BUD-05）', () => {
 
   it('80% 预警：Designer 被降档到 cheap 调用，输出 status=degraded 且 gaps 含降级阶梯 1', async () => {
     const clock = fakeClock();
-    const blackboard = Blackboard.open(rootDir, 'task-1', clock);
+    const blackboard = Blackboard.open(rootDir, 'task-1', RIHUA_LAYOUT, clock);
     blackboard.initState('task-1');
     blackboard.writeJson('plan', 'plan.json', {
       topic: '洗衣凝珠',
@@ -164,7 +167,7 @@ describe('预算降级在节点与状态机里可见（R-BUD-05）', () => {
       latencyMs: 10,
       status: 'ok',
     });
-    const ledger = new Ledger(blackboard, clock);
+    const ledger = new Ledger(blackboard, clock, NODE_BUDGETS);
 
     const provider = createScriptedProvider(() =>
       JSON.stringify({

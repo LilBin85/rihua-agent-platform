@@ -1,21 +1,64 @@
-import { FIRST_ROUND } from '../../core/constants.js';
-import type { NodeName } from '../../core/types.js';
+import { FIRST_ROUND, MINUTE_MS, type Budget } from '../../core/constants.js';
+import type { PipelineLayout } from '../../core/pipeline.js';
+import type { RiHuaNodeName, RiHuaStateName } from './types.js';
 
 /**
  * 常量集中一处（R-TYP-04）：逻辑里不出现裸数字。
  *
- * M3 机械切片（R-LAY-07）：编排底座的通用常量已搬至 `src/core/constants.ts`，
- * 此处 re-export 保持既有 import 路径不变（R-TYP-06）；业务产物文件名与阈值留在本文件。
+ * M4-1：节点预算 / 节点写区 / 任务子目录从 core 下放回本流水线，
+ * 装配期以 `RIHUA_LAYOUT` 注入 blackboard（core 不再认识 rihua 的业务目录）。
  */
 
 export type { Budget } from '../../core/constants.js';
-export { MINUTE_MS, NODE_BUDGETS, GLOBAL_BUDGET } from '../../core/constants.js';
-export { MAX_REWORK_ROUNDS, MAX_STATE_TRANSITIONS } from '../../core/constants.js';
+export { MINUTE_MS, GLOBAL_BUDGET, MAX_STATE_TRANSITIONS } from '../../core/constants.js';
 export { LLM_RETRY_DELAYS_MS, TOOL_TIMEOUT_MS, TOOL_RETRY_LIMIT } from '../../core/constants.js';
 export { BUDGET_WARNING_RATIO, CONTEXT_MAX_CHARS, SCOPE_MAX_ITEMS } from '../../core/constants.js';
 export { SCOUT_CONTEXT_MAX_TOKENS, SCOUT_COMPACT_KEEP_TURNS } from '../../core/constants.js';
 export { STATE_FILE, LEDGER_FILE, EVENTS_FILE, FIRST_ROUND } from '../../core/constants.js';
-export { NODE_WRITE_DIR, TASK_SUBDIRS } from '../../core/constants.js';
+
+// ---------------------------------------------------------------------------
+// rihua 编排布局（架构 §8.1 六区 + §9.2 预算表 + §4.1 状态集）
+// ---------------------------------------------------------------------------
+
+export const MAX_REWORK_ROUNDS = 2;
+
+/** 架构 §9.2 预算表默认值；PLANNING 档按裁决 #12 暂借 Analyst 档并在 M2-7 回填。 */
+export const NODE_BUDGETS: Record<RiHuaNodeName, Budget> = {
+  // toolCalls 给 1：Plan 不调用工具，但 0 额度会被「已用 >= 上限」判成已耗尽
+  plan: { tokens: 60_000, toolCalls: 1, llmCalls: 3, wallclockMs: 2 * MINUTE_MS },
+  scout: { tokens: 300_000, toolCalls: 50, llmCalls: 20, wallclockMs: 6 * MINUTE_MS },
+  analyst: { tokens: 100_000, toolCalls: 10, llmCalls: 3, wallclockMs: 3 * MINUTE_MS },
+  designer: { tokens: 150_000, toolCalls: 5, llmCalls: 6, wallclockMs: 4 * MINUTE_MS },
+  critic: { tokens: 80_000, toolCalls: 5, llmCalls: 4, wallclockMs: 3 * MINUTE_MS },
+  // 代码节点：不发起任何 LLM/tool 调用，预算不参与守卫（M2-6）
+  finalize: { tokens: 0, toolCalls: 0, llmCalls: 0, wallclockMs: MINUTE_MS },
+  // M2.5 记忆写入（架构 §9.2）：DONE 后跑一次，失败不改变任务终态
+  memory: { tokens: 20_000, toolCalls: 1, llmCalls: 2, wallclockMs: MINUTE_MS },
+};
+
+export const NODE_WRITE_DIR: Record<RiHuaNodeName, string> = {
+  plan: '.',
+  scout: 'raw',
+  analyst: 'analysis',
+  designer: 'design',
+  critic: 'review',
+  // 编排层合并者，唯一被允许在任务根写最终报告（架构 §4.2）
+  finalize: '.',
+  // M2.5：MemoryWriter 专属写区（架构 §8.1）
+  memory: 'memory',
+};
+
+/** 架构 §8.1：任务目录的子区，建任务时一次建齐。 */
+export const TASK_SUBDIRS = ['raw', 'analysis', 'design', 'review', 'memory'] as const;
+
+export const RIHUA_TERMINAL_STATES: readonly RiHuaStateName[] = ['DONE', 'FAILED', 'CANCELLED'];
+
+export const RIHUA_LAYOUT: PipelineLayout = {
+  taskSubdirs: TASK_SUBDIRS,
+  nodeWriteDir: NODE_WRITE_DIR,
+  initialState: 'INIT',
+  terminalStates: RIHUA_TERMINAL_STATES,
+};
 
 // ---------------------------------------------------------------------------
 // 以下为 rihua 业务常量（任务目录六区的产物文件名 / rubric 阈值 / 记忆参数）
@@ -51,7 +94,7 @@ export const FINAL_REPORT_FILE = 'final-report.md';
  * 每个节点的规范产出文件名（架构 §8.1）。
  * checkpoint 记录的是「该节点产出的相对路径」，由这里推导，节点不必回传路径。
  */
-export const NODE_OUTPUT_FILE: Record<NodeName, string> = {
+export const NODE_OUTPUT_FILE: Record<RiHuaNodeName, string> = {
   plan: PLAN_FILE,
   scout: REVIEWS_FILE,
   analyst: INSIGHTS_FILE,
@@ -73,12 +116,11 @@ export const CITATION_COVERAGE_THRESHOLD = 0.8;
  * 「固定产出文件名」与「按轮次命名」的冲突解法（M2-4 提案，架构 §8.1）：
  * 保留 NODE_OUTPUT_FILE 作为第 1 轮的规范名（契约只增不改），轮次命名集中在
  * 这一个函数里——state-machine 记账与节点写盘都调它，不可能两边算错。
- *   - designer：r1 → prd.md；r2 起 → prd-r{n}.md（架构 §8.1 的 prd-r{n}.md）
- *   - critic：r{n} → review-r{n}.md（架构 §8.1 只给了 review-r{n}.md 一种命名）
- *   - 其余节点不随轮次变化。
  */
-export function nodeOutputFile(node: NodeName, round: number): string {
+export function nodeOutputFile(node: string, round: number): string {
   if (node === 'designer' && round > FIRST_ROUND) return `prd-r${round}.md`;
   if (node === 'critic') return `review-r${round}.md`;
-  return NODE_OUTPUT_FILE[node];
+  const file = NODE_OUTPUT_FILE[node as RiHuaNodeName];
+  if (file === undefined) throw new Error(`rihua 未定义节点产出文件名：${node}`);
+  return file;
 }

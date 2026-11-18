@@ -47,6 +47,36 @@ export type {
 // 以下为 rihua 业务契约
 // ---------------------------------------------------------------------------
 
+/**
+ * M4-1：节点名/状态名从 core 下放回本流水线（core 只保留字符串契约）。
+ * 这两个枚举是 rihua 自己的编排词汇，chatbi 有另一套，互不影响。
+ */
+export const RiHuaNodeNameSchema = z.enum([
+  'plan',
+  'scout',
+  'analyst',
+  'designer',
+  'critic',
+  'finalize',
+  'memory',
+]);
+export type RiHuaNodeName = z.infer<typeof RiHuaNodeNameSchema>;
+
+export const RiHuaStateNameSchema = z.enum([
+  'INIT',
+  'PLANNING',
+  'COLLECTING',
+  'ANALYZING',
+  'DESIGNING',
+  'REVIEWING',
+  'REWORK',
+  'FINALIZING',
+  'DONE',
+  'FAILED',
+  'CANCELLED',
+]);
+export type RiHuaStateName = z.infer<typeof RiHuaStateNameSchema>;
+
 /** 架构 §4.2：ResearchPlan。budget 字段的覆盖逻辑属 M2 降级阶梯，本阶段不落地。 */
 export const DataSourceSchema = z.enum(['dataset', 'web_search', 'manual']);
 export const ResearchScopeSchema = z.object({

@@ -6,7 +6,9 @@ import {
   GLOBAL_BUDGET,
   MAX_REWORK_ROUNDS,
   MAX_STATE_TRANSITIONS,
+  NODE_BUDGETS,
   PLAN_FILE,
+  RIHUA_LAYOUT,
   nodeOutputFile,
 } from './constants.js';
 import { Ledger } from '../../core/ledger.js';
@@ -120,8 +122,8 @@ function mergeOutcome(current: TaskState, output: NodeOutput<unknown> | undefine
  */
 export async function runResearch(options: RunResearchOptions): Promise<TaskState> {
   const clock = options.clock ?? systemClock;
-  const blackboard = Blackboard.open(options.rootDir, options.taskId, clock);
-  const ledger = new Ledger(blackboard, clock);
+  const blackboard = Blackboard.open(options.rootDir, options.taskId, RIHUA_LAYOUT, clock);
+  const ledger = new Ledger(blackboard, clock, NODE_BUDGETS);
   const nodesByName = new Map(options.nodes.map((node) => [node.name, node]));
 
   let state = blackboard.loadState() ?? blackboard.initState(options.taskId);
@@ -290,7 +292,9 @@ export async function runResearch(options: RunResearchOptions): Promise<TaskStat
 
     // M2-7：plan.json 产出后刷新节点预算（覆盖已被钳制到全局上限内，R-BUD-06）
     const refreshPlan = ResearchPlanSchema.safeParse(blackboard.readJsonOf('plan', PLAN_FILE));
-    ledger.updateBudgets(resolveBudgets(refreshPlan.success ? refreshPlan.data.budget : undefined));
+    ledger.updateBudgets(
+      resolveBudgets(refreshPlan.success ? refreshPlan.data.budget : undefined, NODE_BUDGETS),
+    );
 
     // 守卫 2：预算水位（80% 预警 / 100% 触发降级阶梯，R-BUD-05；不再直接 FAILED）
     const budgetStatus = evaluateBudget(ledger.usedOf(step.node), ledger.limitOf(step.node));
