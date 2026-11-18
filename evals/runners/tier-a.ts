@@ -2,6 +2,7 @@ import type { AssistantMessage, Message, Tool } from '@earendil-works/pi-ai';
 import { z } from 'zod';
 import { Blackboard, systemClock } from '../../src/core/blackboard.js';
 import { Ledger } from '../../src/core/ledger.js';
+import { GLOBAL_BUDGET, NODE_BUDGETS } from '../../src/core/constants.js';
 import type { LlmProvider } from '../../src/core/types.js';
 import { InsightsSchema, PrdSchema, type Feature, type Review, type TaskState } from '../../src/pipelines/rihua/types.js';
 import { INSIGHTS_FILE } from '../../src/pipelines/rihua/constants.js';
@@ -15,6 +16,13 @@ import { EVAL_CONFIG, EVALS_TASKS_ROOT, evalTaskId } from './harness.js';
  */
 
 const A_MAX_ROUNDS = 15;
+
+const DeliverableSchema = z.object({
+  summary: z.string().min(1),
+  insights: InsightsSchema.shape.insights,
+  prd: PrdSchema,
+});
+type ADeliverable = z.infer<typeof DeliverableSchema>;
 
 const LIST_REVIEWS_TOOL: Tool = {
   name: 'list_reviews',
@@ -33,16 +41,8 @@ const LIST_REVIEWS_TOOL: Tool = {
 const DELIVER_REPORT_TOOL: Tool = {
   name: 'deliver_report',
   description:
-    '提交最终调研交付物（只能调用一次，调用后任务结束）：summary 摘要、insights 洞察数组（每条含 statement 与支撑它的 sourceIds）、prd 完整 PRD 结构。',
-  parameters: {
-    type: 'object',
-    properties: {
-      summary: { type: 'string' },
-      insights: { type: 'array', items: { type: 'object' } },
-      prd: { type: 'object' },
-    },
-    required: ['summary', 'insights', 'prd'],
-  },
+    '提交最终调研交付物（只能调用一次，调用后任务结束）：summary 摘要、insights 洞察数组（每条含 statement 与支撑它的 sourceIds）、prd 完整 PRD 结构。字段约束见 parameters 里的 JSON Schema，必须逐字段满足。',
+  parameters: z.toJSONSchema(DeliverableSchema),
 };
 
 const A_SYSTEM_PROMPT = [
@@ -60,13 +60,6 @@ const ListArgsSchema = z.object({
   limit: z.number().int().min(1).max(200).default(50),
   offset: z.number().int().min(0).default(0),
 });
-
-const DeliverableSchema = z.object({
-  summary: z.string().min(1),
-  insights: InsightsSchema.shape.insights,
-  prd: PrdSchema,
-});
-type ADeliverable = z.infer<typeof DeliverableSchema>;
 
 interface ToolCall {
   id: string;
@@ -165,7 +158,10 @@ function renderPrdMarkdown(deliverable: ADeliverable): string {
 export async function runTierA(provider: LlmProvider, dryRun: boolean): Promise<TaskState> {
   const clock = systemClock;
   const blackboard = Blackboard.open(EVALS_TASKS_ROOT, evalTaskId('A'), clock);
-  const ledger = new Ledger(blackboard, clock);
+  // A 档是 15 轮单 agent loop，不能套 analyst 的「单次调用+重试」档；
+  // 用全局预算档做 A 档的 agent loop 上限（复用既有常量，不自造数字，R-TYP-04）
+  const agentBudgets = { ...NODE_BUDGETS, analyst: GLOBAL_BUDGET };
+  const ledger = new Ledger(blackboard, clock, agentBudgets);
   const gaps: string[] = [];
   const reviews: Review[] = [];
 
@@ -212,12 +208,17 @@ export async function runTierA(provider: LlmProvider, dryRun: boolean): Promise<
             continue;
           }
           const page = listReviews(parsed.data);
+          // 增量 + 截断回传：只给新条目、文本截 80 字，避免 loop 上下文线性膨胀（全量回传实测单档烧 30 万 tokens）
+          const seen = new Set(reviews.map((r) => r.sourceId));
+          const fresh = page.items
+            .filter((r) => !seen.has(r.sourceId))
+            .map((r) => ({ sourceId: r.sourceId, rating: r.rating, text: r.text.slice(0, 80) }));
           reviews.push(...page.items);
           messages.push({
             role: 'toolResult',
             toolCallId: call.id,
             toolName: call.name,
-            content: [{ type: 'text', text: JSON.stringify(page) }],
+            content: [{ type: 'text', text: JSON.stringify({ total: page.total, newItems: fresh }) }],
             isError: false,
             timestamp: clock.now(),
           });
