@@ -61,7 +61,7 @@ tests/                      # 单元测试与测试辅助
 - **M1-C** 数据集 + `mcp-rihua-data`：三工具只读可用、返回带 `sourceId`
 - **M1-D** Scout agent loop：真模型两闸（15 轮上限 / 边际收益归零）+ 断点续采
 
-**M2 已完成七项自检**（9 个包；逐项证据见 [docs/M2-gate-report.md](docs/M2-gate-report.md)，checkbox 待人工签字）：
+**M2 已通过**（2026-11-18 签字，9 个包；逐项证据见 [docs/M2-gate-report.md](docs/M2-gate-report.md)）：
 
 - **M2-1** 通用 LLM 节点骨架 + Plan 真 LLM 化：`llm-node.ts`（单次调用 → Zod 校验 → 带错纠错重试 → 换强档 → 预扣/提交记账 → `NodeOutput` 信封），Plan 删除占位实现
 - **M2-2** Analyst 节点：自实现汉字二元组 TF-IDF + 确定性 KMeans → `analysis/clusters.json`；聚类摘要交强模型做归因 → `analysis/insights.md`，每条洞察的 `sourceId` 由代码校验可溯源；状态机接第三站 `ANALYZING`
@@ -73,7 +73,7 @@ tests/                      # 单元测试与测试辅助
 - **M2-8** 故障注入三项：断网按 2s/4s/8s 退避重试 ≤3 次后降级（账本行数仍 == 调用次数）、空数据源不调模型出缺口产物、工具超时 10s 重试 1 次后标记数据源不可用；等待全部走注入的 `Clock.sleep`，测试不真等
 - **M2-9** 阶段门禁归档：`docs/M2-gate-report.md`（七项 × 命令 × 输出）、`docs/adr/0001-blackboard-self-built.md`、契约变更与偏差登记、README/纪律状态行同步；签字栏留空
 
-下一步为 M2.5（记忆层，纪律 §12 M2.5 五项），或按门禁签字结果进入 M3。
+下一步为 M3（三档评测 + golden 集 + core 机械搬运）；M2.5 记忆层暂缓，开工时间由用户决定。
 **M2.5 已规划**（记忆层，M2 门禁通过后开工）：工作记忆（上下文预算/压缩）+ 长期记忆（跨任务 entries + 时态失效 + BM25 检索）。设计与选型见 [platform-blueprint.md](platform-blueprint.md) §3.5、[rihua-agent-architecture.md](rihua-agent-architecture.md) §8.3–§8.5；门禁见 [CODING-DISCIPLINE.md](CODING-DISCIPLINE.md) §12。
 
 ## 数据声明（R-DAT-02）
