@@ -1,16 +1,19 @@
 import type { z } from 'zod';
 import { type Clock, Blackboard, systemClock } from './blackboard.js';
+import { evaluateBudget, resolveBudgets } from './budget-guard.js';
 import {
   FIRST_ROUND,
   GLOBAL_BUDGET,
   MAX_REWORK_ROUNDS,
   MAX_STATE_TRANSITIONS,
+  PLAN_FILE,
   nodeOutputFile,
 } from './constants.js';
 import { Ledger } from './ledger.js';
 import { finalizeTask } from './nodes/finalize.js';
 import {
   CriticOutputSchema,
+  ResearchPlanSchema,
   type Guards,
   type NodeName,
   type NodeOutput,
@@ -232,6 +235,52 @@ export async function runResearch(options: RunResearchOptions): Promise<TaskStat
       throw new Error(`节点未装配：${step.node}`);
     }
 
+    // M2-7：plan.json 产出后刷新节点预算（覆盖已被钳制到全局上限内，R-BUD-06）
+    const refreshPlan = ResearchPlanSchema.safeParse(blackboard.readJsonOf('plan', PLAN_FILE));
+    ledger.updateBudgets(resolveBudgets(refreshPlan.success ? refreshPlan.data.budget : undefined));
+
+    // 守卫 2：预算水位（80% 预警 / 100% 触发降级阶梯，R-BUD-05；不再直接 FAILED）
+    const budgetStatus = evaluateBudget(ledger.usedOf(step.node), ledger.limitOf(step.node));
+    if (budgetStatus.level === 'exceeded') {
+      const gap = `节点 ${step.node} 预算耗尽（${(budgetStatus.ratio * 100).toFixed(0)}%）：降级阶梯第 4 步立即收尾，跳过剩余节点`;
+      blackboard.appendEvent({
+        v: 1,
+        ts: new Date(clock.now()).toISOString(),
+        name: 'budget.warning',
+        taskId: options.taskId,
+        node: step.node,
+        round,
+        from: state.state,
+        to: state.state,
+        guards: { ...allPass(), budget: false },
+        reason: gap,
+      });
+      transition('FINALIZING', { ...allPass(), budget: false }, step.node, round, gap, {
+        degraded: true,
+        gaps: [...(state.gaps ?? []), gap],
+      });
+      continue;
+    }
+    if (budgetStatus.level === 'warning') {
+      const gap = `节点 ${step.node} 预算已用 ${(budgetStatus.ratio * 100).toFixed(0)}%（≥80% 预警）：触发降级阶梯`;
+      blackboard.appendEvent({
+        v: 1,
+        ts: new Date(clock.now()).toISOString(),
+        name: 'budget.warning',
+        taskId: options.taskId,
+        node: step.node,
+        round,
+        from: state.state,
+        to: state.state,
+        guards: allPass(),
+        reason: gap,
+      });
+      const gaps = state.gaps ?? [];
+      if (!gaps.includes(gap)) {
+        blackboard.saveState({ ...(blackboard.loadState() ?? state), gaps: [...gaps, gap] });
+      }
+    }
+
     // 进入状态：从别的状态过来时先补一条转移事件（R-OBS-01）；已在该状态（续跑）则不重复发
     if (state.state !== step.enter) {
       transition(step.enter, allPass(), step.node, round);
@@ -274,7 +323,7 @@ async function executeStep(
   definition: NodeDefinition,
   ctx: NodeContext,
 ): Promise<StepResult> {
-  const { blackboard, clock, ledger } = ctx;
+  const { blackboard, clock } = ctx;
   const current = blackboard.loadState();
   if (current === null) {
     throw new Error(`state.json 缺失：${ctx.taskId}`);
@@ -301,15 +350,6 @@ async function executeStep(
     return { ok: true, guards: allPass() };
   }
 
-  // 守卫 2：预算（预扣检查在 Ledger 内做，这里只看是否还有余量）
-  const budgetOk = !ledger.isExhausted(definition.name);
-  if (!budgetOk) {
-    return {
-      ok: false,
-      guards: { status: false, budget: false, schema: false, wallclock: true },
-      reason: '节点预算超限（降级阶梯属 M2-7，本阶段直接 FAILED）',
-    };
-  }
 
   let output: NodeOutput<unknown>;
   try {
@@ -318,7 +358,7 @@ async function executeStep(
     const message = error instanceof Error ? error.message : String(error);
     return {
       ok: false,
-      guards: { status: false, budget: budgetOk, schema: false, wallclock: true },
+      guards: { status: false, budget: true, schema: false, wallclock: true },
       reason: `节点执行抛错：${message}`,
     };
   }
@@ -327,7 +367,7 @@ async function executeStep(
   if (output.status === 'failed') {
     return {
       ok: false,
-      guards: { status: false, budget: budgetOk, schema: false, wallclock: true },
+      guards: { status: false, budget: true, schema: false, wallclock: true },
       reason: `节点返回 failed：${output.gaps?.join('; ') ?? '无缺口说明'}`,
     };
   }
@@ -337,7 +377,7 @@ async function executeStep(
   if (!parsed.success) {
     return {
       ok: false,
-      guards: { status: true, budget: budgetOk, schema: false, wallclock: true },
+      guards: { status: true, budget: true, schema: false, wallclock: true },
       reason: `输出未通过 schema 校验：${parsed.error.message}`,
     };
   }
@@ -366,7 +406,7 @@ async function executeStep(
 
   return {
     ok: true,
-    guards: { status: true, budget: budgetOk, schema: true, wallclock: true },
+    guards: { status: true, budget: true, schema: true, wallclock: true },
     output,
   };
 }

@@ -232,7 +232,9 @@ export function createCriticNode(options: CriticNodeOptions): NodeDefinition {
         status = 'degraded';
       } else {
         review = output.data;
-        status = 'ok';
+        // 预算降级也必须在节点状态上可见（R-BUD-05）
+        status = output.status === 'degraded' ? 'degraded' : 'ok';
+        if (output.gaps !== undefined) gaps.push(...output.gaps);
       }
       const usage = output.usage;
 

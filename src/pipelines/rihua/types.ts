@@ -50,12 +50,28 @@ export const ResearchScopeSchema = z.object({
   region: z.string().min(1),
   audience: z.string().min(1),
 });
+
+/** 架构 §9.2 预算四维（R-BUD-06：plan.json 可覆盖节点上限，但不得超过全局硬上限）。 */
+export const BudgetSchema = z.object({
+  tokens: z.number().int().nonnegative(),
+  toolCalls: z.number().int().nonnegative(),
+  llmCalls: z.number().int().nonnegative(),
+  wallclockMs: z.number().int().nonnegative(),
+});
+export type BudgetValue = z.infer<typeof BudgetSchema>;
+
+/** plan.json 的预算覆盖：按节点给部分维度（M2-7 新增字段，只增不改）。 */
+export const PlanBudgetSchema = z.partialRecord(NodeNameSchema, BudgetSchema.partial());
+export type PlanBudget = z.infer<typeof PlanBudgetSchema>;
+
 export const ResearchPlanSchema = z.object({
   topic: z.string().min(1),
   scope: ResearchScopeSchema,
   dataSources: z.array(DataSourceSchema).min(1),
   targetReviewCount: z.number().int().positive(),
   deliverables: z.array(z.string().min(1)).min(1),
+  /** M2-7：可选的节点预算覆盖（合并时会被全局上限钳制）。 */
+  budget: PlanBudgetSchema.optional(),
 });
 export type ResearchPlan = z.infer<typeof ResearchPlanSchema>;
 
@@ -258,7 +274,7 @@ export type Guards = z.infer<typeof GuardsSchema>;
  * 事件（R-OBS-01/02）：v 为版本号，字段只增不改。
  * 落 tasks/{id}/events.jsonl，与 ledger.jsonl 分开（纪律 §14 裁决 #10）。
  */
-export const EventNameSchema = z.enum(['state.transition', 'node.reused']);
+export const EventNameSchema = z.enum(['state.transition', 'node.reused', 'budget.warning']);
 export const EventSchema = z.object({
   v: z.literal(1),
   ts: z.string().min(1),

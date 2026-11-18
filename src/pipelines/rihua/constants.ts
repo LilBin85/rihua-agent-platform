@@ -15,10 +15,12 @@ export const MINUTE_MS = 60_000;
 
 /**
  * 架构 §9.2 预算表默认值。
- * PLANNING 档在架构表中未列出，暂借 Analyst 档（同属单次强模型调用），M2 预算表定稿时回填。
+ * PLANNING 档在架构表中未列出，M2-7 回填：单次强模型调用 + 至多两次纠错重试，
+ * 不需要工具调用额度（Plan 不调用工具），因此与 Analyst 档解耦。
  */
 export const NODE_BUDGETS: Record<NodeName, Budget> = {
-  plan: { tokens: 100_000, toolCalls: 10, llmCalls: 3, wallclockMs: 3 * MINUTE_MS },
+  // toolCalls 给 1：Plan 不调用工具，但 0 额度会被「已用 >= 上限」判成已耗尽
+  plan: { tokens: 60_000, toolCalls: 1, llmCalls: 3, wallclockMs: 2 * MINUTE_MS },
   scout: { tokens: 300_000, toolCalls: 50, llmCalls: 20, wallclockMs: 6 * MINUTE_MS },
   analyst: { tokens: 100_000, toolCalls: 10, llmCalls: 3, wallclockMs: 3 * MINUTE_MS },
   designer: { tokens: 150_000, toolCalls: 5, llmCalls: 6, wallclockMs: 4 * MINUTE_MS },
@@ -32,6 +34,15 @@ export const MAX_REWORK_ROUNDS = 2;
 
 /** 状态机单次运行的转移上限：防死循环（R-ERR-01 的代码兜底，不靠人工盯）。 */
 export const MAX_STATE_TRANSITIONS = 64;
+
+/** 架构 §9.2 / R-BUD-05：预算 80% 预警、100% 触发降级阶梯。 */
+export const BUDGET_WARNING_RATIO = 0.8;
+
+/** 降级阶梯第 2 步的上下文上限（字）：超了就截断，只保留任务关键段。 */
+export const CONTEXT_MAX_CHARS = 8_000;
+
+/** 降级阶梯第 3 步的范围上限（条）：范围收缩时只保留最重要的 N 项。 */
+export const SCOPE_MAX_ITEMS = 3;
 
 /** 架构 §9.2：全局上限硬编码，不可被 plan.json 覆盖（R-BUD-06）。 */
 export const GLOBAL_BUDGET: Budget = {

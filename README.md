@@ -70,7 +70,9 @@ tests/                      # 单元测试与测试辅助
 - **M2-5** Critic 节点 + 引用覆盖率：`citations.ts` 由代码算覆盖率（features.insightIds → insights 引用 → reviews.sourceId），低于 80% 的表述标「未经数据验证」；verdict 三条件（评分<3.5 / 覆盖率<80% / 存在 P0）由代码判定，产出 `review/review-r{n}.md`
 - **M2-6** 返工循环 + FINALIZING：REWORK ≤ 2 轮（第 n 轮落 `prd-r{n}.md` / `review-r{n}.md`），第 3 轮仍不过则 `degraded` + 评审附录；`finalize.ts` 代码节点汇编 `final-report.md`；wallclock 超限从 FAILED 改为 FINALIZING 兜底
 
-下一步为 M2-7 起（预算降级阶梯、故障注入、门禁归档）。
+- **M2-7** 预算四步降级阶梯：udget-guard.ts（降档 / 截断 / 收缩 / 收尾四函数 + 80% 预警 100% 触发）、plan.json 预算覆盖与全局钳制、PLANNING 档回填；降级落 degraded + gaps + udget.warning 事件，不再直接 FAILED
+
+下一步为 M2-8 起（故障注入、门禁归档）。
 
 **M2.5 已规划**（记忆层，M2 门禁通过后开工）：工作记忆（上下文预算/压缩）+ 长期记忆（跨任务 entries + 时态失效 + BM25 检索）。设计与选型见 [platform-blueprint.md](platform-blueprint.md) §3.5、[rihua-agent-architecture.md](rihua-agent-architecture.md) §8.3–§8.5；门禁见 [CODING-DISCIPLINE.md](CODING-DISCIPLINE.md) §12。
 

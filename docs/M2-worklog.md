@@ -409,6 +409,60 @@ pnpm dev --dry-run --task-id m2-6-check --topic "洗衣凝珠在年轻家庭市�
 
 ---
 
-## 包 M2-7：预算四步降级阶梯 + 演示
+## 包 M2-7：预算四步降级阶梯 + 演示（2026-11-18）
+
+### 目标与白名单
+
+- 目标：把「预算超限直接 FAILED」替换成架构 §9.2 的四步阶梯（模型降档 → 上下文截断 → 范围收缩 → 立即收尾），每步有函数与测试；80% 预警、100% 触发；任何降级落 `status: "degraded"` + `gaps[]`；plan.json 可覆盖节点预算但不得超全局硬上限（R-BUD-06）；回填 PLANNING 预算档。
+- 白名单：`budget-guard.ts`（新）、`ledger.ts`、`constants.ts`、`types.ts`、`state-machine.ts`、`tests/`。
+- 禁止项：不加生产环境开关制造"降级演示专用路径"；不改全局上限常量。
+
+### 改动清单
+
+| 文件 | 位置 | 说明 |
+|---|---|---|
+| `src/pipelines/rihua/budget-guard.ts` | 新增 200 行 | `evaluateBudget`（水位/等级）、四步各有函数：`applyModelDowngrade` / `truncateContext` / `shrinkScope` / `shouldFinishEarly`，外加编排函数 `applyBudgetLadder`、`describeDegradation`、`resolveBudgets`（plan 覆盖 + 全局钳制） |
+| `src/pipelines/rihua/ledger.ts` | `budgets` 注入、`limitOf`/`usedOf`/`updateBudgets`、`isExhausted` 重写 | 节点预算可被 plan.json 覆盖；0 额度维度不参与水位，避免 0>=0 假超限 |
+| `src/pipelines/rihua/constants.ts` | `BUDGET_WARNING_RATIO=0.8`、`CONTEXT_MAX_CHARS`、`SCOPE_MAX_ITEMS`；`plan` 预算档回填 | PLANNING 档定稿为 60k tokens / 1 tool / 3 LLM / 2min |
+| `src/pipelines/rihua/types.ts` | `BudgetSchema`、`PlanBudgetSchema`、`ResearchPlan.budget?`；`EventName` 增 `budget.warning` | 契约只增不改；事件新类型用于 80% 预警 |
+| `src/pipelines/rihua/state-machine.ts` | 预检守卫 2 重写 | 80% → 发 `budget.warning` 事件 + 记 gap 后继续；100% → 不再 FAILED，转 FINALIZING 降级收尾；每次迭代从 plan.json 刷新预算 |
+| `src/pipelines/rihua/llm-node.ts` | 调用前过阶梯 | warning 时降档到 cheap（且不再为纠错重试升回 strong）、超长截断、给出 scopeLimit；预算耗尽返回 `degraded` 信封而不是抛错 |
+| `nodes/{designer,analyst,critic}.ts` | 状态透传 | llm-node 返回 degraded 时节点状态同步 degraded，gaps 透传（R-BUD-05） |
+| `tests/budget-guard.test.ts` | 新增 13 用例 | 四步各一条 + 80%/100% 阈值 + 水位维度 + 0 额度 + plan 覆盖钳制 + 80% 端到端（Designer 降档 cheap） |
+
+### 关键决策
+
+1. **阶梯是"预防"不是"事后补救"**：预算按累计用量算，100% 之后再降档没有意义（调用已被预扣拦下）。因此 80% 预警时就执行第 1/2/3 步以**避免**触顶；100% 只走第 4 步收尾。这条口径写进 `budget-guard.ts` 顶部注释与本文档。
+2. **阈值来自常量**：0.8 / 上限 / 范围上限都在 `constants.ts`，逻辑里无裸数字（R-TYP-04）。
+3. **plan.json 覆盖的钳制点只有一个**：`resolveBudgets` 把每个维度 `Math.min(覆盖值, 全局上限)`，全局常量本身从不参与合并（R-BUD-06）。
+4. **降级可见性三层**：账本（调用照记）、事件（`budget.warning`）、产物（节点 status=degraded + final-report 状态头 degraded + 缺口清单）。
+5. **演示不用开关**：用 plan 覆盖 / 预置账本行（"上次运行已消耗预算"的续跑场景）触发，不改生产代码路径。
+
+### 主动砍掉（R-SIM-09）
+
+- 不做阶梯第 3 步在 Analyst 的完整接线 —— 目前只有 Scout/Analyst 有"范围"概念，`scopeLimit` 已由 llm-node 返回，接线属 M3 评测优化时按需补；四步本身都有函数与测试，不缺代码路径。
+- 不给 `wallclock` 加水位 —— 闸 4 已由状态机单独守卫（M2-6），重复计算只增加不一致风险。
+- 不做预算历史曲线 / 预警阈值可配 —— 无消费方（面板属 M5）。
+
+### 验收证据
+
+```
+pnpm test      → Test Files 16 passed (16) / Tests 108 passed (108)
+pnpm typecheck → $ tsc --noEmit（无诊断，EXIT=0）
+pnpm lint      → $ eslint .（无告警，EXIT=0）
+```
+
+**84%→100% 演示**（预置账本行模拟"上次运行已消耗"，非生产开关）：
+
+| 演示 | 夹具 | 可见行为 |
+|---|---|---|
+| 80% 预警 | `tasks/m2-7-budget-80/ledger.jsonl` 预置 designer 用掉 120k/150k tokens | `events.jsonl` 出现 `budget.warning`（budget=true）+ `节点 designer 预算已用 80%（≥80% 预警）`；designer checkpoint `status=degraded`；`final-report.md` 状态头 `degraded`，缺口清单含「预算水位 80%（warning）」「降级阶梯 1：模型降档（strong → cheap）」 |
+| 100% 耗尽 | `tasks/m2-7-budget-100/ledger.jsonl` 预置 designer 用掉 160k（107%） | `budget.warning`（budget=false）→ 转移 `DESIGNING→FINALIZING`；state `DONE` + `degraded:true`；报告缺口含「降级阶梯第 4 步立即收尾，跳过剩余节点」 |
+
+（两次演示的 `pnpm dev --dry-run` 均在 1 秒内结束，未发起真实模型调用。）
+
+---
+
+## 包 M2-8：故障注入三项
 
 （待填）

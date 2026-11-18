@@ -459,10 +459,18 @@ export function createAnalystNode(options: AnalystNodeOptions): NodeDefinition {
       }
 
       const data: AnalystOutput = { clusters, insights: output.data };
-      ctx.blackboard.writeFile('analyst', INSIGHTS_FILE, renderInsights(ctx.topic, data, 'ok', gaps));
+      // 预算降级也必须在节点状态上可见（R-BUD-05）
+      const degraded = output.status === 'degraded';
+      if (output.gaps !== undefined) gaps.push(...output.gaps);
+      const nodeGaps = gaps;
+      ctx.blackboard.writeFile(
+        'analyst',
+        INSIGHTS_FILE,
+        renderInsights(ctx.topic, data, degraded ? 'degraded' : 'ok', nodeGaps),
+      );
       return {
         node: 'analyst',
-        status: 'ok',
+        status: degraded ? 'degraded' : 'ok',
         data,
         usage: output.usage,
         ...(gaps.length > 0 ? { gaps } : {}),

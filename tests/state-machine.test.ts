@@ -138,7 +138,7 @@ describe('状态机：正常路径与守卫（架构 §4.4）', () => {
     expect(last?.guards.status).toBe(false);
   });
 
-  it('守卫 2：节点预算已触顶 → 不执行该节点，转 FAILED', async () => {
+  it('守卫 2：节点预算已触顶 → 不执行该节点，走降级阶梯第 4 步转 FINALIZING（M2-7）', async () => {
     const board = Blackboard.open(rootDir, 'task-1', fakeClock());
     board.initState('task-1');
     // plan 档 llmCalls 上限 3，预置 3 条 ok 行即为触顶
@@ -164,9 +164,12 @@ describe('状态机：正常路径与守卫（架构 §4.4）', () => {
       clock: fakeClock(),
     });
 
-    expect(state.state).toBe('FAILED');
+    expect(state.state).toBe('DONE');
     expect(counter.count).toBe(0);
-    expect(board.readEvents().at(-1)?.guards.budget).toBe(false);
+    const budgetEvent = board.readEvents().find((event) => event.name === 'budget.warning');
+    expect(budgetEvent?.guards.budget).toBe(false);
+    expect(state.degraded).toBe(true);
+    expect(state.gaps?.some((gap) => gap.includes('预算耗尽'))).toBe(true);
   });
 
   it('守卫 3：产出不满足节点 dataSchema → 转 FAILED，不写 checkpoint', async () => {

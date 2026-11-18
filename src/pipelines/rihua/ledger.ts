@@ -1,5 +1,6 @@
 import type { Blackboard, Clock } from './blackboard.js';
 import { NODE_BUDGETS, GLOBAL_BUDGET, type Budget } from './constants.js';
+import type { BudgetUsage } from './budget-guard.js';
 import type { LedgerLine, NodeName, Usage } from './types.js';
 
 /** 预算耗尽。上层据此决定降级或终止（M2 接降级阶梯，M1 直接 FAILED）。 */
@@ -44,18 +45,25 @@ interface Counters {
 
 const emptyCounters = (): Counters => ({ tokens: 0, costCNY: 0, toolCalls: 0, llmCalls: 0 });
 
+const COUNTED_DIMENSIONS = ['tokens', 'toolCalls', 'llmCalls'] as const;
+
 /**
  * 成本账本 + 预扣式预算核算（R-BUD-01/03）。
  * 账本是唯一事实来源：计数器在构造时由既有 ledger.jsonl 派生，不另建状态文件。
  */
 export class Ledger {
+  private budgetsRef: Record<NodeName, Budget>;
   private readonly perNode = new Map<NodeName, Counters>();
   private readonly global: Counters = emptyCounters();
 
   constructor(
     private readonly blackboard: Blackboard,
     private readonly clock: Clock,
+    /** 节点预算（M2-7：可被 plan.json 覆盖，但已由 resolveBudgets 钳制到全局上限内）。 */
+    budgets: Record<NodeName, Budget> = NODE_BUDGETS,
   ) {
+    this.budgetsRef = budgets;
+
     for (const line of blackboard.readLedgerLines()) {
       if (line.status !== 'ok') continue;
       this.account(line.node, line.type, line.tokens, line.costCNY);
@@ -80,18 +88,38 @@ export class Ledger {
     return this.perNode.get(node) ?? emptyCounters();
   }
 
+  /** plan.json 中途产出后可刷新节点预算（R-BUD-06：已由 resolveBudgets 钳制）。 */
+  updateBudgets(budgets: Record<NodeName, Budget>): void {
+    this.budgetsRef = budgets;
+  }
+
+  /** 该节点的预算上限（plan.json 覆盖后的结果）。 */
+  limitOf(node: NodeName): Budget {
+    return this.budgetsRef[node] ?? NODE_BUDGETS[node];
+  }
+
+  /** 该节点已用量（供预算水位与降级阶梯判定；R-BUD-05）。 */
+  usedOf(node: NodeName): BudgetUsage {
+    const used = this.countersOf(node);
+    return { tokens: used.tokens, toolCalls: used.toolCalls, llmCalls: used.llmCalls };
+  }
+
+  private limitExhausted(used: BudgetUsage, limit: Budget): boolean {
+    // 0 额度维度视为不参与（代码节点无调用），不制造 0>=0 的假超限
+    return COUNTED_DIMENSIONS.some(
+      (dimension) => limit[dimension] > 0 && used[dimension] >= limit[dimension],
+    );
+  }
+
   /** 守卫 2 用：该节点任一维度已触顶，就不该再开新调用。 */
   isExhausted(node: NodeName): boolean {
-    const used = this.countersOf(node);
-    const limit = NODE_BUDGETS[node];
-    return (
-      used.tokens >= limit.tokens ||
-      used.toolCalls >= limit.toolCalls ||
-      used.llmCalls >= limit.llmCalls ||
-      this.global.tokens >= GLOBAL_BUDGET.tokens ||
-      this.global.toolCalls >= GLOBAL_BUDGET.toolCalls ||
-      this.global.llmCalls >= GLOBAL_BUDGET.llmCalls
-    );
+    const used = this.usedOf(node);
+    const globalUsage: BudgetUsage = {
+      tokens: this.global.tokens,
+      toolCalls: this.global.toolCalls,
+      llmCalls: this.global.llmCalls,
+    };
+    return this.limitExhausted(used, this.limitOf(node)) || this.limitExhausted(globalUsage, GLOBAL_BUDGET);
   }
 
   /**
@@ -99,7 +127,7 @@ export class Ledger {
    */
   reserve(input: ReservationInput): Reservation {
     const used = this.countersOf(input.node);
-    const limit = NODE_BUDGETS[input.node];
+    const limit = this.limitOf(input.node);
 
     if (used.tokens + input.tokens > limit.tokens) {
       throw new BudgetExceededError(input.node, 'tokens', limit.tokens);
