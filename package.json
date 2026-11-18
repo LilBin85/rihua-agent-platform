@@ -14,9 +14,13 @@
     "lint": "eslint .",
     "dev": "tsx src/index.ts",
     "mcp:rihua-data": "tsx src/mcp/rihua-data/server.ts",
+    "mcp:dw": "tsx src/mcp/dw/server.ts",
+    "dw:build": "tsx src/mcp/dw/build-db.ts",
+    "chatbi": "tsx src/index.ts",
     "memory:list": "tsx src/pipelines/rihua/memory/cli.ts",
     "eval:compare": "tsx evals/compare.ts",
-    "eval:memory": "tsx evals/memory-compare.ts"
+    "eval:memory": "tsx evals/memory-compare.ts",
+    "eval:chatbi": "tsx evals/chatbi/run.ts"
   },
   "dependencies": {
     "@duckdb/node-api": "2.0.0-r.1",

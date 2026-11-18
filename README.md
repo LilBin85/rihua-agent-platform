@@ -26,6 +26,11 @@
 | 跑一轮调研（零成本自检） | `pnpm dev --dry-run --topic "<命题>"` |
 | 启动 mcp-rihua-data（stdio） | `pnpm mcp:rihua-data` |
 | 查看长期记忆（M2.5 起） | `pnpm memory:list [--store <dir>] [--all]` |
+| 构建问数数仓（M4） | `pnpm dw:build` |
+| 问数（M4，真实模型） | `pnpm chatbi --ask "<问题>"` |
+| 问数（M4，零成本自检） | `pnpm chatbi --ask "<问题>" --dry-run` |
+| 启动 mcp-dw（语义层，M4） | `pnpm mcp:dw` |
+| 问数 50 题回归（M4） | `pnpm eval:chatbi --dry-run` |
 
 跑真实调研前需在本地 `.env` 配置 `ZHIPU_API_KEY` 与 `ZHIPU_BASE_URL`（键名见 `.env.example`，取值不入库）；未配置时 CLI 会直接报缺少哪个变量。`--dry-run` 用确定性 provider，不联网、不消耗 token。
 
@@ -33,23 +38,18 @@
 
 ```
 src/
-  index.ts                  # 唯一应用入口（CLI 装配）
-  pipelines/rihua/          # 应用一：调研流水线（M1–M3 内联，M3 机械搬运到 core/）
-    types.ts                # Zod 契约（唯一真源）
-    constants.ts            # 预算表 / 单写者目录映射 / 文件名
-    blackboard.ts           # 任务目录 / 幂等 / 续跑 / 事件
-    ledger.ts               # 成本账本 + 预扣式预算
-    state-machine.ts        # 编排 + 四条守卫
-    models.ts               # 模型档位与 provider（智谱 GLM）
-    llm-node.ts             # 通用 LLM 节点骨架（校验 / 纠错重试 / 记账）
-    context-budget.ts       # M2.5：工作记忆（token 估算 / 截断 / 压缩）
-    memory/                 # M2.5：长期记忆（store / BM25 / writer / CLI）
-    nodes/                  # plan / scout / analyst 节点
+  index.ts                  # 唯一应用入口（CLI 装配：rihua + chatbi）
+  core/                     # 编排底座（状态机底座/blackboard/ledger/预算/provider）
+  pipelines/rihua/          # 应用一：调研流水线（节点 / skills / 记忆）
+  pipelines/chatbi/         # 应用二（M4）：问数流水线（理解 / 查询 agent / 作答）
   mcp/rihua-data/           # MCP server：评论 / 竞品 / 销量（只读）
+  mcp/dw/                   # MCP server：语义层 + 指标字典 + 受控查询（M4）
 data/                       # 数据集（模拟数据，见下方声明）
+  dw/                       # 指标字典 YAML + 构建后的 DuckDB（*.duckdb 不入库，pnpm dw:build）
 tasks/                      # 运行期产物（gitignore）
   _memory/<pipeline>/       # 长期记忆 entries/audit（M2.5，运行期，不进库）
 tests/                      # 单元测试与测试辅助
+evals/chatbi/               # 问数 50 题回归集与 runner（M4）
 ```
 
 ## 当前进度
@@ -87,7 +87,17 @@ tests/                      # 单元测试与测试辅助
 - **M3-3** 记忆冷/热对比：`pnpm eval:memory`，held-out 双命题冷启动 vs 预热，预热跑 `priorFindings=1` 证明召回生效
 - **M3-4** 真实跑批与门禁归档：A/C 全 DONE（洞察 6/6、引用覆盖率 100%、checklist 12/12），成本 A ¥0.057 / C ¥0.167（glm-5.3 口径 A ¥0.28 / C ¥1.96）；人工评分 A 覆盖 11/20 得 5 分、C 覆盖 6/20 得 4 分；返工是成本与耗时第一大头
 
-下一步为 M4（chatbi：DuckDB + 语义层 + mcp-dw + 问数 Agent）。M3 遗留项（Analyst 聚类摘要信息损失等）见 [docs/M3-gate-report.md](docs/M3-gate-report.md)。
+**M4 开发完成，待门禁签字**（2026-11-19；证据见 [docs/M4-gate-report.md](docs/M4-gate-report.md)，任务包与执行结果见 [docs/M4-task-packages.md](docs/M4-task-packages.md)）：
+
+- **M4-1** core 第二用例驱动接口修正：布局/预算/节点状态名由流水线注入，真实 provider 搬入 `core/llm-provider.ts`；rihua 153 个既有用例语义不变
+- **M4-2** DuckDB 星型模型：固定种子生成 2024–2025 模拟销售/评论数据（`fact_sales`/`fact_reviews` 各 40,936 行 + 4 张维表），指标字典 `data/dw/semantic-model.yaml` 通过 Zod + 引用完整性校验
+- **M4-3** 语义层编译器：YAML 指标 + 结构化 DSL → SQL（join / 聚合 / 时间行为），角色范围在编译期注入 WHERE，越权抛 `governance_scope`；带 queryId 与编译 SQL 的证据链
+- **M4-4** `mcp-dw`：只读暴露 `search_metrics` / `describe_metric` / `query_metric`，没有裸 SQL 入口
+- **M4-5** chatbi 流水线：`ASKED→UNDERSTANDING→METRIC_MATCHING→QUERYING→VALIDATING→ANSWERING→DONE`，歧义进 `CLARIFYING` 出选项、越权进 `DENIED`；查询 agent ≤6 轮且只经语义层工具
+- **M4-6** 50 题回归：`pnpm eval:chatbi --dry-run` 首跑 **50/50**（answer 31、clarify 9、deny 5、empty 5），数值题用独立手写 SQL 复算
+
+下一步为 M5（澄清/自纠错/口径裁决 + panel）。M4（chatbi）开发已完成、待人工门禁签字，证据见 [docs/M4-gate-report.md](docs/M4-gate-report.md)，任务包与执行结果见 [docs/M4-task-packages.md](docs/M4-task-packages.md)。
+M3 遗留项（Analyst 聚类摘要信息损失等）见 [docs/M3-gate-report.md](docs/M3-gate-report.md)。
 记忆层设计与选型见 [platform-blueprint.md](platform-blueprint.md) §3.5、[rihua-agent-architecture.md](rihua-agent-architecture.md) §8.3–§8.5、[docs/adr/0002-memory-layer.md](docs/adr/0002-memory-layer.md)；门禁见 [CODING-DISCIPLINE.md](CODING-DISCIPLINE.md) §12。
 
 ## 数据声明（R-DAT-02）

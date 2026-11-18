@@ -1,0 +1,116 @@
+# 智能问数语义层（指标字典）—— 演示用模拟数据（R-DAT-02）
+#
+# 口径：数据由 src/mcp/dw/build-db.ts 用固定种子确定性生成，不是真实销售数据。
+# 治理：roles.scope 在 DSL→SQL 编译期注入 WHERE，越权请求直接拒绝（蓝图 §3.3）。
+version: 1
+synthetic: true
+source: 确定性种子生成的模拟销售/评论数据（2024-01-01 ~ 2025-12-31，日×产品×区域×渠道）
+
+dimensions:
+  - name: product
+    label: 产品
+    table: dim_product
+    identifier: product_name
+    join: { factKey: product_key, dimKey: product_key }
+  - name: category
+    label: 品类
+    table: dim_product
+    identifier: category
+    join: { factKey: product_key, dimKey: product_key }
+  - name: region
+    label: 区域
+    table: dim_region
+    identifier: region
+    join: { factKey: region_key, dimKey: region_key }
+  - name: channel
+    label: 渠道
+    table: dim_channel
+    identifier: channel
+    join: { factKey: channel_key, dimKey: channel_key }
+  - name: date
+    label: 日期
+    table: dim_date
+    identifier: date_key
+    join: { factKey: date_key, dimKey: date_key }
+    timeKey: true
+
+metrics:
+  - name: gmv
+    label: 成交总额
+    description: 指定时间与维度范围内，所有订单的成交金额合计（单位：元）。
+    certified: true
+    table: fact_sales
+    expression: SUM(f.revenue)
+    unit: CNY
+    dimensions: [product, category, region, channel]
+    time: { column: date_key, granularities: [day, month, quarter, year], default: month }
+
+  - name: units_sold
+    label: 销量
+    description: 售出件数合计（单位：件）。
+    certified: true
+    table: fact_sales
+    expression: SUM(f.units)
+    unit: count
+    dimensions: [product, category, region, channel]
+    time: { column: date_key, granularities: [day, month, quarter, year], default: month }
+
+  - name: order_count
+    label: 订单量
+    description: 订单数合计（单位：单）。
+    certified: true
+    table: fact_sales
+    expression: SUM(f.order_count)
+    unit: count
+    dimensions: [product, category, region, channel]
+    time: { column: date_key, granularities: [day, month, quarter, year], default: month }
+
+  - name: avg_order_value
+    label: 客单价
+    description: 成交总额 ÷ 订单量，衡量每单平均金额（单位：元）。
+    certified: true
+    table: fact_sales
+    expression: SUM(f.revenue) / NULLIF(SUM(f.order_count), 0)
+    unit: CNY
+    dimensions: [product, category, region, channel]
+    time: { column: date_key, granularities: [day, month, quarter, year], default: month }
+
+  - name: review_count
+    label: 评论数
+    description: 评论条数合计（单位：条）。
+    certified: true
+    table: fact_reviews
+    expression: SUM(f.review_count)
+    unit: count
+    dimensions: [product, category, region, channel]
+    time: { column: date_key, granularities: [day, month, quarter, year], default: month }
+
+  - name: negative_review_rate
+    label: 差评率
+    description: 差评数 ÷ 评论数（差评定义为 1–2 星），0–1 之间的比率。
+    certified: true
+    table: fact_reviews
+    expression: SUM(f.negative_count) / NULLIF(SUM(f.review_count), 0)
+    unit: ratio
+    dimensions: [product, category, region, channel]
+    time: { column: date_key, granularities: [day, month, quarter, year], default: month }
+
+  - name: rating_avg
+    label: 平均评分
+    description: 星级总分 ÷ 评论数，1–5 分。
+    certified: true
+    table: fact_reviews
+    expression: SUM(f.rating_sum) / NULLIF(SUM(f.review_count), 0)
+    unit: score
+    dimensions: [product, category, region, channel]
+    time: { column: date_key, granularities: [day, month, quarter, year], default: month }
+
+roles:
+  - name: cn_analyst
+    label: 中国区分析师（演示单角色）
+    metrics: [gmv, units_sold, order_count, avg_order_value, review_count, negative_review_rate, rating_avg]
+    scope:
+      - dimension: region
+        values: [华东, 华南, 华北]
+      - dimension: category
+        values: [洗衣凝珠, 洗衣液]

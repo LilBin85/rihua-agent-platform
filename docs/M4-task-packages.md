@@ -96,3 +96,19 @@
 
 **执行顺序**：M4-1 → M4-2 → M4-3 → M4-4 → M4-5 → M4-6（后包依赖前包契约；每包验收通过才开下一包，R-FLOW-01）。
 **成本预估**：dry-run 全程零成本；50 题真实模型跑批预计 ¥0.1–1（flash 档），执行前报数。
+
+## 执行结果（2026-11-19）
+
+| 包 | 状态 | 证据 |
+|---|---|---|
+| M4-1 core 接口修正 | 完成 | core 注入 layout/预算 + provider 搬入 `core/llm-provider.ts`；`pnpm typecheck/test/lint` 全绿（153 tests），`pnpm dev --dry-run` 仍 DONE |
+| M4-2 DuckDB 星型模型 + 指标字典 | 完成 | `pnpm dw:build` 六表 `{fact_sales:40936, fact_reviews:40936}`；`tests/dw-schema.test.ts` 5 用例（两次建库 checksum 相同） |
+| M4-3 语义层编译器 | 完成 | `tests/semantic-compiler.test.ts` 6 用例（join/聚合/时间三类 + 治理）+ `tests/semantic-execute.test.ts` 4 用例 known-answer |
+| M4-4 mcp-dw server | 完成 | `tests/dw-mcp.test.ts` 5 用例（三工具、只读、越权结构化错误） |
+| M4-5 chatbi 流水线 + CLI | 完成 | `tests/chatbi.test.ts` 5 用例（正常/歧义/越权/裸 SQL 拒绝/量纲降级）；CLI 三场景 DONE/CLARIFYING/DENIED |
+| M4-6 50 题回归 + 门禁报告 | 完成（dry-run 首跑） | `pnpm eval:chatbi --dry-run` **50/50**，报告 `evals/results/chatbi-dry-run.md`；门禁证据见 `docs/M4-gate-report.md` |
+
+**与计划的偏差**：
+- 50 题首跑使用 dry-run（确定性规则 provider）；真实模型跑批入口 `--real` 已接好，待验收人决定是否追加一轮（预估 ¥0.1–1）。
+- `evals/chatbi` 任务目录改用 ASCII 运行戳命名：Node 24.13 在 Windows 上对含中文路径执行 `fs.rmSync(recursive)` 会原生崩溃（退出码 0xC0000409），避开即可，不影响业务代码。
+
