@@ -1,2 +1,0 @@
-$ tsx evals/compare.ts
-[eval] 三档评测开始（seed=20261118，real）
