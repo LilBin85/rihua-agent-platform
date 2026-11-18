@@ -10,6 +10,8 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { listReviews as queryReviews } from './mcp/rihua-data/data-source.js';
+import { MemoryStore } from './pipelines/rihua/memory/store.js';
+import { createMemoryWriter } from './pipelines/rihua/memory/writer.js';
 import {
   createDryRunProvider,
   createZhipuProvider,
@@ -24,8 +26,8 @@ import { createScoutNode, type ScoutToolset } from './pipelines/rihua/nodes/scou
 import { runResearch, type NodeDefinition } from './pipelines/rihua/state-machine.js';
 import type { TaskState } from './pipelines/rihua/types.js';
 
-/** 运行期产物统一落在仓库根的 tasks/（R-LAY-05）。 */
-const TASKS_DIR = 'tasks';
+/** 运行期产物统一落在仓库根的 tasks/（R-LAY-05）；长期记忆也在其下 _memory/（裁决 #17）。 */
+const TASKS_ROOT = path.resolve(process.cwd(), 'tasks');
 
 const USAGE =
   '用法：pnpm dev --topic "<调研命题>" [--task-id <id>] [--dry-run]\n' +
@@ -67,8 +69,10 @@ export async function bootstrap(argv: readonly string[]): Promise<TaskState | nu
   if (!dryRun) loadLocalEnv();
   const provider = dryRun ? createDryRunProvider() : createZhipuProvider(loadZhipuConfig(process.env));
 
+  // M2.5：Plan 召回与 DONE 后写入共用同一个 store（tasks/_memory/rihua/，运行期目录，缺省为空）
+  const memoryStore = new MemoryStore(TASKS_ROOT, 'rihua');
   const nodes: NodeDefinition[] = [
-    createPlanNode({ provider }),
+    createPlanNode({ provider, memoryStore }),
     createScoutNode({ provider, toolset: createDatasetToolset() }),
     createAnalystNode({ provider }),
     createDesignerNode({ provider }),
@@ -76,10 +80,11 @@ export async function bootstrap(argv: readonly string[]): Promise<TaskState | nu
   ];
 
   return runResearch({
-    rootDir: path.resolve(process.cwd(), TASKS_DIR),
+    rootDir: TASKS_ROOT,
     taskId: readFlag(argv, '--task-id') ?? deriveTaskId(topic),
     topic,
     nodes,
+    memoryWriter: createMemoryWriter({ provider, store: memoryStore }),
   });
 }
 

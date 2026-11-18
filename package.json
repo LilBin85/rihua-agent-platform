@@ -13,7 +13,8 @@
     "test": "vitest run",
     "lint": "eslint .",
     "dev": "tsx src/index.ts",
-    "mcp:rihua-data": "tsx src/mcp/rihua-data/server.ts"
+    "mcp:rihua-data": "tsx src/mcp/rihua-data/server.ts",
+    "memory:list": "tsx src/pipelines/rihua/memory/cli.ts"
   },
   "dependencies": {
     "@earendil-works/pi-agent-core": "1.5.2",

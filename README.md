@@ -73,8 +73,15 @@ tests/                      # 单元测试与测试辅助
 - **M2-8** 故障注入三项：断网按 2s/4s/8s 退避重试 ≤3 次后降级（账本行数仍 == 调用次数）、空数据源不调模型出缺口产物、工具超时 10s 重试 1 次后标记数据源不可用；等待全部走注入的 `Clock.sleep`，测试不真等
 - **M2-9** 阶段门禁归档：`docs/M2-gate-report.md`（七项 × 命令 × 输出）、`docs/adr/0001-blackboard-self-built.md`、契约变更与偏差登记、README/纪律状态行同步；签字栏留空
 
-下一步为 M3（三档评测 + golden 集 + core 机械搬运）；M2.5 记忆层暂缓，开工时间由用户决定。
-**M2.5 已规划**（记忆层，M2 门禁通过后开工）：工作记忆（上下文预算/压缩）+ 长期记忆（跨任务 entries + 时态失效 + BM25 检索）。设计与选型见 [platform-blueprint.md](platform-blueprint.md) §3.5、[rihua-agent-architecture.md](rihua-agent-architecture.md) §8.3–§8.5；门禁见 [CODING-DISCIPLINE.md](CODING-DISCIPLINE.md) §12。
+**M2.5 已完成（待人工门禁签字）**（记忆层，4 个包；逐项证据见 [docs/M2.5-gate-report.md](docs/M2.5-gate-report.md)）：
+
+- **M2.5-1** 工作记忆：`context-budget.ts`（token 估算 / 确定性压缩，不调模型）+ Scout 超阈值压缩 + `context.compacted` 事件
+- **M2.5-2** 长期记忆 store + 召回：`memory/store.ts`（原子写 + 时态失效，R-MEM-03）+ `memory/bm25.ts`（CJK 二元 BM25）+ Plan 节点召回注入 `<memory>` 块并校验 `priorFindings`（R-MEM-04/05）
+- **M2.5-3** MemoryWriter：DONE 后编排层写入（LLM 只产候选，代码做白名单/路径穿越/PII/置信度校验，R-MEM-01），失败不改任务终态（R-MEM-06）；dry-run 全链路零成本含记忆
+- **M2.5-4** `pnpm memory:list` CLI + 文档同步 + 本门禁报告
+
+下一步为 M3（三档评测 + golden 集 + core 机械搬运），M2.5 签字后开工。
+记忆层设计与选型见 [platform-blueprint.md](platform-blueprint.md) §3.5、[rihua-agent-architecture.md](rihua-agent-architecture.md) §8.3–§8.5、[docs/adr/0002-memory-layer.md](docs/adr/0002-memory-layer.md)；门禁见 [CODING-DISCIPLINE.md](CODING-DISCIPLINE.md) §12。
 
 ## 数据声明（R-DAT-02）
 

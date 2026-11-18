@@ -294,6 +294,37 @@ function dryRunPrdText(messages: Message[]): string {
   });
 }
 
+/**
+ * --dry-run 的确定性 MemoryWriter 候选：从提示词里的 sourcePath 标注取路径、
+ * sourceId 取引用，保证候选校验（白名单 / sourceIds 存在性）在零成本链路里也是真的。
+ */
+function dryRunMemoryText(messages: Message[]): string {
+  const text = JSON.stringify(messages).replaceAll('\\"', '"');
+  const sourcePath = /\[sourcePath=([^\]]+)\]/.exec(text)?.[1] ?? 'analysis/insights.md';
+  const ids = [...new Set([...text.matchAll(/"sourceId":"([^"]+)"/g)].map((m) => m[1]!))];
+  return JSON.stringify({
+    candidates: [
+      {
+        kind: 'insight',
+        key: '外膜溶解',
+        text: '[dry-run] 外膜溶解速度是洗衣凝珠差评的第一归因，冷水快溶是优先改进方向。',
+        confidence: 0.9,
+        importance: 4,
+        sourcePath,
+        ...(ids.length > 0 ? { sourceIds: ids.slice(0, 2) } : {}),
+      },
+      {
+        kind: 'episode',
+        key: '洗衣凝珠调研',
+        text: '[dry-run] 本次围绕洗衣凝珠年轻家庭市场完成评论采集、洞察提炼与 PRD 设计。',
+        confidence: 0.8,
+        importance: 2,
+        sourcePath,
+      },
+    ],
+  });
+}
+
 const DRY_RUN_USAGE = {
   input: 0,
   output: 0,
@@ -353,6 +384,9 @@ export function createDryRunProvider(): ScoutProvider {
           ],
           'stop',
         );
+      }
+      if (node === 'memory') {
+        return complete([{ type: 'text', text: dryRunMemoryText(messages) }], 'stop');
       }
 
       const round = messages.filter((message) => message.role === 'assistant').length + 1;

@@ -2,6 +2,7 @@ import { z } from 'zod';
 import type { AssistantMessage, Message, Tool, ToolCall } from '@earendil-works/pi-ai';
 import { PLAN_FILE, REVIEWS_FILE } from '../constants.js';
 import { TOOL_TIMEOUT_MS } from '../constants.js';
+import { compactMessages } from '../context-budget.js';
 import { type ScoutProvider, type ModelTier } from '../models.js';
 import { callToolWithTimeout } from '../retry.js';
 import { applySkills } from '../skills.js';
@@ -103,6 +104,8 @@ interface ToolOutcome {
   isError: boolean;
   /** 本轮因本次调用而新增入库的条数（用于边际收益计算）。 */
   newSaved: number;
+  /** 一行摘要（架构 §8.4）：上下文压缩时替换旧 toolResult 全文用。 */
+  summary: string;
 }
 
 async function executeListReviews(
@@ -113,7 +116,7 @@ async function executeListReviews(
 ): Promise<ToolOutcome> {
   const parsed = ListReviewsArgsSchema.safeParse(args);
   if (!parsed.success) {
-    return { text: `参数不合法：${parsed.error.message}`, isError: true, newSaved: 0 };
+    return { text: `参数不合法：${parsed.error.message}`, isError: true, newSaved: 0, summary: 'list_reviews 参数不合法' };
   }
 
   // 架构 §9.4：单次工具调用超时 10s → 重试 1 次 → 仍失败则标记该源不可用并记 gap
@@ -129,6 +132,7 @@ async function executeListReviews(
       text: `工具调用失败：${message}。请不要再调用 list_reviews，直接汇总已有数据。`,
       isError: true,
       newSaved: 0,
+      summary: 'list_reviews 调用失败，该数据源标记不可用',
     };
   }
   if (page.items.length === 0) {
@@ -136,6 +140,7 @@ async function executeListReviews(
       text: `无匹配评论（category=${parsed.data.category}）。可尝试换平台或减小 offset。total=${page.total}`,
       isError: false,
       newSaved: 0,
+      summary: `list_reviews 无匹配评论（total=${page.total}）`,
     };
   }
 
@@ -149,6 +154,7 @@ async function executeListReviews(
     text: JSON.stringify({ total: page.total, unseenInPage: unseen, items: page.items }),
     isError: false,
     newSaved: 0,
+    summary: `list_reviews 读取 ${page.items.length} 条，累计已读 ${seen.size} 条，total=${page.total}`,
   };
 }
 
@@ -159,7 +165,7 @@ function executeSaveBatch(
 ): ToolOutcome {
   const parsed = SaveBatchArgsSchema.safeParse(args);
   if (!parsed.success) {
-    return { text: `参数不合法：${parsed.error.message}`, isError: true, newSaved: 0 };
+    return { text: `参数不合法：${parsed.error.message}`, isError: true, newSaved: 0, summary: 'save_batch 参数不合法' };
   }
 
   const unknownIds: string[] = [];
@@ -184,6 +190,7 @@ function executeSaveBatch(
     text: `已入库 ${newSaved} 条，累计 ${collected.size} 条${note}`,
     isError: false,
     newSaved,
+    summary: `save_batch 入库 ${newSaved} 条，累计 ${collected.size} 条`,
   };
 }
 
@@ -221,7 +228,8 @@ export function createScoutNode(options: ScoutNodeOptions): NodeDefinition {
         gaps.push(`从已保存批次续采：恢复 ${collected.size} 条历史评论`);
       }
 
-      const messages: Message[] = [
+      // let：工作记忆压缩会整体替换数组（架构 §8.4）
+      let messages: Message[] = [
         {
           role: 'user',
           content: [
@@ -232,9 +240,10 @@ export function createScoutNode(options: ScoutNodeOptions): NodeDefinition {
           timestamp: ctx.clock.now(),
         },
       ];
-
       let lowGainStreak = 0;
       let closingReason: string | null = null;
+      /** 架构 §8.4：每个 toolResult 的一行摘要，压缩旧轮次时替换全文用。 */
+      const summaries = new Map<string, string>();
 
       /** 闸门触发：记缺口 + 推收尾信号，给模型一个收尾回合而不是硬杀（R-NOD-02）。 */
       const requestClosing = (gap: string, signal: string): void => {
@@ -302,9 +311,10 @@ export function createScoutNode(options: ScoutNodeOptions): NodeDefinition {
               ? await executeListReviews(toolset, call.arguments, seen, gaps)
               : call.name === 'save_batch'
                 ? executeSaveBatch(call.arguments, seen, collected)
-                : { text: `未知工具：${call.name}`, isError: true, newSaved: 0 };
+                : { text: `未知工具：${call.name}`, isError: true, newSaved: 0, summary: `未知工具 ${call.name}` };
           recordToolCall(call.name);
           savedThisRound += outcome.newSaved;
+          summaries.set(call.id, outcome.summary);
           messages.push({
             role: 'toolResult',
             toolCallId: call.id,
@@ -318,6 +328,24 @@ export function createScoutNode(options: ScoutNodeOptions): NodeDefinition {
         // save_batch 是唯一落库入口：每轮结束把当前集合同步到 raw/reviews.jsonl
         if (savedThisRound > 0) {
           ctx.blackboard.writeJsonl('scout', REVIEWS_FILE, [...collected.values()]);
+        }
+
+        // 工作记忆（架构 §8.4）：超上下文预算时确定性压缩旧轮次，发事件；不写 ledger（无调用发生）
+        const compaction = compactMessages(messages, summaries);
+        if (compaction !== null) {
+          messages = compaction.messages;
+          ctx.blackboard.appendEvent({
+            v: 1,
+            ts: new Date(ctx.clock.now()).toISOString(),
+            name: 'context.compacted',
+            taskId: ctx.taskId,
+            node: 'scout',
+            round,
+            from: 'COLLECTING',
+            to: 'COLLECTING',
+            guards: { status: true, budget: true, schema: true, wallclock: true },
+            reason: `上下文压缩：清理 ${compaction.compactedToolResults} 条工具结果，估算 ${compaction.beforeTokens} → ${compaction.afterTokens} tokens`,
+          });
         }
 
         if (closingReason !== null) break; // 收尾回合已拿到回复

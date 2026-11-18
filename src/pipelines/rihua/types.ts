@@ -13,6 +13,7 @@ export const NodeNameSchema = z.enum([
   'designer',
   'critic',
   'finalize',
+  'memory',
 ]);
 export type NodeName = z.infer<typeof NodeNameSchema>;
 
@@ -64,6 +65,13 @@ export type BudgetValue = z.infer<typeof BudgetSchema>;
 export const PlanBudgetSchema = z.partialRecord(NodeNameSchema, BudgetSchema.partial());
 export type PlanBudget = z.infer<typeof PlanBudgetSchema>;
 
+/** Plan 输出的历史记忆回填（R-MEM-05：memoryId 与 text 由代码校验，不符即丢弃）。 */
+export const PriorFindingSchema = z.object({
+  memoryId: z.string().min(1),
+  text: z.string().min(1),
+});
+export type PriorFinding = z.infer<typeof PriorFindingSchema>;
+
 export const ResearchPlanSchema = z.object({
   topic: z.string().min(1),
   scope: ResearchScopeSchema,
@@ -72,6 +80,8 @@ export const ResearchPlanSchema = z.object({
   deliverables: z.array(z.string().min(1)).min(1),
   /** M2-7：可选的节点预算覆盖（合并时会被全局上限钳制）。 */
   budget: PlanBudgetSchema.optional(),
+  /** M2.5：历史记忆回填（≤5 条；Plan 节点代码校验后保留，不符即丢弃并记 gap）。 */
+  priorFindings: z.array(PriorFindingSchema).max(5).optional(),
 });
 export type ResearchPlan = z.infer<typeof ResearchPlanSchema>;
 
@@ -274,7 +284,12 @@ export type Guards = z.infer<typeof GuardsSchema>;
  * 事件（R-OBS-01/02）：v 为版本号，字段只增不改。
  * 落 tasks/{id}/events.jsonl，与 ledger.jsonl 分开（纪律 §14 裁决 #10）。
  */
-export const EventNameSchema = z.enum(['state.transition', 'node.reused', 'budget.warning']);
+export const EventNameSchema = z.enum([
+  'state.transition',
+  'node.reused',
+  'budget.warning',
+  'context.compacted',
+]);
 export const EventSchema = z.object({
   v: z.literal(1),
   ts: z.string().min(1),
@@ -301,3 +316,85 @@ export const LedgerLineSchema = z.object({
   status: z.enum(['ok', 'failed']),
 });
 export type LedgerLine = z.infer<typeof LedgerLineSchema>;
+
+// ---------------------------------------------------------------------------
+// M2.5 长期记忆（架构 §8.3 / 纪律 §17）
+// ---------------------------------------------------------------------------
+
+export const MemoryKindSchema = z.enum(['episode', 'insight', 'failure']);
+export type MemoryKind = z.infer<typeof MemoryKindSchema>;
+
+export const MemoryScopeSchema = z.object({
+  category: z.string().min(1),
+  region: z.string().min(1).optional(),
+  audience: z.string().min(1).optional(),
+});
+export type MemoryScope = z.infer<typeof MemoryScopeSchema>;
+
+export const MemorySourceSchema = z.object({
+  taskId: z.string().min(1),
+  /** 相对任务目录的产物路径；writer 校验白名单与路径穿越（R-MEM-01）。 */
+  path: z.string().min(1),
+  sourceIds: z.array(z.string().min(1)).optional(),
+});
+export type MemorySource = z.infer<typeof MemorySourceSchema>;
+
+/** 架构 §8.3 条目契约：时态失效不删除（R-MEM-03），历史条目 validTo 非空仍保留。 */
+export const MemoryEntrySchema = z.object({
+  v: z.literal(1),
+  id: z.string().min(1),
+  kind: MemoryKindSchema,
+  key: z.string().min(1).max(40),
+  scope: MemoryScopeSchema,
+  text: z.string().min(1).max(400),
+  confidence: z.number().min(0).max(1),
+  importance: z.number().int().min(1).max(5),
+  sources: z.array(MemorySourceSchema).min(1),
+  validFrom: z.string().min(1),
+  validTo: z.string().nullable(),
+  supersedes: z.array(z.string().min(1)),
+  supersededBy: z.string().min(1).optional(),
+});
+export type MemoryEntry = z.infer<typeof MemoryEntrySchema>;
+
+/** LLM（MemoryWriter）产出的候选：模型不自证，校验归代码（裁决 #18，M2.5-3 消费）。 */
+export const MemoryCandidateSchema = z.object({
+  kind: MemoryKindSchema,
+  key: z.string().max(40),
+  text: z.string().max(400),
+  confidence: z.number().min(0).max(1),
+  importance: z.number().int().min(1).max(5),
+  sourcePath: z.string().min(1),
+  sourceIds: z.array(z.string()).optional(),
+});
+export type MemoryCandidate = z.infer<typeof MemoryCandidateSchema>;
+
+export const MemoryCandidateListSchema = z.object({
+  candidates: z.array(MemoryCandidateSchema).max(6),
+});
+
+/**
+ * audit.jsonl 行（R-OBS-04：不写正文/PII）。
+ * op=recall 记 ids/scores；write 记 ids；reject/skip/fail 记 reason 与计数。
+ */
+export const MemoryAuditLineSchema = z.object({
+  v: z.literal(1),
+  ts: z.string().min(1),
+  op: z.enum(['recall', 'write', 'reject', 'skip', 'fail']),
+  taskId: z.string().min(1),
+  ids: z.array(z.string()).optional(),
+  count: z.number().int().nonnegative().optional(),
+  reason: z.string().min(1).optional(),
+});
+export type MemoryAuditLine = z.infer<typeof MemoryAuditLineSchema>;
+
+/** memory/result.json 的形态（架构 §8.1：MemoryWriter 专属写区）。 */
+export const MemoryWriteResultSchema = z.object({
+  status: z.enum(['ok', 'degraded', 'failed']),
+  reason: z.string().min(1).optional(),
+  writtenIds: z.array(z.string()),
+  rejected: z.array(z.object({ key: z.string(), reason: z.string() })),
+  skipped: z.number().int().nonnegative(),
+  supersededCount: z.number().int().nonnegative(),
+});
+export type MemoryWriteResult = z.infer<typeof MemoryWriteResultSchema>;

@@ -27,6 +27,8 @@ export const NODE_BUDGETS: Record<NodeName, Budget> = {
   critic: { tokens: 80_000, toolCalls: 5, llmCalls: 4, wallclockMs: 3 * MINUTE_MS },
   // 代码节点：不发起任何 LLM/tool 调用，预算不参与守卫（M2-6）
   finalize: { tokens: 0, toolCalls: 0, llmCalls: 0, wallclockMs: MINUTE_MS },
+  // M2.5 记忆写入（架构 §9.2）：DONE 后跑一次，失败不改变任务终态
+  memory: { tokens: 20_000, toolCalls: 1, llmCalls: 2, wallclockMs: MINUTE_MS },
 };
 
 /** 架构 §4.3：返工上限 2 轮（REWORK ≤ 2），第 2 轮仍不过则降级收尾。 */
@@ -51,6 +53,33 @@ export const CONTEXT_MAX_CHARS = 8_000;
 /** 降级阶梯第 3 步的范围上限（条）：范围收缩时只保留最重要的 N 项。 */
 export const SCOPE_MAX_ITEMS = 3;
 
+/** 架构 §8.4：Scout 上下文预算（估算 tokens，非计费口径），超限触发确定性压缩。 */
+export const SCOUT_CONTEXT_MAX_TOKENS = 32_000;
+/** 架构 §8.4：压缩时保留的最近轮次（按 assistant 消息计）。 */
+export const SCOUT_COMPACT_KEEP_TURNS = 2;
+
+// ---------------------------------------------------------------------------
+// M2.5 长期记忆（架构 §8.3 / 纪律 §17 / 裁决 #17–#19）
+// ---------------------------------------------------------------------------
+
+/** 长期记忆根目录：tasks/_memory/<pipeline>/（裁决 #17：运行期产物，不进 data/）。 */
+export const MEMORY_DIR = '_memory';
+export const MEMORY_ENTRIES_FILE = 'entries.jsonl';
+export const MEMORY_AUDIT_FILE = 'audit.jsonl';
+export const MEMORY_RESULT_FILE = 'result.json';
+
+/** 架构 §8.3 读取路径：topK=6、渲染 token 预算 1200、置信度入库阈值 0.6、时间衰减半衰期 90 天。 */
+export const MEMORY_RECALL_TOP_K = 6;
+export const MEMORY_RECALL_TOKEN_BUDGET = 1200;
+export const MEMORY_MIN_CONFIDENCE = 0.6;
+export const MEMORY_HALF_LIFE_DAYS = 90;
+/** priorFindings 上限（架构 §8.3：Plan 输出 ≤5 条）。 */
+export const MEMORY_PRIOR_FINDINGS_MAX = 5;
+/** MemoryWriter 的输入装配预算（架构 §8.3 写入路径第 1 步：≤6k token）。 */
+export const MEMORY_WRITER_INPUT_TOKENS = 6_000;
+/** MemoryWriter 候选上限（架构 §8.3：≤6 条）。 */
+export const MEMORY_WRITER_MAX_CANDIDATES = 6;
+
 /** 架构 §9.2：全局上限硬编码，不可被 plan.json 覆盖（R-BUD-06）。 */
 export const GLOBAL_BUDGET: Budget = {
   tokens: 800_000,
@@ -70,10 +99,12 @@ export const NODE_WRITE_DIR: Record<NodeName, string> = {
   critic: 'review',
   // 编排层合并者，唯一被允许在任务根写最终报告（架构 §4.2）
   finalize: '.',
+  // M2.5：MemoryWriter 专属写区（架构 §8.1）
+  memory: 'memory',
 };
 
 /** 架构 §8.1：任务目录的子区，建任务时一次建齐。 */
-export const TASK_SUBDIRS = ['raw', 'analysis', 'design', 'review'] as const;
+export const TASK_SUBDIRS = ['raw', 'analysis', 'design', 'review', 'memory'] as const;
 
 export const STATE_FILE = 'state.json';
 export const LEDGER_FILE = 'ledger.jsonl';
@@ -98,6 +129,7 @@ export const NODE_OUTPUT_FILE: Record<NodeName, string> = {
   designer: 'prd.md',
   critic: 'review.md',
   finalize: FINAL_REPORT_FILE,
+  memory: MEMORY_RESULT_FILE,
 };
 
 /** 幂等键与状态机共用的初始轮次（架构 §8.2：round 从 1 起）。 */

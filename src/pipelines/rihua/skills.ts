@@ -43,6 +43,8 @@ export const NODE_SKILL_INJECTION: Record<NodeName, readonly SkillName[]> = {
   critic: ['ad-law-compliance'],
   // 代码节点不调模型，不需要判断依据
   finalize: [],
+  // M2.5 记忆写入：只做提炼，不注入领域 skill
+  memory: [],
 };
 
 export class SkillInjectionError extends Error {

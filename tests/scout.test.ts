@@ -225,6 +225,63 @@ describe('Scout 死循环四道闸（本包实现两道）', () => {
   });
 });
 
+describe('Scout 工作记忆压缩（M2.5-1 / 架构 §8.4）', () => {
+  let rootDir: string;
+
+  beforeEach(() => {
+    rootDir = fs.mkdtempSync(path.join(os.tmpdir(), 'rihua-scout-compact-'));
+  });
+
+  afterEach(() => {
+    fs.rmSync(rootDir, { recursive: true, force: true });
+  });
+
+  it('消息超上下文预算时触发确定性压缩：brief 与最近轮次不丢、写 context.compacted 事件、不写 ledger', async () => {
+    // 每页 2 条、单条文本约 2 万字 → 第 2 轮结束后估算必超 32000
+    const longText = '差'.repeat(20_000);
+    const bigDataset: Review[] = [
+      { sourceId: 'jd-1', platform: 'jd', category: '洗衣凝珠', rating: 1, text: longText },
+      { sourceId: 'jd-2', platform: 'jd', category: '洗衣凝珠', rating: 2, text: longText },
+    ];
+    const provider = createFakeProvider({
+      script: (round) =>
+        round <= 3
+          ? assistantMessage([
+              toolCall(`call-${round}`, 'list_reviews', { category: '洗衣凝珠', limit: 2, offset: 0 }),
+            ])
+          : assistantMessage([{ type: 'text', text: '结束' }], 'stop'),
+    });
+
+    const env = createScoutEnv(rootDir);
+    const node = createScoutNode({ provider, toolset: createFakeToolset(bigDataset) });
+    const output = await node.run({
+      taskId: 'task-1',
+      topic: '洗衣凝珠在年轻家庭市场的产品机会',
+      round: 1,
+      blackboard: env.blackboard,
+      ledger: env.ledger,
+      clock: env.clock,
+    });
+
+    expect(output.status).toBe('degraded'); // 2 条不算达标，但链路本身正常
+    const events = env.blackboard.readEvents();
+    const compacted = events.filter((event) => event.name === 'context.compacted');
+    expect(compacted.length).toBeGreaterThanOrEqual(1);
+    expect(compacted[0]!.reason).toContain('上下文压缩');
+
+    // 压缩后发给模型的请求里：首条 brief 原样保留，旧 toolResult 已是摘要
+    const lastRequest = provider.requests.at(-1)!;
+    expect(lastRequest.messages[0]!.role).toBe('user');
+    expect(JSON.stringify(lastRequest.messages[0])).toContain('调研命题');
+    const cleaned = lastRequest.messages.filter((m) => JSON.stringify(m).includes('[已清理]'));
+    expect(cleaned.length).toBeGreaterThanOrEqual(1);
+
+    // 压缩不发生调用：账本里只有 LLM 与 tool 行，没有压缩行（R-BUD-02 口径不破）
+    const ledger = env.blackboard.readLedgerLines();
+    expect(ledger.every((line) => line.type === 'llm' || line.type === 'tool')).toBe(true);
+  });
+});
+
 describe('Scout × FakeProvider 端到端（命题 → 采集 → reviews.jsonl）', () => {
   let rootDir: string;
 

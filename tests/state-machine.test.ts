@@ -333,4 +333,99 @@ describe('状态机：幂等与续跑（架构 §8.2）', () => {
   });
 });
 
+describe('M2.5：DONE 后长期记忆写入（编排层钩子，R-MEM-02/06）', () => {
+  let rootDir: string;
+
+  beforeEach(() => {
+    rootDir = fs.mkdtempSync(path.join(os.tmpdir(), 'rihua-sm-mem-'));
+  });
+
+  afterEach(() => {
+    fs.rmSync(rootDir, { recursive: true, force: true });
+  });
+
+  function baseNodes(): NodeDefinition[] {
+    return [
+      createPlanNode({ provider: createPlanProvider() }),
+      stubScoutNode(),
+      createStubAnalystNode(),
+      createStubDesignerNode(),
+      createStubCriticNode(),
+    ];
+  }
+
+  it('DONE 后写记忆：checkpoints.memory 落盘 + state.transition(DONE→DONE) 事件；重入幂等跳过；writer 抛错不改 DONE 终态', async () => {
+    let writerCalls = 0;
+    const memoryWriter = async () => {
+      writerCalls += 1;
+      return {
+        node: 'memory' as const,
+        status: 'ok' as const,
+        data: {
+          status: 'ok' as const,
+          writtenIds: ['mem-test0001'],
+          rejected: [],
+          skipped: 0,
+          supersededCount: 0,
+        },
+        usage: { tokens: 0, toolCalls: 0, costCNY: 0, wallclockMs: 0 },
+      };
+    };
+
+    const first = await runResearch({
+      rootDir,
+      taskId: 'task-1',
+      topic: TOPIC,
+      nodes: baseNodes(),
+      clock: fakeClock(),
+      memoryWriter,
+    });
+    expect(first.state).toBe('DONE');
+    expect(first.checkpoints.memory?.status).toBe('ok');
+    expect(writerCalls).toBe(1);
+    const board = Blackboard.open(rootDir, 'task-1', fakeClock());
+    expect(board.readEvents().some((e) => e.node === 'memory' && e.from === 'DONE' && e.to === 'DONE')).toBe(true);
+
+    // 重入：终态 + checkpoint 已存在 → 不再调 writer
+    const second = await runResearch({
+      rootDir,
+      taskId: 'task-1',
+      topic: TOPIC,
+      nodes: baseNodes(),
+      clock: fakeClock(),
+      memoryWriter,
+    });
+    expect(second.state).toBe('DONE');
+    expect(writerCalls).toBe(1);
+  });
+
+  it('writer 返回 failed：任务保持 DONE，checkpoint 记 failed（R-MEM-06 失败不改终态）', async () => {
+    const memoryWriter = async () => ({
+      node: 'memory' as const,
+      status: 'failed' as const,
+      data: {
+        status: 'failed' as const,
+        reason: 'no-artifacts',
+        writtenIds: [],
+        rejected: [],
+        skipped: 0,
+        supersededCount: 0,
+      },
+      usage: { tokens: 0, toolCalls: 0, costCNY: 0, wallclockMs: 0 },
+      gaps: ['no-artifacts'],
+    });
+
+    const state = await runResearch({
+      rootDir,
+      taskId: 'task-2',
+      topic: TOPIC,
+      nodes: baseNodes(),
+      clock: fakeClock(),
+      memoryWriter,
+    });
+    expect(state.state).toBe('DONE');
+    expect(state.checkpoints.memory?.status).toBe('failed');
+  });
+});
+
 

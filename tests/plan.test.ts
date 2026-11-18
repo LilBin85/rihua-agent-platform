@@ -11,7 +11,27 @@ import { runResearch, type NodeDefinition } from '../src/pipelines/rihua/state-m
 import { ResearchPlanSchema, ReviewSchema, type Review } from '../src/pipelines/rihua/types.js';
 import { fakeClock } from './helpers/clock.js';
 import { createStubAnalystNode, createStubCriticNode, createStubDesignerNode } from './helpers/stub-nodes.js';
-import { createPlanProvider, createScriptedProvider } from './helpers/fake-llm-provider.js';
+import { createPlanProvider, createScriptedProvider, type ScriptedProvider } from './helpers/fake-llm-provider.js';
+import { memoryIdOf, MemoryStore } from '../src/pipelines/rihua/memory/store.js';
+
+const MEMORY_SEED = entrySeed();
+
+function entrySeed() {
+  return {
+    v: 1 as const,
+    id: memoryIdOf('洗衣凝珠', 'insight', '外膜溶解', '外膜溶解是洗衣凝珠差评第一归因'),
+    kind: 'insight' as const,
+    key: '外膜溶解',
+    scope: { category: '洗衣凝珠' },
+    text: '外膜溶解是洗衣凝珠差评第一归因',
+    confidence: 0.9,
+    importance: 4,
+    sources: [{ taskId: 'task-seed', path: 'analysis/insights.md' }],
+    validFrom: '2026-11-01T00:00:00.000Z',
+    validTo: null,
+    supersedes: [],
+  };
+}
 
 const TOPIC = '洗衣凝珠在年轻家庭市场的产品机会';
 
@@ -106,5 +126,121 @@ describe('Plan 节点：真 LLM 调用 + plan.json 落盘（M2-1）', () => {
     expect(ledger).toHaveLength(1);
     expect(ledger[0]?.node).toBe('plan');
     expect(ledger[0]?.type).toBe('llm');
+  });
+});
+
+describe('Plan × 长期记忆召回（M2.5-2 / R-MEM-04/05）', () => {
+  let rootDir: string;
+
+  beforeEach(() => {
+    rootDir = fs.mkdtempSync(path.join(os.tmpdir(), 'rihua-plan-mem-'));
+  });
+
+  afterEach(() => {
+    fs.rmSync(rootDir, { recursive: true, force: true });
+  });
+
+  function createStore(): MemoryStore {
+    const store = new MemoryStore(rootDir, 'rihua');
+    store.saveEntries([MEMORY_SEED]);
+    return store;
+  }
+
+  function env(): { clock: Clock; blackboard: Blackboard; ledger: Ledger } {
+    const clock = fakeClock();
+    const blackboard = Blackboard.open(rootDir, 'task-1', clock);
+    blackboard.initState('task-1');
+    return { clock, blackboard, ledger: new Ledger(blackboard, clock) };
+  }
+
+  function planProviderWithPriorFindings(priorFindings: unknown): ScriptedProvider {
+    return createScriptedProvider(() =>
+      JSON.stringify({
+        topic: TOPIC,
+        scope: { category: '洗衣凝珠', region: '全国', audience: '年轻家庭' },
+        dataSources: ['dataset'],
+        targetReviewCount: 200,
+        deliverables: ['insights'],
+        priorFindings,
+      }),
+    );
+  }
+
+  /** 只看发给模型的消息（system prompt 固定含 <memory> 字样，不能作为注入判据）。 */
+  function promptMessagesJson(provider: ScriptedProvider): string {
+    return JSON.stringify(provider.requests[0]?.messages ?? []);
+  }
+
+  it('召回命中：prompt 注入 <memory> 块；合法 priorFindings 原样回填 plan.json', async () => {
+    const store = createStore();
+    const provider = planProviderWithPriorFindings([
+      { memoryId: MEMORY_SEED.id, text: '外膜溶解是洗衣凝珠差评第一归因' },
+    ]);
+    const envState = env();
+    const output = await createPlanNode({ provider, memoryStore: store }).run({
+      taskId: 'task-1',
+      topic: TOPIC,
+      round: 1,
+      blackboard: envState.blackboard,
+      ledger: envState.ledger,
+      clock: envState.clock,
+    });
+
+    expect(output.status).toBe('ok');
+    expect(promptMessagesJson(provider)).toContain('<memory>');
+    expect(promptMessagesJson(provider)).toContain('历史记忆');
+    const plan = ResearchPlanSchema.parse(output.data);
+    expect(plan.priorFindings).toEqual([
+      { memoryId: MEMORY_SEED.id, text: '外膜溶解是洗衣凝珠差评第一归因' },
+    ]);
+    const onDisk = ResearchPlanSchema.parse(envState.blackboard.readJsonOf('plan', PLAN_FILE));
+    expect(onDisk.priorFindings).toHaveLength(1);
+  });
+
+  it('伪造 memoryId / 篡改 text 的 priorFindings 被丢弃并记 gap + audit reject（R-MEM-05）', async () => {
+    const store = createStore();
+    const provider = planProviderWithPriorFindings([
+      { memoryId: 'mem-forged0', text: '编造的结论' },
+      { memoryId: MEMORY_SEED.id, text: '被篡改的文本' },
+    ]);
+    const envState = env();
+    const output = await createPlanNode({ provider, memoryStore: store }).run({
+      taskId: 'task-1',
+      topic: TOPIC,
+      round: 1,
+      blackboard: envState.blackboard,
+      ledger: envState.ledger,
+      clock: envState.clock,
+    });
+
+    expect(output.status).toBe('ok');
+    expect(ResearchPlanSchema.parse(output.data).priorFindings).toBeUndefined();
+    expect(output.gaps?.some((gap) => gap.includes('priorFindings 校验丢弃 2 条'))).toBe(true);
+    const audit = fs
+      .readFileSync(path.join(store.dir, 'audit.jsonl'), 'utf8')
+      .trim()
+      .split('\n')
+      .map((line) => JSON.parse(line) as { op: string; count?: number });
+    expect(audit.some((line) => line.op === 'reject' && line.count === 2)).toBe(true);
+  });
+
+  it('无召回命中（跨品类命题）时不注入 <memory> 块，plan 正常产出', async () => {
+    const provider = planProviderWithPriorFindings(undefined);
+    const envState = env();
+    const output = await createPlanNode({
+      provider,
+      memoryStore: new MemoryStore(rootDir, 'rihua'),
+    }).run({
+      taskId: 'task-1',
+      topic: '完全无关的命题：智能牙刷',
+      round: 1,
+      blackboard: envState.blackboard,
+      ledger: envState.ledger,
+      clock: envState.clock,
+    });
+
+    expect(output.status).toBe('ok');
+    expect(promptMessagesJson(provider)).not.toContain('<memory>');
+    expect(envState.blackboard.readJsonOf('plan', PLAN_FILE)).not.toBeNull();
   });
 });

@@ -11,6 +11,8 @@ import {
 } from './constants.js';
 import { Ledger } from './ledger.js';
 import { finalizeTask } from './nodes/finalize.js';
+import type { MemoryWriter } from './memory/writer.js';
+import { MEMORY_RESULT_FILE } from './constants.js';
 import {
   CriticOutputSchema,
   ResearchPlanSchema,
@@ -84,6 +86,12 @@ export interface RunResearchOptions {
   /** 注入节点实现：测试用桩，生产用真节点（同一接口）。 */
   nodes: readonly NodeDefinition[];
   clock?: Clock;
+  /**
+   * M2.5 记忆写入（架构 §8.2）：不进 STEPS，只在任务 DONE 后由编排层跑一次；
+   * `checkpoints.memory` 存在即跳过（幂等），DONE 但缺失时补写一次；
+   * 失败不改变任务终态（R-MEM-06）。
+   */
+  memoryWriter?: MemoryWriter;
 }
 
 interface StepResult {
@@ -121,9 +129,54 @@ export async function runResearch(options: RunResearchOptions): Promise<TaskStat
     state = { ...state, round: FIRST_ROUND };
     blackboard.saveState(state);
   }
-  if (TERMINAL_STATES.has(state.state)) return state;
+  if (TERMINAL_STATES.has(state.state)) return await finalizeMemoryIfNeeded(state);
 
   const deadlineMs = Date.parse(state.startedAt) + GLOBAL_BUDGET.wallclockMs;
+
+  /**
+   * M2.5：DONE 后的记忆写入（幂等：checkpoints.memory 已存在即跳过）。
+   * 覆盖「FINALIZING 与记忆写入之间崩溃」的重入窗口：两个终态返回口都经过这里。
+   */
+  async function finalizeMemoryIfNeeded(done: TaskState): Promise<TaskState> {
+    if (done.state !== 'DONE' || options.memoryWriter === undefined) return done;
+    if (done.checkpoints.memory !== undefined) return done;
+    const output = await options.memoryWriter({
+      taskId: options.taskId,
+      round: done.round ?? FIRST_ROUND,
+      blackboard,
+      ledger,
+      clock,
+    });
+    const nowIso = new Date(clock.now()).toISOString();
+    blackboard.saveState({
+      ...done,
+      updatedAt: nowIso,
+      checkpoints: {
+        ...done.checkpoints,
+        memory: {
+          node: 'memory',
+          round: done.round ?? FIRST_ROUND,
+          status: output.status,
+          outputPath: blackboard.relativePathFor('memory', MEMORY_RESULT_FILE),
+          usage: output.usage,
+          updatedAt: nowIso,
+        },
+      },
+    });
+    blackboard.appendEvent({
+      v: 1,
+      ts: nowIso,
+      name: 'state.transition',
+      taskId: options.taskId,
+      node: 'memory',
+      round: done.round ?? FIRST_ROUND,
+      from: 'DONE',
+      to: 'DONE',
+      guards: allPass(),
+      reason: `长期记忆写入 ${output.status}（${output.data?.writtenIds.length ?? 0} 条写入）`,
+    });
+    return blackboard.loadState() ?? done;
+  }
 
   /** R-OBS-01：每次转移写一条事件，含 from/to/guards/node/round/ts；状态与事件同一次落盘。 */
   const transition = (
@@ -166,7 +219,7 @@ export async function runResearch(options: RunResearchOptions): Promise<TaskStat
     const current = blackboard.loadState();
     if (current === null) throw new Error(`state.json 缺失：${options.taskId}`);
     state = current;
-    if (TERMINAL_STATES.has(state.state)) return state;
+    if (TERMINAL_STATES.has(state.state)) return await finalizeMemoryIfNeeded(state);
 
     const round = state.round ?? FIRST_ROUND;
 
