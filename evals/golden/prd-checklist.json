@@ -1,0 +1,24 @@
+{
+  "version": 1,
+  "notes": [
+    "PRD 完整度 12 项 checklist（架构 §10）：全部由代码判定，模型不自评（R-NOD-07）",
+    "前 8 项检查 prd.md 的章节结构，后 4 项检查 features.json 的需求规则",
+    "禁止为迁就实现修改本文件（R-TST-04）"
+  ],
+  "sections": [
+    { "id": "C-01", "section": "background", "description": "背景章节存在" },
+    { "id": "C-02", "section": "goals", "description": "目标章节存在且非空" },
+    { "id": "C-03", "section": "nonGoals", "description": "非目标章节存在且非空" },
+    { "id": "C-04", "section": "features", "description": "需求清单章节存在" },
+    { "id": "C-05", "section": "risks", "description": "风险章节存在" },
+    { "id": "C-06", "section": "metrics", "description": "指标章节存在" },
+    { "id": "C-07", "section": "prototypeBrief", "description": "原型要点章节存在" },
+    { "id": "C-08", "section": "complianceRisk", "description": "风险章节包含合规类风险（广告法/合规/安全字样）" }
+  ],
+  "featureRules": [
+    { "id": "C-09", "rule": "count", "description": "需求数量 3–6 条" },
+    { "id": "C-10", "rule": "p0Max2", "description": "P0 需求不超过 2 条" },
+    { "id": "C-11", "rule": "acceptance", "description": "每条需求验收标准 ≥1 条" },
+    { "id": "C-12", "rule": "traceable", "description": "每条需求可追溯：insightIds 非空" }
+  ]
+}

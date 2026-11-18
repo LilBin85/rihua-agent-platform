@@ -8,7 +8,8 @@ import type { NodeName } from '../../core/types.js';
  * 此处 re-export 保持既有 import 路径不变（R-TYP-06）；业务产物文件名与阈值留在本文件。
  */
 
-export { Budget, MINUTE_MS, NODE_BUDGETS, GLOBAL_BUDGET } from '../../core/constants.js';
+export type { Budget } from '../../core/constants.js';
+export { MINUTE_MS, NODE_BUDGETS, GLOBAL_BUDGET } from '../../core/constants.js';
 export { MAX_REWORK_ROUNDS, MAX_STATE_TRANSITIONS } from '../../core/constants.js';
 export { LLM_RETRY_DELAYS_MS, TOOL_TIMEOUT_MS, TOOL_RETRY_LIMIT } from '../../core/constants.js';
 export { BUDGET_WARNING_RATIO, CONTEXT_MAX_CHARS, SCOPE_MAX_ITEMS } from '../../core/constants.js';
