@@ -59,7 +59,7 @@ export const CNY_PRICE_PER_MILLION_TOKENS: Record<
  * Scout 固定走 cheap；M2 的 Analyst/Designer/Critic 走 strong。
  */
 export const TIER_CONFIG: Record<ModelTier, TierConfig> = {
-  strong: { modelId: 'glm-5.3', reasoning: 'low' },
+  strong: { modelId: 'glm-5.3-flash', reasoning: 'low' },
   cheap: { modelId: 'glm-5.3-flash', reasoning: 'low' },
 };
 

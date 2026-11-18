@@ -281,6 +281,7 @@ export function createScoutNode(options: ScoutNodeOptions): NodeDefinition {
         ctx.ledger.commit(reservation, {
           tokens: completion.tokens,
           costCNY: completion.costCNY,
+          cacheRead: completion.message.usage.cacheRead,
         });
         return completion.message;
       };

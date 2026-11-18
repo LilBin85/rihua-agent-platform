@@ -179,7 +179,11 @@ export async function runLlmNode<T>(options: LlmNodeRunOptions<T>): Promise<Node
       throw error;
     }
 
-    ledger.commit(reservation, { tokens: completion.tokens, costCNY: completion.costCNY });
+    ledger.commit(reservation, {
+      tokens: completion.tokens,
+      costCNY: completion.costCNY,
+      cacheRead: completion.message.usage.cacheRead,
+    });
     return validate(completion.message, schema);
   };
 

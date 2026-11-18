@@ -66,6 +66,8 @@ export const LedgerLineSchema = z.object({
   costCNY: z.number().nonnegative(),
   latencyMs: z.number().int().nonnegative(),
   status: z.enum(['ok', 'failed']),
+  /** M3 新增（只增不改，R-OBS-02）：本次调用命中的上下文缓存 tokens，用于验证缓存是否生效。 */
+  cacheRead: z.number().int().nonnegative().optional(),
 });
 export type LedgerLine = z.infer<typeof LedgerLineSchema>;
 
