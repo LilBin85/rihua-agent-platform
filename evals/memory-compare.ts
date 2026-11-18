@@ -13,6 +13,7 @@ import { createPlanNode } from '../src/pipelines/rihua/nodes/plan.js';
 import { createScoutNode, type ScoutToolset } from '../src/pipelines/rihua/nodes/scout.js';
 import { listReviews as queryReviews } from '../src/mcp/rihua-data/data-source.js';
 import { MemoryStore } from '../src/pipelines/rihua/memory/store.js';
+import { createMemoryWriter } from '../src/pipelines/rihua/memory/writer.js';
 import { EVAL_CONFIG } from './runners/harness.js';
 import { summarizeLedger } from './score.js';
 
@@ -29,7 +30,12 @@ const HELD_OUT_TOPICS = [
   '洗衣凝珠母婴细分市场的产品机会',
 ] as const;
 
-const MEMORY_PIPELINE = `rihua-eval-mem-${EVAL_CONFIG.seed}`;
+/**
+ * 运行戳：每次跑批用全新 pipeline 名与任务 id（冷启动=空 store 由构造保证）。
+ * 不用 fs.rmSync 清旧目录——Node 24 在 Windows 上对部分目录 rmSync 触发 fail-fast（0xC0000409，实测）。
+ */
+const RUN_STAMP = new Date().toISOString().replace(/[-:.TZ]/g, '').slice(0, 14);
+const MEMORY_PIPELINE = `rihua-eval-mem-${EVAL_CONFIG.seed}-${RUN_STAMP}`;
 const TASKS_ROOT = path.resolve(process.cwd(), 'tasks');
 const RESULTS_DIR = path.resolve(process.cwd(), 'evals', 'results');
 
@@ -39,7 +45,7 @@ function toolset(): ScoutToolset {
 
 function memTaskId(topic: string): string {
   const slug = topic.replace(/[^\p{Script=Han}\w]+/gu, '-').slice(0, 24);
-  return `mem-${slug}-${EVAL_CONFIG.seed}`;
+  return `mem-${slug}-${EVAL_CONFIG.seed}-${RUN_STAMP}`;
 }
 
 function runMemTier(provider: ReturnType<typeof createDryRunProvider> | ReturnType<typeof createZhipuProvider>, topic: string): Promise<TaskState> {
@@ -56,6 +62,7 @@ function runMemTier(provider: ReturnType<typeof createDryRunProvider> | ReturnTy
     taskId: memTaskId(topic),
     topic,
     nodes,
+    memoryWriter: createMemoryWriter({ provider, store }),
   });
 }
 
@@ -99,10 +106,7 @@ async function main(): Promise<void> {
   }
   const provider = dryRun ? createDryRunProvider() : createZhipuProvider(loadZhipuConfig(process.env));
 
-  // 冷启动保证：清空本脚本自己的记忆运行目录（tasks/_memory/<pipeline>，gitignore 运行期产物）
-  const memDir = path.join(TASKS_ROOT, '_memory', MEMORY_PIPELINE);
-  fs.rmSync(memDir, { recursive: true, force: true });
-
+  // 冷/热目录由 RUN_STAMP 构造性隔离，不做删除（见 RUN_STAMP 注释）
   fs.mkdirSync(path.join(TASKS_ROOT, 'evals'), { recursive: true });
   fs.mkdirSync(RESULTS_DIR, { recursive: true });
 

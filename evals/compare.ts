@@ -103,6 +103,7 @@ function renderGoldenSheet(
 
 async function main(): Promise<void> {
   const dryRun = process.argv.includes('--dry-run');
+  const scoreOnly = process.argv.includes('--score-only');
   if (!dryRun) loadLocalEnv();
   const provider = dryRun
     ? createDryRunProvider()
@@ -111,11 +112,13 @@ async function main(): Promise<void> {
   fs.mkdirSync(EVAL_ROOT, { recursive: true });
   const suffix = dryRun ? 'dry-run' : 'real';
 
-  process.stdout.write(`[eval] 三档评测开始（seed=${EVAL_CONFIG.seed}，${suffix}）\n`);
-  await runTierA(provider, dryRun);
-  const stateB = await runTierB(provider);
-  const stateC = await runTierC(provider);
-  process.stdout.write(`[eval] B=${stateB.state} C=${stateC.state}\n`);
+  process.stdout.write(`[eval] 三档评测开始（seed=${EVAL_CONFIG.seed}，${suffix}${scoreOnly ? '，仅重新打分' : ''}）\n`);
+  if (!scoreOnly) {
+    // 三档互不依赖（独立任务目录与记忆 pipeline），并行跑压 wallclock
+    const [stateB, stateC] = await Promise.all([runTierB(provider), runTierC(provider)]);
+    await runTierA(provider, dryRun);
+    process.stdout.write(`[eval] B=${stateB.state} C=${stateC.state}\n`);
+  }
 
   const artifacts = [readTierArtifact('A', path.resolve(process.cwd(), 'tasks', 'evals')), readTierArtifact('B', path.resolve(process.cwd(), 'tasks', 'evals')), readTierArtifact('C', path.resolve(process.cwd(), 'tasks', 'evals'))];
   const rows = artifacts.map(tierRow);

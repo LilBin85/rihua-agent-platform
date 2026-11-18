@@ -10,6 +10,7 @@ held-out 命题（同品类：洗衣凝珠，均不在 golden/主命题内）：
 | 预热 | DONE | 0 | 0 | 0.0000 | 7 |
 
 - 记忆审计行数：2（audit.jsonl 路径见上）
+- 口径：dry-run 下 Plan 为确定性输出，不回填 priorFindings；召回链路以 audit.jsonl 与真实跑批为准
 - token/成本差：由上表 ledger 数字直接相减，不复述、不手填（R-TST-05）
 - 洞察质量（人工 1–5 分）：冷启动 ____ ｜ 预热 ____
 - 记忆污染数（人工对照 audit.jsonl 与本次数据判定）：____

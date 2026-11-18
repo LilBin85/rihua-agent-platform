@@ -29,8 +29,8 @@ export function evalTaskId(tier: 'A' | 'B' | 'C'): string {
   return `eval-${tier}-${EVAL_CONFIG.seed}`;
 }
 
-/** 解析 insights.md 的洞察行：`- **I-1**（P0） statement —— 引用：a、b`（analyst 渲染格式）。 */
-const INSIGHT_LINE = /^-\s+\*\*(I-\d+)\*\*[^ ]*\s*(.*?)\s*—— 引用：(.+)$/;
+/** 解析 insights.md 的洞察行：`- **<id>**（P0） statement —— 引用：a、b`（analyst 渲染格式；id 由模型/代码生成，如 I-1 / INS-04）。 */
+const INSIGHT_LINE = /^-\s+\*\*([A-Za-z]+-\d+)\*\*[^ ]*\s*(.*?)\s*—— 引用：(.+)$/;
 
 export function parseInsightsMarkdown(markdown: string): ParsedInsight[] {
   const insights: ParsedInsight[] = [];

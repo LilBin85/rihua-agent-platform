@@ -307,6 +307,7 @@ function buildPrompt(topic: string, plan: ResearchPlan, clusters: readonly Clust
     '聚类摘要（代码产出；representativeSourceIds 可直接引用，不得编造）：',
     JSON.stringify(summaries),
     '请输出 summary 与 insights：每条洞察至少引用 1 个上面出现过的 representativeSourceIds。',
+    '输出长度硬约束：insights 控制在 4-6 条；每条 statement ≤100 字，只给结论与依据，不要展开 RICE 计算过程或重复聚类统计；summary ≤200 字。',
   ].join('\n');
 }
 

@@ -65,6 +65,7 @@ function buildPrompt(
     insightsMarkdown,
     '请据此产出 PRD：背景、目标、非目标、需求清单、风险与合规、指标、原型要点。',
     '需求控制在 3-6 条，P0 不超过 2 条；每条需求的 insightIds 引用上面的洞察 id。',
+    '输出长度硬约束：每条需求的 description/userStory ≤80 字、验收标准每条 ≤50 字且 ≤2 条；background/goals/nonGoals/risks/metrics/prototypeBrief 各项精简，整体不要长篇展开。',
     ...(issues.length === 0
       ? []
       : [

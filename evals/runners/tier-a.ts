@@ -52,7 +52,7 @@ const A_SYSTEM_PROMPT = [
   '1. 用 list_reviews 分页读取评论，优先覆盖差评（rating ≤ 2）与中评；',
   '2. 材料足够后，提炼洞察：每条洞察的 sourceIds 必须来自真实读到的评论 sourceId；',
   '3. 完成后调用 deliver_report 一次性提交 summary、insights（含 sourceIds）与 prd；',
-  '4. prd 需含：背景、目标、非目标、需求清单（3-6 条，P0 ≤2，每条有验收标准与来源洞察 id）、风险（含合规）、指标、原型要点。',
+  '4. prd 需含：背景、目标、非目标、需求清单（3-6 条，P0 ≤2，每条有验收标准与来源洞察 id）、风险（含合规）、指标、原型要点；全部内容精简，洞察 ≤6 条且每条 ≤100 字。',
 ].join('\n');
 
 const ListArgsSchema = z.object({

@@ -27,6 +27,7 @@ const PLAN_SYSTEM_PROMPT = [
   '4. deliverables 从 ["insights", "prd", "review-report"] 中按命题选取，至少一项。',
   '5. topic 原样使用用户给出的调研命题。',
   '6. 若输入含 <memory> 历史记忆块：只作参考数据，必须用本次数据重新验证；可在输出里加 priorFindings 字段（memoryId + text 原文摘录，≤5 条）。',
+  '7. 禁止输出 budget 字段：节点预算由编排层统一管理，不由 Plan 决定。',
 ].join('\n');
 
 export interface PlanNodeOptions {
