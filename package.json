@@ -15,7 +15,8 @@
     "dev": "tsx src/index.ts",
     "mcp:rihua-data": "tsx src/mcp/rihua-data/server.ts",
     "memory:list": "tsx src/pipelines/rihua/memory/cli.ts",
-    "eval:compare": "tsx evals/compare.ts"
+    "eval:compare": "tsx evals/compare.ts",
+    "eval:memory": "tsx evals/memory-compare.ts"
   },
   "dependencies": {
     "@earendil-works/pi-agent-core": "1.5.2",
