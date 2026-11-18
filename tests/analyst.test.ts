@@ -213,7 +213,7 @@ describe('Analyst 节点：空数据必须产出带缺口的可用产物（R-ERR
   });
 });
 
-describe('Analyst × 状态机：COLLECTING 之后经 ANALYZING 进入 DESIGNING → REVIEWING', () => {
+describe('Analyst × 状态机：COLLECTING 之后经 ANALYZING / DESIGNING / REVIEWING 跑到 DONE', () => {
   let rootDir: string;
 
   beforeEach(() => {
@@ -224,7 +224,7 @@ describe('Analyst × 状态机：COLLECTING 之后经 ANALYZING 进入 DESIGNING
     fs.rmSync(rootDir, { recursive: true, force: true });
   });
 
-  it('plan → scout → analyst 后状态为 REVIEWING，analysis/ 两件产物齐备', async () => {
+  it('plan → scout → analyst 后全链跑到 DONE，analysis/ 两件产物齐备', async () => {
     const stubScout: NodeDefinition = {
       name: 'scout',
       dataSchema: z.array(ReviewSchema),
@@ -255,7 +255,7 @@ describe('Analyst × 状态机：COLLECTING 之后经 ANALYZING 进入 DESIGNING
       clock: fakeClock(),
     });
 
-    expect(state.state).toBe('REVIEWING');
+    expect(state.state).toBe('DONE');
     expect(state.checkpoints.analyst?.status).toBe('ok');
     expect(state.checkpoints.analyst?.outputPath).toBe('analysis/insights.md');
     const taskDir = path.join(rootDir, 'task-1');

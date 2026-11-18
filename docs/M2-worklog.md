@@ -344,6 +344,71 @@ pnpm dev --dry-run --task-id m2-5-check --topic "洗衣凝珠在年轻家庭市�
 
 ---
 
-## 包 M2-6：返工循环（REWORK ≤ 2 轮）+ FINALIZING 汇编
+## 包 M2-6：返工循环（REWORK ≤ 2 轮）+ FINALIZING 汇编（2026-11-18）
+
+### 目标与白名单
+
+- 目标：Critic 不通过（评分 < 3.5 或覆盖率 < 80% 或存在 P0）→ REWORK 回 Designer，上限 2 轮；第 2 轮仍不过 → 不再返工，产出 `degraded` + 评审意见附录；REVIEWING pass → FINALIZING 代码节点汇编 `final-report.md`；全局 wallclock 超限的兜底从 FAILED 改为转 FINALIZING。
+- 白名单：`state-machine.ts`、`nodes/finalize.ts`（新）、`types.ts`、`constants.ts`、`tests/`。
+- 禁止项：不把 FINALIZING 做成 LLM 节点；不改 M1 既有事件/账本字段语义。
+
+### 核心改动：线性 STEP → 状态驱动
+
+- **为什么必须改**：REWORK 要回跳 Designer、FINALIZING 要收尾，线性数组表达不了；而且返工轮次要求「断点续跑正确」，replay-everything 模型在轮次覆盖 checkpoint 后会重跑旧轮次。
+- **新的推进方式**：`STEP_BY_STATE` 以「当前状态 = 该节点执行态」为键推进；INIT 先转移到 enter；Critic 跑完停在 REVIEWING，由决策决定 FINALIZING / REWORK / 降级收尾（决策直接消费 Critic checkpoint）。
+- **轮次**：`state.round`（新增字段，缺省 1）；REWORK 时 `round += 1`，幂等键 `task_id+node+round` 自然区分第 1/2/3 轮产物。
+- **返工指令结构化**：Critic 的 `verdict` 与 `issues[]` 随 checkpoint 落盘（`NodeCheckpointSchema` 新增可选字段），决策把它们写进 `state.issues`，Designer 第 2 轮起从 `ctx.state.issues` 取结构化指令拼进 prompt —— 全程没有"再改改"这种自然语言指令。
+- **wallclock 兜底**：闸 4 从 `FAILED` 改为转移到 `FINALIZING`，`degraded: true` + 缺口声明写进最终报告（架构 §9.1「跳过剩余节点，FINALIZING 兜底」）。
+- **FINALIZING 是代码节点**：`nodes/finalize.ts` 只做只读汇编（不调模型、不动账本），产出状态头 + 交付物清单 + 可溯源引用 + 覆盖率 + 缺口清单 + 评审附录 + 免责声明（R-DAT-04）。
+
+### 契约变更（只增不改，R-DOC-02）
+
+| 结构 | 新增字段 | 用途 |
+|---|---|---|
+| `NodeNameSchema` | `finalize` | 代码节点写入 `final-report.md`（`NODE_WRITE_DIR.finalize='.'`） |
+| `NodeCheckpointSchema` | `verdict?`、`issues?` | Critic 结论与结构化问题随 checkpoint 落盘，续跑不必重跑模型 |
+| `TaskStateSchema` | `round?`、`degraded?`、`gaps?`、`issues?` | 轮次、降级标记、缺口累积、返工指令 |
+| `NodeContext` | `state?` | 节点读轮次与结构化 issues（状态机注入；直接单测节点时可省） |
+
+### M1 既有测试的适配（逐条说明，语义未放宽）
+
+| 用例 | 原断言 | 现断言 | 为什么语义不变 |
+|---|---|---|---|
+| 正常路径 | 终态 `REVIEWING`，5 条转移 | 终态 `DONE`，7 条转移 + `final-report.md` 存在 | 链路终点后移（M2-6 交付 FINALIZING），断言更严（多两个产物） |
+| 守卫 4 wallclock | `FAILED` + 末事件 wallclock=false | `DONE` + degraded + 缺口 + 报告降级头 | 任务包 M2-6 明确要求「从 FAILED 改为转 FINALIZING」 |
+| 幂等重入 | 第二次运行发 5 条复用事件 | ① 终态重入：0 执行 0 事件 0 账本；② 状态回退到 COLLECTING：3 条复用事件（scout/analyst/designer），critic 由决策直接消费 checkpoint | 「已完成节点不重跑、账本不增行」判据不变且更完整（补了终态短路） |
+| 删 checkpoint 重跑 | 直接删 `plan` checkpoint 后重跑 | 同时把状态回退到 INIT（终态会短路） | 「删掉产出的节点重跑、其余复用」判据不变 |
+
+### 主动砍掉（R-SIM-09）
+
+- 不给 finalize 建 checkpoint —— 终态 `DONE` 已表达完成；final-report 重跑会整份覆盖，天然幂等。
+- 不把 FINALIZING 做成 NodeDefinition —— 代码节点没有 LLM/tool 调用，走预算守卫与节点装配是多余抽象。
+- 不做返工轮次的产物 diff / 版本对比 —— 历史文件（`prd-r{n}.md`、`review-r{n}.md`）已保留，diff 属 M3 评测需求。
+- 不给 state 加"reworkCount" —— `round - 1` 就是返工次数，不存冗余状态。
+
+### 验收证据
+
+```
+pnpm test      → Test Files 15 passed (15) / Tests 95 passed (95)
+pnpm typecheck → $ tsc --noEmit（无诊断，EXIT=0）
+pnpm lint      → $ eslint .（无告警，EXIT=0）
+pnpm dev --dry-run --task-id m2-6-check --topic "洗衣凝珠在年轻家庭市场的产品机会"
+               → taskId=m2-6-check state=DONE
+               → final-report.md：状态 ok / 交付物清单 8 项全部"已产出" / 覆盖率 100.0% / 免责声明
+               → ledger.jsonl 9 行（finalize 是代码节点，不产生账本行：账本行数 == 调用次数仍成立）
+```
+
+返工四组用例（`tests/rework.test.ts`）：
+
+| 组 | 场景 | 断言 |
+|---|---|---|
+| ① | 评审一次通过 | round=1、无 REWORK 转移、designer/critic 各调 1 次、报告 ok |
+| ② | 两轮返工后通过 | round=3、prd-r2/r3 与 review-r2/r3 齐备、REWORK 转移 2 次、第 2 轮 prompt 含 `[P0]`/location/suggestion |
+| ③ | 两轮返工仍不过 | degraded=true、round=3、REWORK 仅 2 次、报告含"评审意见附录"与降级原因 |
+| ④ | 返工中间态续跑 | Designer r2 复用（0 次调用）、Critic r2 补跑 1 次、账本只 +1 行、prd-r2.md 未被改写 |
+
+---
+
+## 包 M2-7：预算四步降级阶梯 + 演示
 
 （待填）

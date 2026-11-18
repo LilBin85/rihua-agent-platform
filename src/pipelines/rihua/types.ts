@@ -5,8 +5,15 @@ import { z } from 'zod';
  * 每个结构只在 `rihua-agent-architecture.md` 已有定义时才落地，不提前造字段。
  */
 
-/** 架构 §4.2：节点名。M1 只实现 plan/scout，其余阶段按需接入。 */
-export const NodeNameSchema = z.enum(['plan', 'scout', 'analyst', 'designer', 'critic']);
+/** 架构 §4.2：节点名。M2-6 增加 finalize（代码节点，不做 LLM/tool 调用）。 */
+export const NodeNameSchema = z.enum([
+  'plan',
+  'scout',
+  'analyst',
+  'designer',
+  'critic',
+  'finalize',
+]);
 export type NodeName = z.infer<typeof NodeNameSchema>;
 
 /** 架构 §4.2：节点状态。degraded 视为可继续，failed 走 §9.3。 */
@@ -212,6 +219,12 @@ export const NodeCheckpointSchema = z.object({
   outputPath: z.string().min(1),
   usage: UsageSchema,
   updatedAt: z.string().min(1),
+  /**
+   * M2-6 新增（只增不改）：Critic 的评审结论与结构化问题随 checkpoint 落盘，
+   * 这样「评审完成 → 决策 → 返工」之间崩溃后重入不需要重跑模型也能拿到 verdict 与 issues。
+   */
+  verdict: ReviewVerdictSchema.optional(),
+  issues: z.array(ReviewIssueSchema).optional(),
 });
 
 /** 架构 §8.1：state.json = 当前状态 + 各节点 checkpoint。 */
@@ -221,6 +234,14 @@ export const TaskStateSchema = z.object({
   startedAt: z.string().min(1),
   updatedAt: z.string().min(1),
   checkpoints: z.partialRecord(NodeNameSchema, NodeCheckpointSchema),
+  /** M2-6 新增：当前设计/评审轮次（缺省视为 1，M1/M2-1~5 的 state.json 仍可读）。 */
+  round: z.number().int().positive().optional(),
+  /** M2-6 新增：是否已发生过降级（节点 degraded / 返工耗尽 / wallclock 兜底），最终报告状态头用。 */
+  degraded: z.boolean().optional(),
+  /** M2-6 新增：累积的缺口声明，供 final-report 的缺口清单（复跑时从 state 恢复）。 */
+  gaps: z.array(z.string()).optional(),
+  /** M2-6 新增：上一轮评审的结构化返工指令（Designer 返工时消费）。 */
+  issues: z.array(ReviewIssueSchema).optional(),
 });
 export type TaskState = z.infer<typeof TaskStateSchema>;
 

@@ -71,7 +71,7 @@ describe('状态机：正常路径与守卫（架构 §4.4）', () => {
     fs.rmSync(rootDir, { recursive: true, force: true });
   });
 
-  it('命题 → plan.json → COLLECTING → ANALYZING → DESIGNING → reviews.jsonl 落库', async () => {
+  it('命题 → 全链跑到 DONE（plan → scout → analyst → designer → critic → finalize）', async () => {
     const state = await runResearch({
       rootDir,
       taskId: 'task-1',
@@ -80,8 +80,8 @@ describe('状态机：正常路径与守卫（架构 §4.4）', () => {
       clock: fakeClock(),
     });
 
-    expect(state.state).toBe('REVIEWING');
-    // 返回态必须是磁盘态：末节点（next === null）不触发转移，其 checkpoint 只能从磁盘读到
+    expect(state.state).toBe('DONE');
+    // 终态 = 磁盘态：FINALIZING 汇编完成后进入 DONE
     expect(state.checkpoints.plan?.status).toBe('ok');
     expect(state.checkpoints.scout?.status).toBe('ok');
     const taskDir = path.join(rootDir, 'task-1');
@@ -95,7 +95,7 @@ describe('状态机：正常路径与守卫（架构 §4.4）', () => {
     expect(reviews).toHaveLength(3);
 
     const board = Blackboard.open(rootDir, 'task-1', fakeClock());
-    // 每次转移一条事件：INIT→PLANNING、PLANNING→COLLECTING、COLLECTING→ANALYZING、ANALYZING→DESIGNING
+    // 每次转移一条事件（M2-6 起含 REWORK/FINALIZING 路径，本用例是评审一次通过）
     const transitions = board.readEvents().filter((e) => e.name === 'state.transition');
     expect(transitions.map((e) => `${e.from}->${e.to}`)).toEqual([
       'INIT->PLANNING',
@@ -103,8 +103,12 @@ describe('状态机：正常路径与守卫（架构 §4.4）', () => {
       'COLLECTING->ANALYZING',
       'ANALYZING->DESIGNING',
       'DESIGNING->REVIEWING',
+      'REVIEWING->FINALIZING',
+      'FINALIZING->DONE',
     ]);
     expect(transitions.every((e) => e.guards.status && e.guards.budget)).toBe(true);
+    // FINALIZING 是代码节点：产出 final-report.md（架构 §3 交付物链终点）
+    expect(fs.existsSync(path.join(taskDir, 'final-report.md'))).toBe(true);
   });
 
   it('守卫 1：节点返回 failed → 状态机转 FAILED', async () => {
@@ -194,7 +198,7 @@ describe('状态机：正常路径与守卫（架构 §4.4）', () => {
     expect(board.loadState()?.checkpoints.plan).toBeUndefined();
   });
 
-  it('守卫 4：全局 wallclock 超限 → 不执行节点，转 FAILED', async () => {
+  it('守卫 4：全局 wallclock 超限 → 跳过剩余节点，转 FINALIZING 兜底（M2-6 起不再 FAILED）', async () => {
     const board = Blackboard.open(rootDir, 'task-1', fakeClock());
     const initial = board.initState('task-1');
     board.saveState({
@@ -211,9 +215,20 @@ describe('状态机：正常路径与守卫（架构 §4.4）', () => {
       clock: fakeClock(),
     });
 
-    expect(state.state).toBe('FAILED');
+    // 业务节点一个都不执行，直接 FINALIZING → DONE，并产出降级报告
+    expect(state.state).toBe('DONE');
     expect(counter.count).toBe(0);
-    expect(board.readEvents().at(-1)?.guards.wallclock).toBe(false);
+    const wallclockEvent = board
+      .readEvents()
+      .find((event) => event.name === 'state.transition' && !event.guards.wallclock);
+    expect(wallclockEvent?.to).toBe('FINALIZING');
+    expect(state.degraded).toBe(true);
+    expect(state.gaps?.some((gap) => gap.includes('wallclock'))).toBe(true);
+
+    const report = board.readFile('finalize', 'final-report.md') ?? '';
+    expect(report).toContain('状态：degraded');
+    expect(report).toContain('缺口清单');
+    expect(report).toContain('免责声明');
   });
 });
 
@@ -228,7 +243,7 @@ describe('状态机：幂等与续跑（架构 §8.2）', () => {
     fs.rmSync(rootDir, { recursive: true, force: true });
   });
 
-  it('幂等键 task_id+node+round 命中：重入不重跑，账本不增行', async () => {
+  it('幂等键 task_id+node+round 命中：终态重入不重跑；状态回退后按 checkpoint 复用', async () => {
     const planCounter = { count: 0 };
     const scoutCounter = { count: 0 };
     const nodes = [
@@ -246,11 +261,13 @@ describe('状态机：幂等与续跑（架构 §8.2）', () => {
       nodes,
       clock: fakeClock(),
     });
-    expect(first.state).toBe('REVIEWING');
+    expect(first.state).toBe('DONE');
 
     const board = Blackboard.open(rootDir, 'task-1', fakeClock());
     const ledgerLinesAfterFirst = board.readLedgerLines().length;
+    const eventsAfterFirst = board.readEvents().length;
 
+    // ① 终态重入：直接返回，不执行节点、不写账本、不发事件（架构 §8.2）
     const second = await runResearch({
       rootDir,
       taskId: 'task-1',
@@ -258,13 +275,30 @@ describe('状态机：幂等与续跑（架构 §8.2）', () => {
       nodes,
       clock: fakeClock(),
     });
-
-    expect(second.state).toBe('REVIEWING');
+    expect(second.state).toBe('DONE');
     expect(planCounter.count).toBe(1);
     expect(scoutCounter.count).toBe(1);
     expect(board.readLedgerLines()).toHaveLength(ledgerLinesAfterFirst);
-    // plan / scout / analyst / designer 四站都已 checkpoint，重入时各发一条复用事件
-    expect(board.readEvents().filter((e) => e.name === 'node.reused')).toHaveLength(5);
+    expect(board.readEvents()).toHaveLength(eventsAfterFirst);
+
+    // ② 模拟崩溃后状态回退到 COLLECTING：后续四个节点按幂等键复用，不重跑、不新增账本行
+    const saved = board.loadState();
+    if (saved === null) throw new Error('state.json 缺失');
+    board.saveState({ ...saved, state: 'COLLECTING' });
+    const third = await runResearch({
+      rootDir,
+      taskId: 'task-1',
+      topic: TOPIC,
+      nodes,
+      clock: fakeClock(),
+    });
+    expect(third.state).toBe('DONE');
+    expect(planCounter.count).toBe(1);
+    expect(scoutCounter.count).toBe(1);
+    expect(board.readLedgerLines()).toHaveLength(ledgerLinesAfterFirst);
+    // scout / analyst / designer 三站的 checkpoint 命中并各发一条复用事件；
+    // critic 的 checkpoint 由 REVIEWING 决策直接消费（不再执行节点，也不重复发事件）
+    expect(board.readEvents().filter((e) => e.name === 'node.reused')).toHaveLength(3);
   });
 
   it('删掉某节点 checkpoint 后重跑：该节点重跑，其余跳过', async () => {
@@ -286,7 +320,8 @@ describe('状态机：幂等与续跑（架构 §8.2）', () => {
     if (saved === null) return;
     const rest = { ...saved.checkpoints };
     delete rest.plan;
-    board.saveState({ ...saved, checkpoints: rest });
+    // M2-6：终态重入会短路，所以同时把状态回退到 INIT，模拟"plan 的 checkpoint 丢失"
+    board.saveState({ ...saved, state: 'INIT', checkpoints: rest });
 
     await runResearch({ rootDir, taskId: 'task-1', topic: TOPIC, nodes, clock: fakeClock() });
 

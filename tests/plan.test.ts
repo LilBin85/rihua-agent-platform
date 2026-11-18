@@ -89,7 +89,7 @@ describe('Plan 节点：真 LLM 调用 + plan.json 落盘（M2-1）', () => {
     expect(env.blackboard.readFile('plan', PLAN_FILE)).toBeNull();
   });
 
-  it('接入状态机：plan 通过后状态转到 ANALYZING，账本只有 plan 的 1 次 LLM 调用', async () => {
+  it('接入状态机：全链跑到 DONE（桩节点不调模型），账本只有 plan 的 1 次 LLM 调用', async () => {
     const state = await runResearch({
       rootDir,
       taskId: 'task-1',
@@ -98,7 +98,7 @@ describe('Plan 节点：真 LLM 调用 + plan.json 落盘（M2-1）', () => {
       clock: fakeClock(),
     });
 
-    expect(state.state).toBe('REVIEWING');
+    expect(state.state).toBe('DONE');
     expect(state.checkpoints.plan?.status).toBe('ok');
     expect(fs.existsSync(path.join(rootDir, 'task-1', PLAN_FILE))).toBe(true);
 

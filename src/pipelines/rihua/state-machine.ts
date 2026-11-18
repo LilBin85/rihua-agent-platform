@@ -1,17 +1,38 @@
 import type { z } from 'zod';
 import { type Clock, Blackboard, systemClock } from './blackboard.js';
-import { FIRST_ROUND, GLOBAL_BUDGET, nodeOutputFile } from './constants.js';
+import {
+  FIRST_ROUND,
+  GLOBAL_BUDGET,
+  MAX_REWORK_ROUNDS,
+  MAX_STATE_TRANSITIONS,
+  nodeOutputFile,
+} from './constants.js';
 import { Ledger } from './ledger.js';
-import type { Guards, NodeName, NodeOutput, StateName, TaskState } from './types.js';
+import { finalizeTask } from './nodes/finalize.js';
+import {
+  CriticOutputSchema,
+  type Guards,
+  type NodeName,
+  type NodeOutput,
+  type ReviewIssue,
+  type StateName,
+  type TaskState,
+} from './types.js';
 
 /** 节点拿到的全部依赖都由外部注入（R-NOD-04：节点内不碰 env / fetch / fs）。 */
 export interface NodeContext {
   taskId: string;
   topic: string;
+  /** 当前设计/评审轮次（返工一次 +1），幂等键 task_id+node+round 的 round 就是它。 */
   round: number;
   blackboard: Blackboard;
   ledger: Ledger;
   clock: Clock;
+  /**
+   * 当前磁盘态：返工轮次、累积缺口、上一轮结构化 issues 都在这里（M2-6）。
+   * 状态机注入；直接单测节点时可省略（round=1 用不到）。
+   */
+  state?: TaskState;
 }
 
 /**
@@ -24,22 +45,25 @@ export interface NodeDefinition {
   run(ctx: NodeContext): Promise<NodeOutput<unknown>>;
 }
 
-/** 一个编排步骤：从 from 进入 enter 状态跑节点，成功后去 next（null = M1 终点）。 */
+/** 状态 → 下一步。M2-6 起从线性数组改成状态驱动表（REWORK 回跳 + FINALIZING 收尾）。 */
 interface Step {
   node: NodeName;
   from: StateName;
   enter: StateName;
+  /** null = 节点跑完停在 enter（Critic 停在 REVIEWING，由决策决定去向）。 */
   next: StateName | null;
 }
 
-/** M1 走 plan/scout 两站；M2 逐包接上 ANALYZING / DESIGNING（架构 §4.1）。 */
-const STEPS: readonly Step[] = [
-  { node: 'plan', from: 'INIT', enter: 'PLANNING', next: 'COLLECTING' },
-  { node: 'scout', from: 'PLANNING', enter: 'COLLECTING', next: 'ANALYZING' },
-  { node: 'analyst', from: 'COLLECTING', enter: 'ANALYZING', next: 'DESIGNING' },
-  { node: 'designer', from: 'ANALYZING', enter: 'DESIGNING', next: 'REVIEWING' },
-  { node: 'critic', from: 'DESIGNING', enter: 'REVIEWING', next: null },
-];
+const STEP_BY_STATE: Partial<Record<StateName, Step>> = {
+  // state = 该节点执行期间的状态（架构 §4.1）；INIT 是唯一需要先转移到 enter 的前驱
+  INIT: { node: 'plan', from: 'INIT', enter: 'PLANNING', next: 'COLLECTING' },
+  PLANNING: { node: 'plan', from: 'INIT', enter: 'PLANNING', next: 'COLLECTING' },
+  COLLECTING: { node: 'scout', from: 'PLANNING', enter: 'COLLECTING', next: 'ANALYZING' },
+  ANALYZING: { node: 'analyst', from: 'COLLECTING', enter: 'ANALYZING', next: 'DESIGNING' },
+  DESIGNING: { node: 'designer', from: 'ANALYZING', enter: 'DESIGNING', next: 'REVIEWING' },
+  REVIEWING: { node: 'critic', from: 'DESIGNING', enter: 'REVIEWING', next: null },
+  REWORK: { node: 'designer', from: 'REWORK', enter: 'DESIGNING', next: 'REVIEWING' },
+};
 
 /** 终态：续跑时无事可做，直接返回（架构 §8.2）。 */
 const TERMINAL_STATES: ReadonlySet<StateName> = new Set<StateName>([
@@ -54,7 +78,7 @@ export interface RunResearchOptions {
   rootDir: string;
   taskId: string;
   topic: string;
-  /** 注入节点实现：M1-B 用假节点，M1-D 换成真 Scout（同一接口）。 */
+  /** 注入节点实现：测试用桩，生产用真节点（同一接口）。 */
   nodes: readonly NodeDefinition[];
   clock?: Clock;
 }
@@ -63,87 +87,183 @@ interface StepResult {
   ok: boolean;
   guards: Guards;
   reason?: string;
+  /** 本次实际执行的节点产出（复用时为 undefined，缺口不重复累积）。 */
+  output?: NodeOutput<unknown>;
+}
+
+/** 把节点产出的缺口与降级标记并入 state，供 final-report 使用（M2-6）。 */
+function mergeOutcome(current: TaskState, output: NodeOutput<unknown> | undefined): Partial<TaskState> {
+  if (output === undefined) return {};
+  const gaps = [...(current.gaps ?? []), ...(output.gaps ?? [])];
+  const degraded = (current.degraded ?? false) || output.status === 'degraded';
+  return {
+    ...(gaps.length > 0 ? { gaps } : {}),
+    ...(degraded ? { degraded } : {}),
+  };
 }
 
 /**
  * 编排器：确定性控制流归这里，节点只负责自己那一步（第一性原理 #1）。
- * 四条守卫按架构 §4.4 顺序生效：status / budget / schema / wallclock。
+ * 四条守卫按架构 §4.4：status / budget / schema / wallclock。
+ * M2-6：wallclock 超限不再 FAILED，而是跳过剩余节点转 FINALIZING（架构 §9.1 闸 4）。
  */
 export async function runResearch(options: RunResearchOptions): Promise<TaskState> {
   const clock = options.clock ?? systemClock;
   const blackboard = Blackboard.open(options.rootDir, options.taskId, clock);
   const ledger = new Ledger(blackboard, clock);
+  const nodesByName = new Map(options.nodes.map((node) => [node.name, node]));
 
   let state = blackboard.loadState() ?? blackboard.initState(options.taskId);
+  if (state.round === undefined) {
+    state = { ...state, round: FIRST_ROUND };
+    blackboard.saveState(state);
+  }
   if (TERMINAL_STATES.has(state.state)) return state;
 
-  const startedMs = Date.parse(state.startedAt);
-  const deadlineMs = startedMs + GLOBAL_BUDGET.wallclockMs;
+  const deadlineMs = Date.parse(state.startedAt) + GLOBAL_BUDGET.wallclockMs;
 
-  /** R-OBS-01：每次转移写一条事件，含 from/to/guards/node/round/ts。 */
-  const transition = (to: StateName, guards: Guards, step: Step, reason?: string): void => {
-    // 以磁盘为准重新读取：节点执行期间可能刚写过 checkpoint（第一性原理 #3）
+  /** R-OBS-01：每次转移写一条事件，含 from/to/guards/node/round/ts；状态与事件同一次落盘。 */
+  const transition = (
+    to: StateName,
+    guards: Guards,
+    node: NodeName | undefined,
+    round: number,
+    reason?: string,
+    patch: Partial<TaskState> = {},
+  ): TaskState => {
     const current = blackboard.loadState();
-    if (current === null) {
-      throw new Error(`state.json 缺失：${options.taskId}`);
-    }
+    if (current === null) throw new Error(`state.json 缺失：${options.taskId}`);
     const from = current.state;
     const nowIso = new Date(clock.now()).toISOString();
-    state = { ...current, state: to, updatedAt: nowIso };
-    blackboard.saveState(state);
+    const nextState: TaskState = {
+      ...current,
+      ...patch,
+      state: to,
+      round: patch.round ?? current.round ?? FIRST_ROUND,
+      updatedAt: nowIso,
+    };
+    blackboard.saveState(nextState);
     blackboard.appendEvent({
       v: 1,
       ts: nowIso,
       name: 'state.transition',
       taskId: options.taskId,
-      node: step.node,
-      round: FIRST_ROUND,
+      ...(node === undefined ? {} : { node }),
+      round,
       from,
       to,
       guards,
       ...(reason === undefined ? {} : { reason }),
     });
+    state = nextState;
+    return nextState;
   };
 
-  for (const step of STEPS) {
-    const definition = options.nodes.find((candidate) => candidate.name === step.node);
+  for (let transitionCount = 0; transitionCount < MAX_STATE_TRANSITIONS; transitionCount += 1) {
+    const current = blackboard.loadState();
+    if (current === null) throw new Error(`state.json 缺失：${options.taskId}`);
+    state = current;
+    if (TERMINAL_STATES.has(state.state)) return state;
+
+    const round = state.round ?? FIRST_ROUND;
+
+    // 闸 4：全局 wallclock 到点 → 跳过剩余节点，FINALIZING 兜底（M2-6 起不再 FAILED）
+    if (state.state !== 'FINALIZING' && clock.now() > deadlineMs) {
+      transition(
+        'FINALIZING',
+        { ...allPass(), wallclock: false },
+        undefined,
+        round,
+        '全局 wallclock 超限：跳过剩余节点，转 FINALIZING 兜底',
+        {
+          degraded: true,
+          gaps: [...(state.gaps ?? []), '全局 wallclock 超限：剩余节点被跳过，本报告为降级产物'],
+        },
+      );
+      continue;
+    }
+
+    // REVIEWING 既是 Critic 的执行态，也是「评审完成待决策」态：
+    // 只有当本轮的 Critic checkpoint 已落盘时才进入决策，否则先跑 Critic。
+    if (state.state === 'REVIEWING' && state.checkpoints.critic?.round === round) {
+      // 架构 §4.3：三个返工条件（评分 / 覆盖率 / P0）已在 Critic 节点由代码判定并写入 checkpoint
+      const checkpoint = state.checkpoints.critic;
+      const verdict = checkpoint?.round === round ? checkpoint.verdict : undefined;
+      if (verdict === 'pass') {
+        transition('FINALIZING', allPass(), 'critic', round, '评审通过，进入 FINALIZING');
+      } else if (verdict === 'rework' && round - FIRST_ROUND < MAX_REWORK_ROUNDS) {
+        transition('REWORK', allPass(), 'critic', round, '评审未通过：按结构化 issues 返工', {
+          round: round + 1,
+          issues: checkpoint?.issues ?? [],
+        });
+      } else {
+        const reason =
+          verdict === 'rework'
+            ? `连续 ${MAX_REWORK_ROUNDS} 轮返工仍未通过评审，降级收尾`
+            : '评审结论缺失：按降级收尾处理';
+        transition('FINALIZING', allPass(), 'critic', round, reason, {
+          degraded: true,
+          gaps: [...(state.gaps ?? []), reason],
+        });
+      }
+      continue;
+    }
+
+    if (state.state === 'FINALIZING') {
+      finalizeTask({
+        taskId: options.taskId,
+        topic: options.topic,
+        round,
+        degraded: state.degraded ?? false,
+        gaps: state.gaps ?? [],
+        blackboard,
+        clock,
+      });
+      transition('DONE', allPass(), undefined, round, 'FINALIZING 汇编完成');
+      continue;
+    }
+
+    const step = STEP_BY_STATE[state.state];
+    if (step === undefined) {
+      throw new Error(`状态 ${state.state} 没有可执行的下一步：节点未装配或状态被外部改写`);
+    }
+    const definition = nodesByName.get(step.node);
     if (definition === undefined) {
       throw new Error(`节点未装配：${step.node}`);
     }
 
-    // 续跑时状态可能已在本步之后，只有处在直接前驱才补这一次转移
-    if (state.state === step.from) {
-      transition(step.enter, allPass(), step);
+    // 进入状态：从别的状态过来时先补一条转移事件（R-OBS-01）；已在该状态（续跑）则不重复发
+    if (state.state !== step.enter) {
+      transition(step.enter, allPass(), step.node, round);
     }
 
-    const result = await executeStep(
-      step,
-      definition,
-      {
-        taskId: options.taskId,
-        topic: options.topic,
-        round: FIRST_ROUND,
-        blackboard,
-        ledger,
-        clock,
-      },
-      deadlineMs,
-    );
+    const result = await executeStep(step, definition, {
+      taskId: options.taskId,
+      topic: options.topic,
+      round,
+      blackboard,
+      ledger,
+      clock,
+      state,
+    });
 
     if (!result.ok) {
-      transition('FAILED', result.guards, step, result.reason);
+      transition('FAILED', result.guards, step.node, round, result.reason);
       return state;
     }
 
-    if (step.next !== null && state.state === step.enter) {
-      transition(step.next, result.guards, step);
+    const patch = mergeOutcome(state, result.output);
+    const nextState = step.next;
+    if (nextState !== null) {
+      transition(nextState, result.guards, step.node, round, undefined, patch);
+    } else if (Object.keys(patch).length > 0) {
+      blackboard.saveState({ ...(blackboard.loadState() ?? state), ...patch });
     }
   }
 
-  // 末节点（next === null）不触发转移，其 checkpoint 只在磁盘上；
-  // 以磁盘态返回，避免调用方拿到缺最后一条 checkpoint 的旧快照（第一性原理 #3）。
-  return blackboard.loadState() ?? state;
+  throw new Error(`状态机转移次数超过上限 ${MAX_STATE_TRANSITIONS}：疑似死循环`);
 }
+
 
 /**
  * 执行一步：幂等复用 → 预检守卫 → 跑节点 → 校验产出 → 落 checkpoint。
@@ -153,10 +273,8 @@ async function executeStep(
   step: Step,
   definition: NodeDefinition,
   ctx: NodeContext,
-  deadlineMs: number,
 ): Promise<StepResult> {
   const { blackboard, clock, ledger } = ctx;
-  // 磁盘态是事实：一次读取同时服务幂等判断与 checkpoint 回写
   const current = blackboard.loadState();
   if (current === null) {
     throw new Error(`state.json 缺失：${ctx.taskId}`);
@@ -185,39 +303,22 @@ async function executeStep(
 
   // 守卫 2：预算（预扣检查在 Ledger 内做，这里只看是否还有余量）
   const budgetOk = !ledger.isExhausted(definition.name);
-  // 守卫 4：全局 wallclock（架构 §9.1 第 4 道闸）
-  const wallclockOk = clock.now() <= deadlineMs;
-
   if (!budgetOk) {
     return {
       ok: false,
-      guards: { status: false, budget: false, schema: false, wallclock: wallclockOk },
-      reason: '节点预算超限（降级阶梯属 M2，本阶段直接 FAILED）',
-    };
-  }
-  if (!wallclockOk) {
-    return {
-      ok: false,
-      guards: { status: false, budget: budgetOk, schema: false, wallclock: false },
-      reason: '全局 wallclock 超限（FINALIZING 兜底属 M2，本阶段直接 FAILED）',
+      guards: { status: false, budget: false, schema: false, wallclock: true },
+      reason: '节点预算超限（降级阶梯属 M2-7，本阶段直接 FAILED）',
     };
   }
 
   let output: NodeOutput<unknown>;
   try {
-    output = await definition.run({
-      taskId: ctx.taskId,
-      topic: ctx.topic,
-      round: ctx.round,
-      blackboard,
-      ledger,
-      clock,
-    });
+    output = await definition.run({ ...ctx, state: current });
   } catch (error) {
     const message = error instanceof Error ? error.message : String(error);
     return {
       ok: false,
-      guards: { status: false, budget: budgetOk, schema: false, wallclock: wallclockOk },
+      guards: { status: false, budget: budgetOk, schema: false, wallclock: true },
       reason: `节点执行抛错：${message}`,
     };
   }
@@ -226,7 +327,7 @@ async function executeStep(
   if (output.status === 'failed') {
     return {
       ok: false,
-      guards: { status: false, budget: budgetOk, schema: false, wallclock: wallclockOk },
+      guards: { status: false, budget: budgetOk, schema: false, wallclock: true },
       reason: `节点返回 failed：${output.gaps?.join('; ') ?? '无缺口说明'}`,
     };
   }
@@ -236,7 +337,7 @@ async function executeStep(
   if (!parsed.success) {
     return {
       ok: false,
-      guards: { status: true, budget: budgetOk, schema: false, wallclock: wallclockOk },
+      guards: { status: true, budget: budgetOk, schema: false, wallclock: true },
       reason: `输出未通过 schema 校验：${parsed.error.message}`,
     };
   }
@@ -257,13 +358,22 @@ async function executeStep(
         ),
         usage: output.usage,
         updatedAt: nowIso,
+        // M2-6：Critic 的结论与结构化 issues 随 checkpoint 落盘，返工决策与续跑都靠它
+        ...criticFields(output.data),
       },
     },
   });
 
   return {
     ok: true,
-    guards: { status: true, budget: budgetOk, schema: true, wallclock: wallclockOk },
+    guards: { status: true, budget: budgetOk, schema: true, wallclock: true },
+    output,
   };
 }
 
+/** 从 Critic 产出里取 verdict / issues（其它节点返回空对象）。 */
+function criticFields(data: unknown): { verdict?: 'pass' | 'rework'; issues?: ReviewIssue[] } {
+  const parsed = CriticOutputSchema.safeParse(data);
+  if (!parsed.success) return {};
+  return { verdict: parsed.data.verdict, issues: parsed.data.review.issues };
+}

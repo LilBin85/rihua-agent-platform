@@ -269,7 +269,7 @@ describe('Scout × FakeProvider 端到端（命题 → 采集 → reviews.jsonl�
       clock: fakeClock(),
     });
 
-    expect(state.state).toBe('REVIEWING');
+    expect(state.state).toBe('DONE');
     expect(state.checkpoints.scout?.status).toBe('ok');
 
     const raw = fs
@@ -314,7 +314,7 @@ describe('Scout × FakeProvider 端到端（命题 → 采集 → reviews.jsonl�
       clock: fakeClock(),
     });
 
-    expect(state.state).toBe('REVIEWING');
+    expect(state.state).toBe('DONE');
     expect(state.checkpoints.scout?.status).toBe('degraded');
 
     const raw = Blackboard.open(rootDir, 'task-2', fakeClock()).readJsonl('scout', REVIEWS_FILE);

@@ -1,6 +1,7 @@
 import {
   DESIGN_FEATURES_FILE,
   DESIGN_PROTOTYPE_FILE,
+  FIRST_ROUND,
   INSIGHTS_FILE,
   PLAN_FILE,
   nodeOutputFile,
@@ -15,6 +16,7 @@ import {
   type NodeOutput,
   type Prd,
   type ResearchPlan,
+  type ReviewIssue,
 } from '../types.js';
 
 /**
@@ -50,7 +52,12 @@ function buildPrdSchema() {
   });
 }
 
-function buildPrompt(topic: string, plan: ResearchPlan, insightsMarkdown: string): string {
+function buildPrompt(
+  topic: string,
+  plan: ResearchPlan,
+  insightsMarkdown: string,
+  issues: readonly ReviewIssue[],
+): string {
   return [
     `调研命题：${topic}`,
     `品类：${plan.scope.category}；区域：${plan.scope.region}；目标人群：${plan.scope.audience}`,
@@ -58,6 +65,13 @@ function buildPrompt(topic: string, plan: ResearchPlan, insightsMarkdown: string
     insightsMarkdown,
     '请据此产出 PRD：背景、目标、非目标、需求清单、风险与合规、指标、原型要点。',
     '需求控制在 3-6 条，P0 不超过 2 条；每条需求的 insightIds 引用上面的洞察 id。',
+    ...(issues.length === 0
+      ? []
+      : [
+          '',
+          '本轮是返工（上一轮评审未通过）。必须逐条修复以下结构化问题，并在需求与验收标准中体现：',
+          ...issues.map((issue) => `- [${issue.severity}] ${issue.location} → ${issue.suggestion}`),
+        ]),
   ].join('\n');
 }
 
@@ -170,6 +184,8 @@ export function createDesignerNode(options: DesignerNodeOptions): NodeDefinition
       const insightsMarkdown = ctx.blackboard.readFile('analyst', INSIGHTS_FILE);
 
       const gaps: string[] = [];
+      // 返工轮次：上一轮评审的结构化 issues 由状态机经 state 注入（M2-6）
+      const issues = ctx.round > FIRST_ROUND ? (ctx.state?.issues ?? []) : [];
       let prd: Prd;
       let status: 'ok' | 'degraded';
       let usage = ctx.ledger.usageOf('designer', ctx.clock.now() - startedMs);
@@ -186,7 +202,7 @@ export function createDesignerNode(options: DesignerNodeOptions): NodeDefinition
           clock: ctx.clock,
           tier: DESIGNER_TIER,
           system,
-          prompt: buildPrompt(ctx.topic, plan, insightsMarkdown),
+          prompt: buildPrompt(ctx.topic, plan, insightsMarkdown, issues),
           schema: buildPrdSchema(),
         });
 

@@ -23,7 +23,15 @@ export const NODE_BUDGETS: Record<NodeName, Budget> = {
   analyst: { tokens: 100_000, toolCalls: 10, llmCalls: 3, wallclockMs: 3 * MINUTE_MS },
   designer: { tokens: 150_000, toolCalls: 5, llmCalls: 6, wallclockMs: 4 * MINUTE_MS },
   critic: { tokens: 80_000, toolCalls: 5, llmCalls: 4, wallclockMs: 3 * MINUTE_MS },
+  // 代码节点：不发起任何 LLM/tool 调用，预算不参与守卫（M2-6）
+  finalize: { tokens: 0, toolCalls: 0, llmCalls: 0, wallclockMs: MINUTE_MS },
 };
+
+/** 架构 §4.3：返工上限 2 轮（REWORK ≤ 2），第 2 轮仍不过则降级收尾。 */
+export const MAX_REWORK_ROUNDS = 2;
+
+/** 状态机单次运行的转移上限：防死循环（R-ERR-01 的代码兜底，不靠人工盯）。 */
+export const MAX_STATE_TRANSITIONS = 64;
 
 /** 架构 §9.2：全局上限硬编码，不可被 plan.json 覆盖（R-BUD-06）。 */
 export const GLOBAL_BUDGET: Budget = {
@@ -42,6 +50,8 @@ export const NODE_WRITE_DIR: Record<NodeName, string> = {
   analyst: 'analysis',
   designer: 'design',
   critic: 'review',
+  // 编排层合并者，唯一被允许在任务根写最终报告（架构 §4.2）
+  finalize: '.',
 };
 
 /** 架构 §8.1：任务目录的子区，建任务时一次建齐。 */
@@ -56,6 +66,8 @@ export const REVIEWS_FILE = 'reviews.jsonl';
 /** 架构 §8.1：Analyst 的两个产物，insights.md 为规范产出（checkpoint 记它）。 */
 export const CLUSTERS_FILE = 'clusters.json';
 export const INSIGHTS_FILE = 'insights.md';
+/** 架构 §3 交付物链的终点：final-report.md（FINALIZING 代码节点汇编）。 */
+export const FINAL_REPORT_FILE = 'final-report.md';
 
 /**
  * 每个节点的规范产出文件名（架构 §8.1）。
@@ -67,6 +79,7 @@ export const NODE_OUTPUT_FILE: Record<NodeName, string> = {
   analyst: INSIGHTS_FILE,
   designer: 'prd.md',
   critic: 'review.md',
+  finalize: FINAL_REPORT_FILE,
 };
 
 /** 幂等键与状态机共用的初始轮次（架构 §8.2：round 从 1 起）。 */

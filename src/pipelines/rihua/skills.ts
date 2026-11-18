@@ -41,6 +41,8 @@ export const NODE_SKILL_INJECTION: Record<NodeName, readonly SkillName[]> = {
   analyst: ['rihua-category-knowledge', 'review-analysis-method'],
   designer: ['prd-writing-standard', 'ad-law-compliance'],
   critic: ['ad-law-compliance'],
+  // 代码节点不调模型，不需要判断依据
+  finalize: [],
 };
 
 export class SkillInjectionError extends Error {
