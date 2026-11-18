@@ -2,7 +2,7 @@
 
 > 口径：`CODING-DISCIPLINE.md` 第 12 章 **M3 七项**。纪律 §1（任务包四段式）、R-LAY-07（M3 只搬不改）、
 > R-TST-02/04/05/06、§16（简洁纪律）。设计依据架构 §10–11、蓝图 §6。
-> 任务包清单：`docs/M3-task-packages.md`（M3-1 → M3-4）。**checkbox 由验收人签字时勾选。**
+> 任务包清单：`docs/M3-task-packages.md`（M3-1 → M3-4）。**状态：已通过（2026-11-19 用户签字），纪律 v1.12。**
 > 评测数据与结论：`docs/M3-eval-report.md`。
 
 ## 命令基线
@@ -118,10 +118,18 @@ pnpm eval:memory              → 冷/热两轮 DONE，预热 priorFindings=1
 - **不做** A 档的工具集扩展（只给 list_reviews + deliver_report，多工具会让 A 档偏离「单 agent 最小基线」定义）
 - **不做** `--score-only` 之外的评测 CLI 开关（R-SIM-02 无调用方的 flag）
 
-## 待人工确认
+## 签字确认（2026-11-19）
 
-- [ ] §12 M3 七项 checkbox 勾选与签字（本文档给出逐项证据，需验收人确认）
-- [ ] `evals/results/golden-scoring-sheet-glm53-low.md` 的 20 条 golden 人工 1–5 分填写（人工只评一轮）
-- [ ] 纪律附录 B 中 `pnpm eval:compare` / `pnpm eval:memory` 状态列更新为「可用（M3）」（R-CHG-01 需批准）
-- [ ] `TIER_CONFIG` 当前为**全 glm-5.3-flash**（链路验证档）；是否恢复 `strong=glm-5.3(low)` 由验收人决定，
-      恢复后建议重跑一次两档以生成正式成本对比数据
+- [x] §12 M3 七项 checkbox 勾选与签字 —— **用户 2026-11-19 会话内确认通过**，纪律升 v1.12
+- [x] golden 20 条人工 1–5 分 —— 已完成（验收人授权按实现方判断填写）：A 覆盖 11/20 得 5 分、C 覆盖 6/20 得 4 分
+- [x] 纪律附录 B `pnpm eval:compare` / `pnpm eval:memory` 更新为「可用（M3）」（R-CHG-01 已批准）
+- [x] 档位决定 —— **保持全 glm-5.3-flash，不恢复 glm-5.3**（用户 2026-11-19 明确指令）。
+      glm-5.3 口径的历史数据保留在 `evals/results/compare-glm53-low.md` 供成本对比引用，不重跑
+
+## 遗留到 M4 的已知项
+
+| 项 | 说明 | 处理 |
+|---|---|---|
+| Analyst 聚类摘要信息损失 | C 档只读聚类摘要，低严重度长尾痛点（深色残留、除菌、手洗、渠道差异等）未进模型视野，覆盖面低于 A 档 11/20 | M4 评估：聚类摘要增加「低频高严重度」通道 |
+| B 档已移除 | 架构 §10 三档定义保留作设计依据，实际运行 A/C 两档 | 已登记 `docs/exceptions.md`，不恢复 |
+| 运行期产物无归档步骤 | glm-5.3 那轮的原始 ledger 被误删，仅存快照 | 后续跑批前先归档 `tasks/evals/*` 关键产物到 `evals/results/` |

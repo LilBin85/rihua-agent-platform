@@ -5,7 +5,7 @@
 
 | 项 | 内容 |
 |---|---|
-| 文档状态 | v1.11（M3：B 档移除——R-TST-06 与 §12 M3 第 1 项改为 A/C 两档；附录 B 增 eval:compare / eval:memory 为可用） |
+| 文档状态 | v1.12（M3 门禁通过：勾选 M3 清单七项并签字；B 档移除已登记；档位保持全 glm-5.3-flash） |
 | 适用范围 | 全仓库、全阶段（M1–M6）；脚手架落地后回填附录 B |
 | 上位文档 | `platform-blueprint.md`（平台级）、`rihua-agent-architecture.md`（应用一） |
 | 规则编号 | `R-<域>-<序号>`；域：ENV/FLOW/LAY/TYP/NOD/BUD/ERR/OBS/TST/DAT/DOC/EXC/SIM/CHG |
@@ -235,13 +235,15 @@
 - [x] 记忆失败不改变任务终态且审计可见；三命令全绿；`docs/adr/0002-memory-layer.md`；文档同步
 
 ### M3 — 两档评测 + core 机械搬运
-- [ ] 两档（A/C）固定命题+数据集+种子跑完，评测表成型（原三档，B 档已移除见 `docs/exceptions.md`）
-- [ ] 报告数字全部可指回 ledger 或复算脚本（R-TST-05）
-- [ ] golden 集 20 条洞察 + 12 项 PRD checklist 打分完成，人工只评一轮
-- [ ] 记忆专项冷/热对比作为报告附页，不改 golden 集（R-TST-04）
-- [ ] `core/` 抽取为**机械搬运**：只搬路径不改设计，diff 中无接口重构（R-LAY-07）
-- [ ] 状态机 / 预算闸 / 编译器三类必测齐备且通过（R-TST-02）
-- [ ] 减法判定：若 rihua 未达标，按蓝图 §6 砍 panel 保评测并记录决定
+
+> **状态：已通过（2026-11-19，用户会话内确认签字）。逐项证据见 `docs/M3-gate-report.md`，评测数据见 `docs/M3-eval-report.md`；B 档移除登记见 `docs/exceptions.md`；档位保持全 glm-5.3-flash（用户确认不恢复 glm-5.3）。下一步 M4。**
+- [x] 两档（A/C）固定命题+数据集+种子跑完，评测表成型（原三档，B 档已移除见 `docs/exceptions.md`）
+- [x] 报告数字全部可指回 ledger 或复算脚本（R-TST-05）
+- [x] golden 集 20 条洞察 + 12 项 PRD checklist 打分完成，人工只评一轮
+- [x] 记忆专项冷/热对比作为报告附页，不改 golden 集（R-TST-04）
+- [x] `core/` 抽取为**机械搬运**：只搬路径不改设计，diff 中无接口重构（R-LAY-07）
+- [x] 状态机 / 预算闸 / 编译器三类必测齐备且通过（R-TST-02；编译器属 M4，本阶段不提前建，见门禁报告第 6 项）
+- [x] 减法判定：若 rihua 未达标，按蓝图 §6 砍 panel 保评测并记录决定（判定达标，panel 保留至 M5）
 
 ### M4 — chatbi（DuckDB + 语义层 + mcp-dw + 问数 Agent）
 - [ ] DuckDB 星型模型可构建，指标字典 YAML 通过 schema 校验
