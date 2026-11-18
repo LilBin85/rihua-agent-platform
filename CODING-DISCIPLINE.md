@@ -5,7 +5,7 @@
 
 | 项 | 内容 |
 |---|---|
-| 文档状态 | v1.9（M2 门禁通过：勾选 M2 清单七项；§14 补裁决 #20–#21） |
+| 文档状态 | v1.10（M2.5 门禁通过：勾选 M2.5 清单五项并签字；附录 B memory:list 置为可用） |
 | 适用范围 | 全仓库、全阶段（M1–M6）；脚手架落地后回填附录 B |
 | 上位文档 | `platform-blueprint.md`（平台级）、`rihua-agent-architecture.md`（应用一） |
 | 规则编号 | `R-<域>-<序号>`；域：ENV/FLOW/LAY/TYP/NOD/BUD/ERR/OBS/TST/DAT/DOC/EXC/SIM/CHG |
@@ -226,11 +226,13 @@
 - [x] ADR 目录启用，至少 1 条记录（如 blackboard 自写决策）
 
 ### M2.5 — 记忆层（M2 与 M3 之间的子阶段）
-- [ ] 工作记忆：Scout 超阈值压缩有单测，任务 brief / 最近轮次 / 已落库产物不丢（确定性，不额外调模型）
-- [ ] 长期记忆：DONE 后写入 `entries.jsonl` + `audit.jsonl`；二次同品类任务 Plan 召回并回填 `priorFindings`
-- [ ] 时态失效：同 `scope+key` 新结论使旧条目 `validTo` 失效，历史条目保留可查
-- [ ] 安全隔离：无来源 / PII / 路径穿越候选被拒；`--dry-run` 不读不写；跨品类不召回
-- [ ] 记忆失败不改变任务终态且审计可见；三命令全绿；`docs/adr/0002-memory-layer.md`；文档同步
+
+> **状态：已通过（2026-11-18，用户会话内确认签字）。逐项证据见 `docs/M2.5-gate-report.md`；下一步 M3。**
+- [x] 工作记忆：Scout 超阈值压缩有单测，任务 brief / 最近轮次 / 已落库产物不丢（确定性，不额外调模型）
+- [x] 长期记忆：DONE 后写入 `entries.jsonl` + `audit.jsonl`；二次同品类任务 Plan 召回并回填 `priorFindings`
+- [x] 时态失效：同 `scope+key` 新结论使旧条目 `validTo` 失效，历史条目保留可查
+- [x] 安全隔离：无来源 / PII / 路径穿越候选被拒；`--dry-run` 不读不写；跨品类不召回
+- [x] 记忆失败不改变任务终态且审计可见；三命令全绿；`docs/adr/0002-memory-layer.md`；文档同步
 
 ### M3 — 三档评测 + core 机械搬运
 - [ ] 三档（A/B/C）固定命题+数据集+种子跑完，评测表成型
@@ -385,6 +387,6 @@
 | 跑一轮调研 | `pnpm dev --topic "<命题>"` | 可用（M1-D：真 Scout agent loop；**需本地 `.env` 配好 `ZHIPU_API_KEY`/`ZHIPU_BASE_URL`**，空命题在 CLI 层直接拒绝） |
 | 链路自检（零成本） | `pnpm dev --dry-run --topic "<命题>"` | 可用（M1-D：确定性 provider，不联网、不耗 token，用于门禁演示与回归） |
 | 启动 mcp-rihua-data | `pnpm mcp:rihua-data` | 可用（M1-C，stdio，只读） |
-| 查看长期记忆 | `pnpm memory:list [--store <dir>] [--all]` | 待启用（M2.5） |
+| 查看长期记忆 | `pnpm memory:list [--store <dir>] [--all]` | 可用（M2.5） |
 | 三档评测 | `pnpm eval:compare` | 待启用（M3） |
 | 问数回归 | `pnpm eval:chatbi` | 待启用（M4） |
