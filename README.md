@@ -96,7 +96,7 @@ evals/chatbi/               # 问数 50 题回归集与 runner（M4）
 - **M4-5** chatbi 流水线：`ASKED→UNDERSTANDING→METRIC_MATCHING→QUERYING→VALIDATING→ANSWERING→DONE`，歧义进 `CLARIFYING` 出选项、越权进 `DENIED`；查询 agent ≤6 轮且只经语义层工具
 - **M4-6** 50 题回归：`pnpm eval:chatbi --dry-run` 首跑 **50/50**（answer 31、clarify 9、deny 5、empty 5），数值题用独立手写 SQL 复算
 
-下一步为 M5（澄清/自纠错/口径裁决 + panel）。M4（chatbi）开发已完成、待人工门禁签字，证据见 [docs/M4-gate-report.md](docs/M4-gate-report.md)，任务包与执行结果见 [docs/M4-task-packages.md](docs/M4-task-packages.md)。
+下一步为 M5（澄清/自纠错/口径裁决 + panel）。**M4 已通过门禁**（2026-11-19 签字；50 题回归 dry-run 50/50，真实模型跑批按验收人决定暂不执行），证据见 [docs/M4-gate-report.md](docs/M4-gate-report.md)，任务包与执行结果见 [docs/M4-task-packages.md](docs/M4-task-packages.md)。
 M3 遗留项（Analyst 聚类摘要信息损失等）见 [docs/M3-gate-report.md](docs/M3-gate-report.md)。
 记忆层设计与选型见 [platform-blueprint.md](platform-blueprint.md) §3.5、[rihua-agent-architecture.md](rihua-agent-architecture.md) §8.3–§8.5、[docs/adr/0002-memory-layer.md](docs/adr/0002-memory-layer.md)；门禁见 [CODING-DISCIPLINE.md](CODING-DISCIPLINE.md) §12。
 

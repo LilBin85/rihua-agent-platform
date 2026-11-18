@@ -5,7 +5,7 @@
 
 | 项 | 内容 |
 |---|---|
-| 文档状态 | v1.12（M3 门禁通过：勾选 M3 清单七项并签字；B 档移除已登记；档位保持全 glm-5.3-flash） |
+| 文档状态 | v1.13（M4 门禁通过：勾选 M4 清单六项并签字；50 题回归以 dry-run 首跑 50/50，验收人决定暂不跑真实模型跑批） |
 | 适用范围 | 全仓库、全阶段（M1–M6）；脚手架落地后回填附录 B |
 | 上位文档 | `platform-blueprint.md`（平台级）、`rihua-agent-architecture.md`（应用一） |
 | 规则编号 | `R-<域>-<序号>`；域：ENV/FLOW/LAY/TYP/NOD/BUD/ERR/OBS/TST/DAT/DOC/EXC/SIM/CHG |
@@ -246,12 +246,13 @@
 - [x] 减法判定：若 rihua 未达标，按蓝图 §6 砍 panel 保评测并记录决定（判定达标，panel 保留至 M5）
 
 ### M4 — chatbi（DuckDB + 语义层 + mcp-dw + 问数 Agent）
-- [ ] DuckDB 星型模型可构建，指标字典 YAML 通过 schema 校验
-- [ ] YAML → DSL → SQL 编译器有 join/聚合/时间行为三类单测
-- [ ] mcp-dw 暴露 `search_metrics` 等工具，问数 Agent **不写裸 SQL**
-- [ ] 编译期治理：角色/范围约束在编译期注入，非事后过滤
-- [ ] 50 题首跑完成，歧义题进 CLARIFYING、越权题被拒
-- [ ] `core/` 接口在此阶段被第二个用例修正（M4 才允许改接口，R-LAY-07）
+> **状态：已通过（2026-11-19 用户会话内确认签字）**。逐项证据见 `docs/M4-gate-report.md`，任务包与执行结果见 `docs/M4-task-packages.md`；验收人决定暂不跑真实模型 50 题跑批，dry-run 50/50 作为 50 题首跑证据（真实跑批入口 `pnpm eval:chatbi --real` 已接好，后续可单独立项）。
+- [x] DuckDB 星型模型可构建，指标字典 YAML 通过 schema 校验
+- [x] YAML → DSL → SQL 编译器有 join/聚合/时间行为三类单测
+- [x] mcp-dw 暴露 `search_metrics` 等工具，问数 Agent **不写裸 SQL**
+- [x] 编译期治理：角色/范围约束在编译期注入，非事后过滤
+- [x] 50 题首跑完成，歧义题进 CLARIFYING、越权题被拒
+- [x] `core/` 接口在此阶段被第二个用例修正（M4 才允许改接口，R-LAY-07）
 
 ### M5 — 澄清/自纠错/口径裁决 + panel（React 19, SSE）
 - [ ] CLARIFYING 在两条流水线共用（`core/clarify.ts`），出选项而非瞎猜
@@ -392,4 +393,8 @@
 | 查看长期记忆 | `pnpm memory:list [--store <dir>] [--all]` | 可用（M2.5） |
 | 两档评测（A/C） | `pnpm eval:compare` | 可用（M3） |
 | 记忆冷/热对比 | `pnpm eval:memory` | 可用（M3） |
-| 问数回归 | `pnpm eval:chatbi` | 待启用（M4） |
+| 构建问数数仓 | `pnpm dw:build` | 可用（M4，生成 `data/dw/rihua.duckdb`，固定种子可复现） |
+| 问数（真实模型） | `pnpm chatbi --ask "<问题>"` | 可用（M4，需 `.env` 的 `ZHIPU_API_KEY`/`ZHIPU_BASE_URL`） |
+| 问数（零成本自检） | `pnpm chatbi --ask "<问题>" --dry-run` | 可用（M4，确定性规则 provider） |
+| 启动 mcp-dw | `pnpm mcp:dw` | 可用（M4，stdio，只读语义层三工具） |
+| 问数回归（50 题） | `pnpm eval:chatbi --dry-run` | 可用（M4；`--real` 真实跑批入口已接，验收人决定暂不执行） |

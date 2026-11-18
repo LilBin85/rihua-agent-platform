@@ -99,6 +99,8 @@
 
 ## 执行结果（2026-11-19）
 
+> **M4 已通过门禁（2026-11-19 用户会话内确认签字）**。50 题首跑采用 dry-run；验收人决定暂不跑真实模型跑批，`--real` 入口保留。
+
 | 包 | 状态 | 证据 |
 |---|---|---|
 | M4-1 core 接口修正 | 完成 | core 注入 layout/预算 + provider 搬入 `core/llm-provider.ts`；`pnpm typecheck/test/lint` 全绿（153 tests），`pnpm dev --dry-run` 仍 DONE |
