@@ -3,6 +3,7 @@ import type { AssistantMessage, Message } from '@earendil-works/pi-ai';
 import { applyBudgetLadder, describeDegradation, evaluateBudget } from './budget-guard.js';
 import type { Clock } from './blackboard.js';
 import { BudgetExceededError, type Ledger } from './ledger.js';
+import { retryWithBackoff } from './retry.js';
 import type { LlmProvider, ModelTier, ScoutCompletion } from './models.js';
 import type { NodeName, NodeOutput } from './types.js';
 
@@ -44,7 +45,8 @@ export interface LlmNodeRunOptions<T> {
 type AttemptResult<T> =
   | { ok: true; data: T }
   | { ok: false; error: string }
-  | { ok: false; error: string; exhausted: true };
+  | { ok: false; error: string; exhausted: true }
+  | { ok: false; error: string; callFailed: true; retryGaps: string[] };
 
 /** 输出约束由 schema 生成，避免提示词里的字段说明与契约漂移。 */
 function buildSystemPrompt(system: string, schema: z.ZodType<unknown>): string {
@@ -148,20 +150,8 @@ export async function runLlmNode<T>(options: LlmNodeRunOptions<T>): Promise<Node
     ...(gaps.length > 0 || degradationGaps.length > 0 ? { gaps: [...degradationGaps, ...gaps] } : {}),
   });
 
-  /** 一次真实调用 = 预扣 → provider → 提交；调用抛错则回滚并上抛（不吞错，R-ERR-02）。 */
-  const attempt = async (tier: ModelTier, correction?: string): Promise<AttemptResult<T>> => {
-    const messages: Message[] =
-      correction === undefined
-        ? baseMessages
-        : [
-            ...baseMessages,
-            {
-              role: 'user',
-              content: `上一次输出未通过校验：${correction}\n请修正后重新输出，只输出一个 JSON 对象。`,
-              timestamp: clock.now(),
-            },
-          ];
-
+  /** 一次真实调用 = 预扣 → provider → 提交；provider 抛错则回滚后上抛（由退避重试接手）。 */
+  const callOnce = async (tier: ModelTier, messages: Message[]): Promise<AttemptResult<T>> => {
     let reservation;
     try {
       reservation = ledger.reserve({
@@ -184,7 +174,7 @@ export async function runLlmNode<T>(options: LlmNodeRunOptions<T>): Promise<Node
     try {
       completion = await provider.chat({ tier, system, messages, tools: [], node });
     } catch (error) {
-      // 预扣必须回滚（R-BUD-03）；失败原因交给状态机守卫 1 处置，M2-8 再补退避重试
+      // 预扣必须回滚（R-BUD-03）；错误上抛给退避重试（R-ERR-02：不吞错）
       ledger.rollback(reservation);
       throw error;
     }
@@ -193,21 +183,67 @@ export async function runLlmNode<T>(options: LlmNodeRunOptions<T>): Promise<Node
     return validate(completion.message, schema);
   };
 
+  /**
+   * 一次"校验尝试"：内部含网络退避重试（2s/4s/8s ≤3 次）。
+   * 每次重试都是一次真实调用，各自预扣/回滚、各自落一行账本（账本行数 == 调用次数）。
+   */
+  const attempt = async (tier: ModelTier, correction?: string): Promise<AttemptResult<T>> => {
+    const messages: Message[] =
+      correction === undefined
+        ? baseMessages
+        : [
+            ...baseMessages,
+            {
+              role: 'user',
+              content: `上一次输出未通过校验：${correction}\n请修正后重新输出，只输出一个 JSON 对象。`,
+              timestamp: clock.now(),
+            },
+          ];
+
+    const retryGaps: string[] = [];
+    try {
+      return await retryWithBackoff(() => callOnce(tier, messages), {
+        clock,
+        onRetry: (event) => {
+          retryGaps.push(
+            `模型调用失败（${event.error}）：${event.delayMs}ms 后第 ${event.attempt} 次重试`,
+          );
+        },
+      });
+    } catch (error) {
+      // 退避重试耗尽：返回降级信封（R-ERR-04），不抛裸异常
+      const message = error instanceof Error ? error.message : String(error);
+      return {
+        ok: false,
+        error: `模型调用连续失败（已退避重试 ${retryGaps.length} 次）：${message}`,
+        callFailed: true,
+        retryGaps,
+      };
+    }
+  };
+
   const stopForBudget = (reason: string): NodeOutput<T> =>
     envelope('degraded', undefined, [describeDegradation('immediate-finish'), reason]);
+
+  /** 断网重试耗尽：返回降级信封 + 缺口，绝不抛裸异常（R-ERR-04）。 */
+  const callFailedEnvelope = (result: { error: string; retryGaps: string[] }): NodeOutput<T> =>
+    envelope('degraded', undefined, [...result.retryGaps, result.error]);
 
   const first = await attempt(ladder.tier);
   if (first.ok) return envelope(degradedByBudget ? 'degraded' : 'ok', first.data);
   if ('exhausted' in first) return stopForBudget(first.error);
+  if ('callFailed' in first) return callFailedEnvelope(first);
 
   const second = await attempt(ladder.tier, first.error);
   if (second.ok) return envelope(degradedByBudget ? 'degraded' : 'ok', second.data);
   if ('exhausted' in second) return stopForBudget(second.error);
+  if ('callFailed' in second) return callFailedEnvelope(second);
 
   // 第 3 次：换强档（首选已是 strong / 已降级时按 escalationTier 处理）
   const third = await attempt(escalationTier, second.error);
   if (third.ok) return envelope(degradedByBudget ? 'degraded' : 'ok', third.data);
   if ('exhausted' in third) return stopForBudget(third.error);
+  if ('callFailed' in third) return callFailedEnvelope(third);
 
   return envelope('failed', undefined, [
     `LLM 输出连续 3 次未通过 schema 校验（最后一次：${third.error}）`,

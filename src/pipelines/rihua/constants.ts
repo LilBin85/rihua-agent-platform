@@ -35,6 +35,13 @@ export const MAX_REWORK_ROUNDS = 2;
 /** 状态机单次运行的转移上限：防死循环（R-ERR-01 的代码兜底，不靠人工盯）。 */
 export const MAX_STATE_TRANSITIONS = 64;
 
+/** 架构 §9.3：LLM 网络失败退避序列（重试 ≤3 次，2s / 4s / 8s）。 */
+export const LLM_RETRY_DELAYS_MS = [2_000, 4_000, 8_000] as const;
+
+/** 架构 §9.4：单次工具调用超时 10s，超时重试 1 次后标记该源不可用。 */
+export const TOOL_TIMEOUT_MS = 10_000;
+export const TOOL_RETRY_LIMIT = 1;
+
 /** 架构 §9.2 / R-BUD-05：预算 80% 预警、100% 触发降级阶梯。 */
 export const BUDGET_WARNING_RATIO = 0.8;
 

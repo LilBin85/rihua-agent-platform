@@ -124,13 +124,18 @@ describe('LLM 节点骨架：校验、纠错重试与记账（架构 §9.3、R-B
     expect(provider.calls).toBe(1);
   });
 
-  it('provider 抛错：回滚预扣、落一行 failed 审计、异常上抛不吞（R-ERR-02、R-BUD-03）', async () => {
+  it('provider 抛错：退避重试 3 次后降级返回（不再上抛），每次调用留一行 failed 审计', async () => {
     const provider = createScriptedProvider(() => new Error('网络不可用'));
-    await expect(run(provider)).rejects.toThrow('网络不可用');
+    const output = await run(provider);
+
+    // M2-8：断网不再抛裸异常，而是退避重试后返回 degraded + 缺口（R-ERR-04）
+    expect(output.status).toBe('degraded');
+    expect(output.gaps?.some((gap) => gap.includes('退避重试 3 次'))).toBe(true);
+    expect(provider.calls).toBe(4); // 1 次初始 + 3 次退避重试
 
     const ledger = Blackboard.open(rootDir, 'task-1', fakeClock()).readLedgerLines();
-    expect(ledger).toHaveLength(1);
-    expect(ledger[0]?.status).toBe('failed');
-    expect(ledger[0]?.tokens).toBe(0);
+    expect(ledger).toHaveLength(4); // 账本行数 == 调用次数
+    expect(ledger.every((line) => line.status === 'failed')).toBe(true);
+    expect(ledger.every((line) => line.tokens === 0)).toBe(true);
   });
 });

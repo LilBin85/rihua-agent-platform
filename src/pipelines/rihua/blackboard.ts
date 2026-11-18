@@ -20,9 +20,14 @@ import {
 /** 时间由一个入口注入，测试可替换（R-SIM-02：测试证明需要的注入点）。 */
 export interface Clock {
   now(): number;
+  /** 可注入的等待（M2-8）：测试用假时钟推进，生产用真 setTimeout，重试退避可断言。 */
+  sleep(ms: number): Promise<void>;
 }
 
-export const systemClock: Clock = { now: () => Date.now() };
+export const systemClock: Clock = {
+  now: () => Date.now(),
+  sleep: (ms) => new Promise((resolve) => setTimeout(resolve, ms)),
+};
 
 /**
  * blackboard：任务目录的落盘语义（纪律 §14 裁决 #1，自写）。

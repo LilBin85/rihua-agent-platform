@@ -463,6 +463,58 @@ pnpm lint      → $ eslint .（无告警，EXIT=0）
 
 ---
 
-## 包 M2-8：故障注入三项
+## 包 M2-8：故障注入三项（2026-11-18）
+
+### 目标与白名单
+
+- 目标：断网（provider 请求失败）、空数据源（reviews.jsonl 为空）、工具超时（10s）——三者都产出带缺口声明的可用产物，绝不静默空返回（R-ERR-04）；LLM 失败按架构 §9.3 退避重试 ≤ 3 次（2s/4s/8s）。
+- 白名单：`retry.ts`（新）、`models.ts`、`nodes/scout.ts`、`nodes/analyst.ts`、`tests/`。
+- 禁止项：故障注入只走测试注入的 FakeProvider / FakeTool，不许为演示加环境变量开关；重试次数与退避序列必须可断言（用注入的 clock，不许 sleep 真等）。
+
+### 改动清单
+
+| 文件 | 位置 | 说明 |
+|---|---|---|
+| `src/pipelines/rihua/blackboard.ts` | `Clock.sleep(ms)` | 等待通过注入的时钟（生产 = setTimeout，测试 = 假时钟推进并记录退避序列） |
+| `src/pipelines/rihua/retry.ts` | 新增 85 行 | `retryWithBackoff`（2s/4s/8s ≤3 次）、`withTimeout`、`callToolWithTimeout`（10s + 重试 1 次）、`TimeoutError` |
+| `src/pipelines/rihua/constants.ts` | `LLM_RETRY_DELAYS_MS`、`TOOL_TIMEOUT_MS=10s`、`TOOL_RETRY_LIMIT=1` | 重试与超时参数集中一处（R-ERR-05） |
+| `src/pipelines/rihua/llm-node.ts` | `callOnce` + `attempt` 拆分 | 每次调用各自预扣/回滚 → 每次重试独立落账本行（账本行数 == 调用次数）；重试耗尽返回 `degraded` 信封而非抛错 |
+| `src/pipelines/rihua/nodes/scout.ts` | `executeListReviews` 异步化 + 超时兜底 | 工具超时 10s → 重试 1 次 → 仍失败记 gap（数据源标记不可用）并继续对话，不中断采集 |
+| `tests/fault-injection.test.ts` | 新增 4 用例 | 断网退避序列与降级 / Analyst 断网仍出产物 / 空数据源 / 工具超时（vi.useFakeTimers 推进 20s，不真等） |
+| `tests/helpers/clock.ts` | `sleep` 注入 | 记录退避序列（断言 `[2000,4000,8000]`） |
+| `tests/llm-node.test.ts` | 1 条既有用例适配 | provider 抛错从「异常上抛」改为「退避 3 次后 degraded + 4 行 failed 审计」——这是 M2-8 的明确要求（R-ERR-04 不再抛裸异常） |
+
+### 关键决策
+
+1. **重试必须"每次调用一行账"**：把"预扣 + provider 调用"封装成 `callOnce`，退避重试重跑整个 `callOnce`；若在外层 reserve 一次再重试 provider，账本会少记 3 行，直接破坏裁决 #10 的判据。测试断言 4 次调用 → 4 行 ledger。
+2. **超时用 `setTimeout` 而非 clock**：真实超时语义是"等待时长"，测试用 `vi.useFakeTimers` 接管，天然不真等；退避等待才走 `Clock.sleep`（架构 §9.3 要求可注入）。
+3. **工具超时只作用于 MCP 类工具调用**：`save_batch` 是进程内纯函数，没有网络等待，加超时是防御过度（R-SIM-01）。
+4. **降级去向统一**：断网重试耗尽 → 节点 `degraded`（有产物）而不是状态机 `FAILED`（无产物）；Analyst/Designer/Critic 已有降级分支直接复用。
+
+### 主动砍掉（R-SIM-09）
+
+- 不做"限流 429 的 Retry-After 解析" —— 当前 provider 只暴露异常消息，没有可读状态码；等真实出现 429 再按架构 §9.3 补，不预写解析。
+- 不做工具超时的后台清理（AbortSignal）—— 工具是注入的纯函数，没有可取消的真实网络请求；等接入真实 MCP 时再加。
+- 不加故障注入开关（禁止项）—— 全部通过测试注入的 FakeProvider / FakeTool 实现。
+
+### 验收证据
+
+```
+pnpm test      → Test Files 17 passed (17) / Tests 112 passed (112)
+pnpm typecheck → $ tsc --noEmit（无诊断，EXIT=0）
+pnpm lint      → $ eslint .（无告警，EXIT=0）
+```
+
+三组故障用例（`tests/fault-injection.test.ts`）：
+
+| 故障 | 注入方式 | 断言 |
+|---|---|---|
+| 断网 | FakeProvider 每次都抛 `网络不可达` | provider 被调 4 次；`clock.sleep` 记录 `[2000,4000,8000]`；状态 `degraded` + gaps 含「退避重试 3 次」；ledger 4 行全 failed；Analyst 场景下 `clusters.json` 与降级 `insights.md` 都存在 |
+| 空数据源 | `reviews.jsonl` 为空 | provider 调用 0 次；状态 `degraded`；gaps 含「为空」；`clusters.json` 为 `[]`；`insights.md` 含「缺口清单」 |
+| 工具超时 | FakeTool 返回永不 resolve 的 Promise + `vi.useFakeTimers` 推进 20s | gaps 含「list_reviews … 不可用」；状态 `degraded`；`reviews.jsonl` 仍落盘；全程无真实等待 |
+
+---
+
+## 包 M2-9：阶段门禁归档
 
 （待填）

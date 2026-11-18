@@ -1,7 +1,9 @@
 import { z } from 'zod';
 import type { AssistantMessage, Message, Tool, ToolCall } from '@earendil-works/pi-ai';
 import { PLAN_FILE, REVIEWS_FILE } from '../constants.js';
+import { TOOL_TIMEOUT_MS } from '../constants.js';
 import { type ScoutProvider, type ModelTier } from '../models.js';
+import { callToolWithTimeout } from '../retry.js';
 import { applySkills } from '../skills.js';
 import type { NodeContext, NodeDefinition } from '../state-machine.js';
 import {
@@ -38,7 +40,7 @@ export interface ScoutToolset {
     platform?: string;
     limit: number;
     offset: number;
-  }): { items: Review[]; total: number };
+  }): { items: Review[]; total: number } | Promise<{ items: Review[]; total: number }>;
 }
 
 const ListReviewsArgsSchema = z.object({
@@ -103,17 +105,32 @@ interface ToolOutcome {
   newSaved: number;
 }
 
-function executeListReviews(
+async function executeListReviews(
   toolset: ScoutToolset,
   args: unknown,
   seen: Map<string, Review>,
-): ToolOutcome {
+  gaps: string[],
+): Promise<ToolOutcome> {
   const parsed = ListReviewsArgsSchema.safeParse(args);
   if (!parsed.success) {
     return { text: `参数不合法：${parsed.error.message}`, isError: true, newSaved: 0 };
   }
 
-  const page = toolset.listReviews(parsed.data);
+  // 架构 §9.4：单次工具调用超时 10s → 重试 1 次 → 仍失败则标记该源不可用并记 gap
+  let page: { items: Review[]; total: number };
+  try {
+    page = await callToolWithTimeout(() => Promise.resolve(toolset.listReviews(parsed.data)));
+  } catch (error) {
+    const message = error instanceof Error ? error.message : String(error);
+    gaps.push(
+      `工具 list_reviews 失败（超时阈值 ${TOOL_TIMEOUT_MS}ms，已重试 1 次）：${message}；该数据源标记不可用`,
+    );
+    return {
+      text: `工具调用失败：${message}。请不要再调用 list_reviews，直接汇总已有数据。`,
+      isError: true,
+      newSaved: 0,
+    };
+  }
   if (page.items.length === 0) {
     return {
       text: `无匹配评论（category=${parsed.data.category}）。可尝试换平台或减小 offset。total=${page.total}`,
@@ -282,7 +299,7 @@ export function createScoutNode(options: ScoutNodeOptions): NodeDefinition {
         for (const call of calls) {
           const outcome =
             call.name === 'list_reviews'
-              ? executeListReviews(toolset, call.arguments, seen)
+              ? await executeListReviews(toolset, call.arguments, seen, gaps)
               : call.name === 'save_batch'
                 ? executeSaveBatch(call.arguments, seen, collected)
                 : { text: `未知工具：${call.name}`, isError: true, newSaved: 0 };
