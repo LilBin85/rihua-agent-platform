@@ -35,11 +35,16 @@
 | 问数 50 题回归（M4） | `pnpm eval:chatbi --dry-run` |
 | 构建观测面板前端（M5） | `pnpm panel:build` |
 | 启动智能工作台（M5; M5.5 起单输入框自动识别） | `pnpm panel` → http://127.0.0.1:4321（数据问答 / 产品调研 / 数据中台 / 运行观测，可直接在页面上发起任务与追问） |
+| 对话级用量统计（单次问答 / 单段对话 / 全局 Top N） | `pnpm usage --task <taskId>`；`pnpm usage --session <sessionId>`；`pnpm usage`（口径见下方「成本口径」） |
 
 > M5.5（2026-11-20，待门禁签字）：调研报告带「数据中台事实」段（语义层认证口径 + queryId）；统一入口先识别意图再分发，
 > 路由决策落 `route/decision.json` 与 `route.decided` 事件；同一 `--session` 的追问会继承上一轮口径。
 > 证据与取舍见 [docs/M5.5-gate-report.md](docs/M5.5-gate-report.md)、[ADR 0004](docs/adr/0004-unified-intent-routing.md) /
 > [0005](docs/adr/0005-session-short-term-memory.md) / [0006](docs/adr/0006-research-uses-data-platform.md)。
+>
+> M5.5 增补（2026-11-20）：账本增记输入/输出 token 与缓存命中率，新增 `pnpm usage` 三视图；面板支持多轮对话
+> 滚动回看与整段删除、默认真实模式；路由在真实模式下带最近 3 轮上文判断追问（归因提问进调研），
+> 调研追问跨轮继承已确定品类。详见 [docs/M5.5-gate-report.md](docs/M5.5-gate-report.md) §7。
 
 跑真实调研前需在本地 `.env` 配置 `ZHIPU_API_KEY` 与 `ZHIPU_BASE_URL`（键名见 `.env.example`，取值不入库）；未配置时 CLI 会直接报缺少哪个变量。`--dry-run` 用确定性 provider，不联网、不消耗 token。
 
@@ -48,6 +53,7 @@
 ```
 src/
   index.ts                  # 唯一应用入口（CLI 装配：rihua + chatbi）
+  usage.ts                  # M5.5 增补：对话级用量统计（只读聚合 ledger，按任务/会话/全局）
   core/                     # 编排底座（状态机底座/blackboard/ledger/预算/provider/澄清契约/观测读模型）
   pipelines/rihua/          # 应用一：调研流水线（节点 / skills / 记忆 / 命题澄清）
   pipelines/chatbi/         # 应用二（M4）：问数流水线（理解 / 口径裁决 / 查询 agent / 自纠错 / 作答）
@@ -137,3 +143,9 @@ M3 遗留项（Analyst 聚类摘要信息损失等）见 [docs/M3-gate-report.md
 ## 成本口径
 
 账本 `tasks/<task_id>/ledger.jsonl` 逐条记录每次 LLM 与 tool 调用（tokens / costCNY / latencyMs / status），所有成本数字均从账本派生。单次真实调研（Scout 采集 120 条评论）实测约 **¥0.018**、端到端约 **40 秒**。
+
+LLM 账本行另记 `inputTokens` / `outputTokens` / `cacheRead`（旧行缺字段按 0 读，不报错）：
+
+- `tokens` 仍是输入+输出+缓存合计（`usage.totalTokens`），既有口径不变；
+- 缓存命中率 = `cacheRead / (inputTokens + cacheRead)`，分母即 prompt tokens——pi-ai 的 `Usage.input` 已扣除 `cacheRead`/`cacheWrite`；
+- 输入 token 缺失或全为 0 时，`pnpm usage` 与面板显示「无数据」而非 0%；整个任务 tokens 全为 0（演示 provider）显示「演示模式无用量」。

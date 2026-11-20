@@ -44,3 +44,27 @@
 - 已知边界：摘要来自代码而非模型，粒度较粗（一行结论）；需要更细的"上一轮用了哪些过滤"时，
   由 `facts` 扩展字段，不引入新的模型调用。
 - 已登记破例：`docs/exceptions.md`（R-SIM-04，提前实现会话能力）。
+
+## 修订（2026-11-20，M5.5 增补）：上文进路由 + 品类跨轮继承
+
+### 上文进路由
+
+- `routeInput` 增 `sessionContext`：真实模式下把同一份最近 3 轮渲染块一起交给 cheap 分类器，
+  区分「那华北呢」（沿用查数）与「为什么最高」（改判调研）；不新增配置开关，轮数/字符仍用
+  `SESSION_MAX_TURNS` / `SESSION_MAX_CHARS`。
+- 回退口径替换原「有上一轮就无条件沿用」：模型不可用才回退，演示模式仍不调模型（详见 ADR 0004 修订）。
+
+### 品类继承从"上一轮"改为"跨轮"
+
+- 触发问题：`洗衣凝珠的用户痛点`（调研，`facts.category`）→ `2025年各区域差评率`（查数，facts 无 category）
+  → `为什么差评率最高`（调研）会重复澄清品类：原实现只读最近一轮的 facts。
+- `pipelines/rihua/session.ts` 新增 `inferPriorCategory`，从最近一轮往回找三种来源：
+  ① 调研轮 `facts.category`；② 查数轮 `facts.filters` 的 `category=…`；③ 用户原话提到的品类名。
+  只认数据集覆盖的三品类（`RIHUA_CATEGORIES`），找不到仍澄清，不猜。
+- 注入点不变：`priorCategory` 仍只进 RiHua Plan（并写入 prompt 的「品类线索」）；`facts` 消费方未变。
+
+### 证据
+
+- `tests/rihua-prior-category.test.ts`：7 条（三种来源、无品类不猜、非覆盖品类不算已定、Plan 正反两例）。
+- dry-run 三连（`--session verify-cat-ctx`）：调研定品类 → 中途问数（facts 无 category）→ 追问原因，
+  结果 `state=DONE`、`plan.scope.category=洗衣凝珠`、无澄清；对照 `verify-route-ctx-3` 无品类线索时仍 `CLARIFYING`。
