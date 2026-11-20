@@ -16,7 +16,6 @@ import type { RouteDecision, RouteIntent } from './core/routing.js';
 import {
   appendSessionTurn,
   isValidSessionId,
-  latestSessionFacts,
   readSessionTurns,
   renderSessionBlock,
   type SessionTurn,
@@ -34,7 +33,7 @@ import { summarizeChatbiTurn } from './pipelines/chatbi/session.js';
 import { runChatbi } from './pipelines/chatbi/state-machine.js';
 import { MemoryStore } from './pipelines/rihua/memory/store.js';
 import { createMemoryWriter } from './pipelines/rihua/memory/writer.js';
-import { summarizeRiHuaTurn } from './pipelines/rihua/session.js';
+import { inferPriorCategory, summarizeRiHuaTurn } from './pipelines/rihua/session.js';
 import { PLAN_FILE, RIHUA_LAYOUT } from './pipelines/rihua/constants.js';
 import {
   createDryRunProvider,
@@ -169,11 +168,11 @@ export async function bootstrap(argv: readonly string[]): Promise<TaskState | nu
   if (!dryRun) loadLocalEnv();
   const provider = dryRun ? createDryRunProvider() : createZhipuProvider(loadZhipuConfig(process.env));
 
-  // M5.5-3：会话上文（确定性文本块 + 上一轮品类线索）
+  // M5.5-3：会话上文（确定性文本块 + 跨轮推断出的品类线索）
   const session = readSession(argv);
   const sessionContext = session === undefined ? undefined : renderSessionBlock(session.turns) ?? undefined;
-  const priorCategory =
-    session === undefined ? undefined : (latestSessionFacts(session.turns).category as string | undefined);
+  // 品类线索跨轮、跨流水线找：调研定过品类、或查数按品类筛过、或原话提过，都算已知
+  const priorCategory = session === undefined ? undefined : inferPriorCategory(session.turns);
   const sessionMeta =
     session === undefined
       ? {}
@@ -327,10 +326,14 @@ export async function bootstrapAsk(argv: readonly string[]): Promise<RoutedOutco
                 ? 'research'
                 : undefined;
         })();
+  // 路由用最近几轮上文判断追问的真实目标（"为什么最高"要从取数改判为归因）
+  const sessionContext =
+    sessionTurnsForHint === undefined ? undefined : renderSessionBlock(sessionTurnsForHint) ?? undefined;
 
   const { decision, usage } = await routeInput(input, {
     ...(provider === undefined ? {} : { provider }),
     ...(hint === undefined ? {} : { sessionHint: hint }),
+    ...(sessionContext === undefined ? {} : { sessionContext }),
   });
 
   if (decision.intent === 'uncertain') {

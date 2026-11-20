@@ -41,7 +41,7 @@ export interface PlanNodeOptions {
   provider: LlmProvider;
   /** 长期记忆 store（M2.5）：由装配层注入；缺省不做跨任务召回。 */
   memoryStore?: MemoryStore;
-  /** M5.5-3：本会话上一轮已确定的品类（有它就不重复澄清，Plan 直接用）。 */
+  /** M5.5-3：本会话已确定的品类（跨轮推断，有它就不重复澄清，Plan 直接用）。 */
   priorCategory?: string;
 }
 
