@@ -37,7 +37,7 @@
 | 启动智能工作台（M5; M5.5 起单输入框自动识别） | `pnpm panel` → http://127.0.0.1:4321（数据问答 / 产品调研 / 数据中台 / 运行观测，可直接在页面上发起任务与追问） |
 | 对话级用量统计（单次问答 / 单段对话 / 全局 Top N） | `pnpm usage --task <taskId>`；`pnpm usage --session <sessionId>`；`pnpm usage`（口径见下方「成本口径」） |
 
-> M5.5（2026-11-20，待门禁签字）：调研报告带「数据中台事实」段（语义层认证口径 + queryId）；统一入口先识别意图再分发，
+> M5.5 已通过（2026-11-20 签字）：调研报告带「数据中台事实」段（语义层认证口径 + queryId）；统一入口先识别意图再分发，
 > 路由决策落 `route/decision.json` 与 `route.decided` 事件；同一 `--session` 的追问会继承上一轮口径。
 > 证据与取舍见 [docs/M5.5-gate-report.md](docs/M5.5-gate-report.md)、[ADR 0004](docs/adr/0004-unified-intent-routing.md) /
 > [0005](docs/adr/0005-session-short-term-memory.md) / [0006](docs/adr/0006-research-uses-data-platform.md)。
@@ -121,6 +121,8 @@ evals/chatbi/               # 问数 50 题回归集与 runner（M4）
 - **M5-5/6** 智能工作台：`src/panel/server.ts`（`node:http`：任务快照 / SSE / 产物预览 / **发起任务** / **数据中台**）+ React 19 + Vite；交互形态：左侧会话栏（问数+调研合并、类型过滤）+ 单一对话流 + **步骤行内嵌**（小子浅浅显示每步执行内容）+ 答案卡片（结论优先、口径折叠）；**只 import core**，发起任务经 CLI 子进程（ADR 0003，含两轮验收整改修订）
 - **M5-7** 回归：`pnpm test` **206 用例全绿**、`eval:chatbi --dry-run` 仍 **50/50**、`eval:compare --score-only` A/C 无回归；`pnpm panel:build` 成功；验收整改轮（对话式发起 / 中文叙事 / 数据中台）后 **227 用例全绿**，见 [docs/M5-gate-report.md](docs/M5-gate-report.md) §7
 - **M5-8**（第七轮）数据中台图表化：中文表格（表头/字段/单位全部中文化，单位按口径描述取真实单位）+ **六维雷达**（6 项同向指标 × 品类）+ **12 个月成交额折线**（按品类对比），手写 SVG 零新依赖；图表驱动来自只读聚合 `readDataOverview()`（口径取 YAML、范围取角色 scope、最近 12 个月两图同窗口），问数链路一行未改，见 [docs/M5-gate-report.md](docs/M5-gate-report.md) §7.6 与 [docs/adr/0003-panel-read-only-sse.md](docs/adr/0003-panel-read-only-sse.md) 修订 4；当前全量 **243 用例全绿**
+
+**M5.5 已通过**（2026-11-20 签字；三项：调研接数据中台 / 统一入口意图路由 / 单会话短期记忆，另含用量统计、多轮面板、路由增强三项增补；证据见 [docs/M5.5-gate-report.md](docs/M5.5-gate-report.md)）。
 
 **M4 已通过门禁**（2026-11-19 签字；50 题回归 dry-run 50/50，真实模型跑批按验收人决定暂不执行），证据见 [docs/M4-gate-report.md](docs/M4-gate-report.md)，任务包与执行结果见 [docs/M4-task-packages.md](docs/M4-task-packages.md)。
 M3 遗留项（Analyst 聚类摘要信息损失等）见 [docs/M3-gate-report.md](docs/M3-gate-report.md)。

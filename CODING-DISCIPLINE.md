@@ -5,7 +5,7 @@
 
 | 项 | 内容 |
 |---|---|
-| 文档状态 | v1.13（M4 门禁通过：勾选 M4 清单六项并签字；50 题回归以 dry-run 首跑 50/50，验收人决定暂不跑真实模型跑批） |
+| 文档状态 | v1.14（M5.5 门禁通过：三项 + 增补，用户会话内确认签字；M5 主门禁仍待签） |
 | 适用范围 | 全仓库、全阶段（M1–M6）；脚手架落地后回填附录 B |
 | 上位文档 | `platform-blueprint.md`（平台级）、`rihua-agent-architecture.md`（应用一） |
 | 规则编号 | `R-<域>-<序号>`；域：ENV/FLOW/LAY/TYP/NOD/BUD/ERR/OBS/TST/DAT/DOC/EXC/SIM/CHG |
@@ -261,6 +261,14 @@
 - [ ] panel 只消费事件流（SSE），不依赖 `pipelines/`（R-LAY-03）
 - [ ] 面板可见：节点输入输出、预算余量、当前轮次、路由决策理由
 
+### M5.5 — 调研接数据中台 / 统一入口意图路由 / 单会话短期记忆
+
+> **状态：已通过（2026-11-20，用户会话内确认签字）**。证据见 `docs/M5.5-gate-report.md`（§1–§4、§7），取舍见 ADR 0004–0006。
+- [x] 调研接数据中台：Analyst 经 mcp-dw 语义层认证口径取数（计算由代码/SQL 完成，模型不参与），DW 不可用时降级为缺口并在报告声明
+- [x] 统一入口意图路由：关键词 → 单次 cheap 分类 → 澄清（不猜）；路由事实落 `state.route` / `route/decision.json` / 事件 / 账本，面板可见理由
+- [x] 单会话短期记忆：`_sessions/<id>/turns.jsonl` + 确定性摘要注入（最近 3 轮 / ≤1200 字），写入失败不改变任务终态
+- [x] 增补（2026-11-20 同轮验收）：对话级用量统计（`pnpm usage`）、多轮会话面板、追问带上文判断与跨轮品类继承
+
 ### M6 — 交付物
 - [ ] 评测报告、PRD、README、演示视频脚本齐备
 - [ ] 每份文档的结论都能指到代码/数据证据
@@ -398,3 +406,5 @@
 | 问数（零成本自检） | `pnpm chatbi --ask "<问题>" --dry-run` | 可用（M4，确定性规则 provider） |
 | 启动 mcp-dw | `pnpm mcp:dw` | 可用（M4，stdio，只读语义层三工具） |
 | 问数回归（50 题） | `pnpm eval:chatbi --dry-run` | 可用（M4；`--real` 真实跑批入口已接，验收人决定暂不执行） |
+| 统一入口（自动识别意图） | `pnpm ask --input "<问题或命题>" [--session <id>] [--dry-run]` | 可用（M5.5，关键词 → 模型 → 澄清） |
+| 对话级用量统计 | `pnpm usage --task <id>` / `pnpm usage --session <id>` / `pnpm usage`（全局 + Top N） | 可用（M5.5 增补） |
