@@ -112,7 +112,7 @@ evals/chatbi/               # 问数 50 题回归集与 runner（M4）
 - **M4-5** chatbi 流水线：`ASKED→UNDERSTANDING→METRIC_MATCHING→QUERYING→VALIDATING→ANSWERING→DONE`，歧义进 `CLARIFYING` 出选项、越权进 `DENIED`；查询 agent ≤6 轮且只经语义层工具
 - **M4-6** 50 题回归：`pnpm eval:chatbi --dry-run` 首跑 **50/50**（answer 31、clarify 9、deny 5、empty 5），数值题用独立手写 SQL 复算
 
-**M5 开发完成，待门禁签字**（2026-11-19；证据见 [docs/M5-gate-report.md](docs/M5-gate-report.md)，任务包与执行结果见 [docs/M5-task-packages.md](docs/M5-task-packages.md)，面板取舍见 [docs/adr/0003-panel-read-only-sse.md](docs/adr/0003-panel-read-only-sse.md)）：
+**M5 已通过**（2026-11-20 签字；证据见 [docs/M5-gate-report.md](docs/M5-gate-report.md)，任务包与执行结果见 [docs/M5-task-packages.md](docs/M5-task-packages.md)，面板取舍见 [docs/adr/0003-panel-read-only-sse.md](docs/adr/0003-panel-read-only-sse.md)）：
 
 - **M5-1** core 契约扩展 + 共用澄清：`core/clarify.ts`（`{id,label,description}` 选项、2–4 项、统一渲染）；`core/inspect.ts` 只读读模型（坏行跳过并计数、路径穿越拒绝）；`state.json` 只增 `pipeline` / `input` / `budgets`，事件只增 `caliber.arbitrated`
 - **M5-2** rihua CLARIFYING：命题没指明数据集品类时由**代码**判定歧义、跳过 Plan 的模型调用，`plan.json` 承载澄清形态，出 3 个候选品类后终止

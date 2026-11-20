@@ -1,6 +1,6 @@
 # M5 阶段门禁报告（澄清 / 自纠错 / 口径裁决 + panel）
 
-> 状态：**开发完成，待门禁签字（2026-11-19）**。门禁 checkbox 未勾选（待验收人确认后同步纪律）。
+> 状态：**已通过（2026-11-20，用户会话内确认签字）**。门禁 checkbox 已同步 `CODING-DISCIPLINE.md` v1.15（M5 五项）。
 > 依据：CODING-DISCIPLINE.md §12「M5」、platform-blueprint.md §1 / §4.1 / §5、rihua-agent-architecture.md §8.1。
 > 任务包四段式与执行结果见 [M5-task-packages.md](M5-task-packages.md)；面板架构取舍见 [ADR 0003](adr/0003-panel-read-only-sse.md)。
 
@@ -248,15 +248,15 @@ E2E 验证：dispatch 后立刻挂 SSE，收到 **2 个 data 帧**（旧实现 0
 
 > 沙箱说明：本会话的 DSH 沙箱禁止 `spawn` 管道，`pnpm test`（默认 forks pool）会 `EPERM`；用 `--pool=threads` 跑（`pnpm vitest run --pool=threads`）。`tests/rihua-data-stdio.test.ts` 需要真起子进程，只能在终端或 full-access 下跑。
 
-## 8. 待签字后同步（纪律由人工批准，agent 不直接改）
+## 8. 签字后同步（已完成，2026-11-20）
 
-- CODING-DISCIPLINE.md §12 的 M5 五项 checkbox 勾选 + 状态行；
-- 附录 B 增加 `pnpm panel` / `pnpm panel:build` 两条命令；
-- 版本号升 v1.14（文首状态行）。
+- `CODING-DISCIPLINE.md` §12 的 M5 五项 checkbox 已勾选并补状态行；
+- 附录 B 已补 `pnpm panel` / `pnpm panel:build` 两条命令；
+- 版本号已升 **v1.15**（文首状态行）。
 
 ## 6. 签字栏
 
 | 项 | 结论 | 签字 / 日期 |
 |---|---|---|
-| M5 五项门禁 | 待验收（含 §7 整改轮） | |
+| M5 五项门禁 | 通过（含 §7 七轮整改） | 验收人（会话内确认） / 2026-11-20 |
 | 是否补真实模型 50 题跑批 / 裁决题入题集 | 待验收人决定 | |

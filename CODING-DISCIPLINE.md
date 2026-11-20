@@ -5,7 +5,7 @@
 
 | 项 | 内容 |
 |---|---|
-| 文档状态 | v1.14（M5.5 门禁通过：三项 + 增补，用户会话内确认签字；M5 主门禁仍待签） |
+| 文档状态 | v1.15（M5 与 M5.5 门禁通过：用户会话内确认签字，M5 五项 + M5.5 四项均已勾选） |
 | 适用范围 | 全仓库、全阶段（M1–M6）；脚手架落地后回填附录 B |
 | 上位文档 | `platform-blueprint.md`（平台级）、`rihua-agent-architecture.md`（应用一） |
 | 规则编号 | `R-<域>-<序号>`；域：ENV/FLOW/LAY/TYP/NOD/BUD/ERR/OBS/TST/DAT/DOC/EXC/SIM/CHG |
@@ -255,11 +255,13 @@
 - [x] `core/` 接口在此阶段被第二个用例修正（M4 才允许改接口，R-LAY-07）
 
 ### M5 — 澄清/自纠错/口径裁决 + panel（React 19, SSE）
-- [ ] CLARIFYING 在两条流水线共用（`core/clarify.ts`），出选项而非瞎猜
-- [ ] SELF_CORRECT ≤3 轮，校验项（行数/量纲/同环比突变）由代码判定
-- [ ] 口径裁决输出裁决建议 + 审计记录
-- [ ] panel 只消费事件流（SSE），不依赖 `pipelines/`（R-LAY-03）
-- [ ] 面板可见：节点输入输出、预算余量、当前轮次、路由决策理由
+
+> **状态：已通过（2026-11-20，用户会话内确认签字）**。证据见 `docs/M5-gate-report.md`（§1–§8，含 §7 七轮整改）；取舍见 ADR 0003。
+- [x] CLARIFYING 在两条流水线共用（`core/clarify.ts`），出选项而非瞎猜
+- [x] SELF_CORRECT ≤3 轮，校验项（行数/量纲/同环比突变）由代码判定
+- [x] 口径裁决输出裁决建议 + 审计记录
+- [x] panel 只消费事件流（SSE），不依赖 `pipelines/`（R-LAY-03）
+- [x] 面板可见：节点输入输出、预算余量、当前轮次、路由决策理由
 
 ### M5.5 — 调研接数据中台 / 统一入口意图路由 / 单会话短期记忆
 
@@ -408,3 +410,5 @@
 | 问数回归（50 题） | `pnpm eval:chatbi --dry-run` | 可用（M4；`--real` 真实跑批入口已接，验收人决定暂不执行） |
 | 统一入口（自动识别意图） | `pnpm ask --input "<问题或命题>" [--session <id>] [--dry-run]` | 可用（M5.5，关键词 → 模型 → 澄清） |
 | 对话级用量统计 | `pnpm usage --task <id>` / `pnpm usage --session <id>` / `pnpm usage`（全局 + Top N） | 可用（M5.5 增补） |
+| 构建面板前端 | `pnpm panel:build` | 可用（M5） |
+| 启动智能工作台 | `pnpm panel` → http://127.0.0.1:4321 | 可用（M5；M5.5 起单输入框自动识别意图） |
