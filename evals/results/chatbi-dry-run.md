@@ -1,6 +1,6 @@
 # chatbi 50 题回归（dry-run）
 
-- 运行时间：2026-11-18T22:07:43.154Z
+- 运行时间：2026-11-19T22:55:56.862Z
 - 模式：dry-run（确定性规则 provider，零成本）
 - 题集：evals/chatbi/questions.json（50 题）
 
