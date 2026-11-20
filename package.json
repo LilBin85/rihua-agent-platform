@@ -23,6 +23,7 @@
     "eval:memory": "tsx evals/memory-compare.ts",
     "eval:chatbi": "tsx evals/chatbi/run.ts",
     "panel": "tsx src/panel/server.ts",
+    "usage": "tsx src/usage.ts",
     "panel:build": "vite build --config src/panel/vite.config.ts"
   },
   "dependencies": {

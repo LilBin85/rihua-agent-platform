@@ -65,6 +65,15 @@ export const LedgerLineSchema = z.object({
   status: z.enum(['ok', 'failed']),
   /** M3 新增（只增不改，R-OBS-02）：本次调用命中的上下文缓存 tokens，用于验证缓存是否生效。 */
   cacheRead: z.number().int().nonnegative().optional(),
+  /**
+   * 用量统计新增（只增不改，R-OBS-02）：把输入/输出 token 落盘，才能算缓存命中率。
+   * 语义对齐 pi-ai 的 Usage：`input` 已扣除 cacheRead/cacheWrite（见 openai-completions 的
+   * `input = prompt_tokens - cacheRead - cacheWrite`），
+   * 因此 `tokens`（=usage.totalTokens）= inputTokens + outputTokens + cacheRead + cacheWrite。
+   * 旧账本行没有这两个字段，读取方按 0 处理，不报错。
+   */
+  inputTokens: z.number().int().nonnegative().optional(),
+  outputTokens: z.number().int().nonnegative().optional(),
 });
 export type LedgerLine = z.infer<typeof LedgerLineSchema>;
 

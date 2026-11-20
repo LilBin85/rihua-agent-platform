@@ -1,5 +1,7 @@
-import { useCallback, useEffect, useMemo, useState } from 'react';
-import type { TaskSnapshot, TaskSummary } from '../../core/inspect';
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { ClarificationSchema, type Clarification } from '../../core/clarify';
+import type { TaskSnapshot } from '../../core/inspect';
+import { groupTasks, isFinished, type ConversationTask } from './conversation';
 import {
   deleteSession,
   dispatchTask,
@@ -104,7 +106,7 @@ function StepLine(props: { taskId: string; story: ReturnType<typeof eventsToStor
 
 function StepFlow(props: { snapshot: TaskSnapshot }) {
   const stories = useMemo(() => eventsToStories(props.snapshot.events), [props.snapshot]);
-  const terminal = ['DONE', 'FAILED', 'CLARIFYING', 'DENIED', 'CANCELLED'].includes(props.snapshot.state);
+  const terminal = isFinished(props.snapshot.state);
   return (
     <div className="steps">
       {stories.map((story, index) => (
@@ -118,6 +120,28 @@ function StepFlow(props: { snapshot: TaskSnapshot }) {
         </div>
       )}
     </div>
+  );
+}
+
+/**
+ * 用量与缓存命中率（只增一行，不改既有交互）。
+ * 命中率口径同 src/usage.ts：cacheRead / (输入 tokens + cacheRead)；
+ * 演示模式（账本 tokens 全 0）显示「演示模式无用量」，缺数据显示「无数据」，绝不冒充 0%。
+ */
+function UsageStrip(props: { snapshot: TaskSnapshot }) {
+  const usage = props.snapshot.globalUsage;
+  const hitRate =
+    usage.tokens === 0
+      ? '演示模式无用量'
+      : usage.cacheHitRate === null
+        ? '无数据'
+        : `${(usage.cacheHitRate * 100).toFixed(2)}%`;
+  return (
+    <p className="usage-strip" title="缓存命中率 = cacheRead / (输入 tokens + cacheRead)">
+      输入 {usage.inputTokens.toLocaleString('zh-CN')} / 输出 {usage.outputTokens.toLocaleString('zh-CN')} tokens
+      {' · '}成本 ¥{usage.costCNY.toFixed(4)}
+      {' · '}缓存命中率 {hitRate}
+    </p>
   );
 }
 
@@ -334,15 +358,16 @@ function ReportCard(props: { taskId: string }) {
 }
 
 function Clarify(props: {
-  options: { id: string; label: string; description: string }[];
-  onPick: (label: string, id: string) => void;
+  question: string;
+  options: Clarification['options'];
+  onPick?: (label: string, id: string) => void;
 }) {
   return (
     <div className="clarify">
-      <p className="clarify-q">这句话有几种理解，你想看哪一个？</p>
+      <p className="clarify-q">{props.question}</p>
       <div className="clarify-options">
         {props.options.map((option) => (
-          <button key={option.id} type="button" className="clarify-btn" onClick={() => props.onPick(option.label, option.id)}>
+          <button key={option.id} type="button" className="clarify-btn" disabled={props.onPick === undefined} onClick={() => props.onPick?.(option.label, option.id)}>
             <span className="clarify-label">{option.label.replace(/（.*?）/, '')}</span>
             <span className="clarify-desc">{option.description}</span>
           </button>
@@ -352,213 +377,196 @@ function Clarify(props: {
   );
 }
 
-function Workspace(props: {
-  session: TaskSummary | null;
-  onSession: (taskId: string) => void;
+function TaskTurn(props: {
+  task: ConversationTask;
+  onPick?: (label: string, id: string) => void;
+  live: boolean;
+  onSettled: (taskId: string, state: string) => void;
 }) {
-  const { session } = props;
-  const sessionId = session?.taskId ?? null;
-  /** M5.5-3：会话 id 由前端生成（一段对话一个 id），追问靠它继承上文。 */
-  const [threadId, setThreadId] = useState<string>(() => newSessionId());
-  const [input, setInput] = useState('');
-  const [dryRun, setDryRun] = useState(true);
-  const [error, setError] = useState<string | null>(null);
+  const { task, live, onSettled } = props;
+  const { taskId } = task;
   const [snapshot, setSnapshot] = useState<TaskSnapshot | null>(null);
-  const [clarify, setClarify] = useState<{ id: string; label: string; description: string }[] | null>(null);
-  /** 刚发起、等服务端出现任务目录时的本地占位（避免"点了没反应"）。 */
-  const [pending, setPending] = useState<{ mode: DispatchKind; question: string } | null>(null);
-
-  // 选了新对话就换一个会话 id：避免把两段无关的对话串成一串追问
-  useEffect(() => {
-    if (sessionId === null) setThreadId(newSessionId());
-  }, [sessionId]);
-
-  // 已有任务带 sessionId 时继续那段对话（如从侧栏点开旧会话再追问）
-  const activeSessionId = session?.sessionId ?? threadId;
+  const [loadError, setLoadError] = useState<string | null>(null);
+  const [clarify, setClarify] = useState<Clarification | null>(null);
+  const finished = isFinished(task.state);
 
   useEffect(() => {
-    if (sessionId === null) {
-      setSnapshot(null);
-      setClarify(null);
-      return;
+    const url = `/api/tasks/${encodeURIComponent(taskId)}`;
+    let active = true;
+    if (!live) {
+      void fetchJson<TaskSnapshot>(url).then((value) => {
+        if (active) {
+          setSnapshot(value);
+          setLoadError(null);
+        }
+      }).catch(() => {
+        if (active) setLoadError((current) => current ?? '无法读取这一轮的任务详情。');
+      });
+      return () => { active = false; };
     }
-    const encoded = encodeURIComponent(sessionId);
-    let closed = false;
-    let retryTimer: ReturnType<typeof setTimeout> | undefined;
-    let closeStream: () => void = () => {};
 
-    void fetchJson<TaskSnapshot>(`/api/tasks/${encoded}`)
-      .then((value) => {
-        if (!closed) setSnapshot(value);
-      })
-      .catch(() => {});
-
-    /**
-     * SSE 订阅。注意两件事：
-     * ① 任务刚发起时目录可能还没建好，服务端会挂起连接等目录出现（不能 404，
-     *    否则 EventSource 永久断开、结果一次性砸出来）；
-     * ② 连接断开（服务端重启/超时）后要自己重连，否则页面永久停在旧状态。
-     */
-    const connect = (): void => {
-      if (closed) return;
-      const stream = new EventSource(`/api/tasks/${encoded}/stream`);
-      stream.onmessage = (event: MessageEvent<string>) => setSnapshot(JSON.parse(event.data) as TaskSnapshot);
-      stream.onerror = () => {
+    const stream = new EventSource(`${url}/stream`);
+    stream.onmessage = (event: MessageEvent<string>) => {
+      const value = JSON.parse(event.data) as TaskSnapshot;
+      setSnapshot(value);
+      setLoadError(null);
+      if (isFinished(value.state)) {
         stream.close();
-        if (closed) return;
-        retryTimer = setTimeout(connect, 1_500);
-      };
-      closeStream = () => stream.close();
+        onSettled(taskId, value.state);
+      }
     };
-    connect();
-
-    return () => {
-      closed = true;
-      if (retryTimer !== undefined) clearTimeout(retryTimer);
-      closeStream();
-    };
-    // 依赖 taskId 而不是 session 对象：列表每 4 秒轮询会产生新对象，
-    // 若依赖对象会导致 SSE 被反复重建（进度看起来一顿一顿的）。
-  }, [sessionId]);
+    stream.addEventListener('timeout', () => {
+      stream.close();
+      setLoadError('任务未能启动，请重试。');
+      onSettled(taskId, 'FAILED');
+    });
+    return () => stream.close();
+  }, [taskId, live, onSettled]);
 
   useEffect(() => {
-    // 澄清选项的两个来源：chatbi 写在 answer/result.json；统一入口写成 route/decision.json。
-    if (snapshot === null || snapshot.state !== 'CLARIFYING') {
-      setClarify(null);
-      return;
-    }
-    if (snapshot.pipeline !== 'chatbi' && snapshot.pipeline !== 'route') {
-      setClarify(null);
-      return;
-    }
-    const candidates =
-      snapshot.pipeline === 'route' ? [ROUTE_DECISION] : answerCandidates(snapshot.nodes);
-    let cancelled = false;
-    void fetchFirstArtifact(snapshot.taskId, candidates).then((content) => {
-      if (cancelled || content === null) {
-        setClarify(null);
-        return;
-      }
+    if (snapshot?.state !== 'CLARIFYING') return;
+    const candidates = snapshot.pipeline === 'route' ? [ROUTE_DECISION]
+      : snapshot.pipeline === 'rihua' ? ['plan.json']
+      : answerCandidates(snapshot.nodes);
+    const isResearch = snapshot.pipeline === 'rihua';
+    let active = true;
+    void fetchFirstArtifact(taskId, candidates).then((content) => {
+      if (!active || content === null) return;
       try {
-        const data = JSON.parse(content) as {
-          clarification?: { options: { id: string; label: string; description: string }[] };
-        };
-        setClarify(data.clarification?.options ?? null);
+        const data = JSON.parse(content) as { clarification?: unknown };
+        const parsed = ClarificationSchema.safeParse(isResearch ? data : data.clarification);
+        setClarify(parsed.success ? parsed.data : null);
       } catch {
         setClarify(null);
       }
     });
-    return () => {
-      cancelled = true;
+    return () => { active = false; };
+  }, [snapshot, taskId]);
+
+  return (
+    <section className="conversation-turn">
+      <h2 className="thread-question">{task.input ?? taskId}</h2>
+      {loadError !== null ? <p className="caution">{loadError}</p> : null}
+      {snapshot === null && loadError === null ? <p className="pending">{finished ? '正在加载…' : '正在启动任务…'}</p> : null}
+      {snapshot !== null ? (
+        <>
+          <StepFlow snapshot={snapshot} />
+          <UsageStrip snapshot={snapshot} />
+          {snapshot.state === 'CLARIFYING' && clarify !== null ? (
+            <Clarify question={clarify.question} options={clarify.options} onPick={props.onPick} />
+          ) : null}
+          {snapshot.state === 'DONE' && snapshot.pipeline === 'chatbi' ? <AnswerCard snapshot={snapshot} /> : null}
+          {snapshot.state === 'DONE' && snapshot.pipeline === 'rihua' ? <ReportCard taskId={taskId} /> : null}
+          {snapshot.state === 'FAILED' ? <p className="caution">这个任务没有跑完，细节见上方步骤。</p> : null}
+        </>
+      ) : null}
+    </section>
+  );
+}
+
+function Workspace(props: {
+  conversationId: string;
+  turns: ConversationTask[];
+  activeTaskId: string | undefined;
+  deleting: boolean;
+  dryRun: boolean;
+  onDryRun: (value: boolean) => void;
+  onSent: (task: ConversationTask) => void;
+  onSettled: (taskId: string, state: string) => void;
+}) {
+  const [input, setInput] = useState('');
+  const [error, setError] = useState<string | null>(null);
+  const [pending, setPending] = useState<string | null>(null);
+  const thread = useRef<HTMLDivElement>(null);
+  const content = useRef<HTMLDivElement>(null);
+  const followBottom = useRef(true);
+  const last = props.turns.at(-1);
+  const busy = pending !== null || props.activeTaskId !== undefined || props.deleting;
+
+  useLayoutEffect(() => {
+    const scroller = thread.current;
+    const body = content.current;
+    if (scroller === null || body === null) return;
+    const follow = (): void => {
+      if (followBottom.current) scroller.scrollTop = scroller.scrollHeight;
     };
-  }, [snapshot]);
+    const observer = new ResizeObserver(follow);
+    observer.observe(body);
+    observer.observe(scroller);
+    follow();
+    return () => observer.disconnect();
+  }, []);
 
-  const send = async (text: string): Promise<void> => {
-    // 统一入口：不先选类型，由路由判断（M5.5-2）
-    await sendWith('auto', text);
-  };
-
-  /**
-   * 发起任务。点击后立刻进入"启动中"占位（乐观 UI）：
-   * dispatch 只是 spawn 子进程（实测 ~55ms 返回），但任务目录要 1 秒后才出现，
-   * 这期间若什么都不显示，用户会以为没反应——所以先本地占位再等真实快照。
-   */
   const sendWith = async (mode: DispatchKind, text: string): Promise<void> => {
     const trimmed = text.trim();
-    if (trimmed.length === 0) return;
+    if (trimmed.length === 0 || busy) return;
     setError(null);
-    setPending({ mode, question: trimmed });
+    followBottom.current = true;
+    setPending(trimmed);
+    const now = new Date().toISOString();
     try {
-      const taskId = await dispatchTask(mode, trimmed, dryRun, activeSessionId);
-      props.onSession(taskId);
+      const taskId = await dispatchTask(mode, trimmed, props.dryRun, props.conversationId);
+      props.onSent({
+        taskId, conversationId: props.conversationId, sessionId: props.conversationId,
+        input: trimmed, pipeline: mode === 'auto' ? null : mode, state: 'INIT', turn: null, round: null,
+        startedAt: now, updatedAt: now, degraded: false, gaps: [],
+      });
       setInput('');
     } catch (reason: unknown) {
-      setPending(null);
       setError(reason instanceof Error ? reason.message : String(reason));
+    } finally {
+      setPending(null);
     }
   };
 
-  // 真实快照一到就撤掉占位（含"目录还没出现"的那段空窗）
-  useEffect(() => {
-    if (snapshot !== null) setPending(null);
-  }, [snapshot]);
-
-  const finished = snapshot !== null && ['DONE', 'FAILED', 'CLARIFYING', 'DENIED', 'CANCELLED'].includes(snapshot.state);
+  const send = (text: string): Promise<void> => sendWith('auto', text);
 
   return (
     <div className="workspace">
-      <div className="thread">
-        {session === null && pending === null ? (
-          <div className="thread-intro">
-            <h1>今天想了解什么？</h1>
-            <p className="sub">问一个数据问题，或者给一个调研命题——下面两组例子分别对应两种任务。</p>
-
-            <div className="example-group">
-              <p className="example-title">问数据</p>
-              <div className="examples">
-                {EXAMPLES.chatbi.map((example) => (
-                  <button key={example} type="button" className="example" onClick={() => void send(example)}>
-                    {example}
-                  </button>
-                ))}
-              </div>
+      <div ref={thread} className="thread" tabIndex={0} aria-label="对话记录" onScroll={(event) => {
+        const el = event.currentTarget;
+        followBottom.current = el.scrollHeight - el.clientHeight - el.scrollTop < 48;
+      }}>
+        <div ref={content} className="thread-content">
+          {props.turns.length === 0 && pending === null ? (
+            <div className="thread-intro">
+              <h1>今天想了解什么？</h1>
+              <p className="sub">问一个数据问题，或者给一个调研命题——下面两组例子分别对应两种任务。</p>
+              {(['chatbi', 'rihua'] as const).map((kind) => (
+                <div className="example-group" key={kind}>
+                  <p className="example-title">{kind === 'chatbi' ? '问数据' : '做调研'}</p>
+                  <div className="examples">
+                    {EXAMPLES[kind].map((example) => (
+                      <button key={example} type="button" className="example" onClick={() => void send(example)}>
+                        {example}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+              ))}
             </div>
-
-            <div className="example-group">
-              <p className="example-title">做调研</p>
-              <div className="examples">
-                {EXAMPLES.rihua.map((example) => (
-                  <button key={example} type="button" className="example" onClick={() => void send(example)}>
-                    {example}
-                  </button>
-                ))}
-              </div>
-            </div>
-          </div>
-        ) : (
-          <>
-            <h2 className="thread-question">{session?.input ?? pending?.question ?? ''}</h2>
-            {snapshot === null ? (
-              // 任务目录还没出现（子进程启动中）。给明确的等待叙事，而不是一行小字。
-              <div className="pending">
-                <span className="pending-dot" aria-hidden="true" />
-                <span>
-                  {session?.pipeline === 'rihua'
-                    ? '正在启动调研流水线：采集评论 → 分析洞察 → 设计方案 → 专家评审，大约几秒到一分钟。'
-                    : session?.pipeline === 'route'
-                      ? '正在判断这句话该查数据还是做调研。'
-                      : '正在启动问数流水线：理解问题 → 匹配指标 → 查询数据。'}
-                </span>
-              </div>
-            ) : (
-              <>
-                <StepFlow snapshot={snapshot} />
-                {clarify !== null ? (
-                  <Clarify
-                    options={clarify}
-                    onPick={(_label, id) => {
-                      // 统一入口的选项 id 就是目标流水线（chatbi / research）；chatbi 口径澄清是指标名，
-                      // 两种情况都用"带模式重新发起"处理不了，这里按 id 判断即可。
-                      const base = (session?.input ?? pending?.question ?? '').replace(/（.*）$/, '');
-                      if (id === 'chatbi' || id === 'research') {
-                        void sendWith(id === 'chatbi' ? 'chatbi' : 'rihua', base);
-                        return;
-                      }
-                      void send(`${base}（按${_label.replace(/（.*?）/, '')}口径，即${id}）`);
-                    }}
-                  />
-                ) : null}
-                {finished && snapshot.state === 'DONE' && snapshot.pipeline === 'chatbi' ? (
-                  <AnswerCard snapshot={snapshot} />
-                ) : null}
-                {finished && snapshot.state === 'DONE' && snapshot.pipeline === 'rihua' ? (
-                  <ReportCard taskId={snapshot.taskId} />
-                ) : null}
-                {snapshot.state === 'FAILED' ? <p className="caution">这个任务没有跑完，细节见上方步骤。</p> : null}
-              </>
-            )}
-          </>
-        )}
+          ) : null}
+          {props.turns.map((task) => (
+            <TaskTurn key={task.taskId} task={task} live={task.taskId === props.activeTaskId || (task === last && !isFinished(task.state))} onSettled={props.onSettled}
+              onPick={task === last && !busy ? (label, id) => {
+                const base = (task.input ?? '').replace(/（.*）$/, '');
+                if (task.pipeline === 'rihua') {
+                  void sendWith('rihua', `${base}（品类：${label}）`);
+                } else if (id === 'chatbi' || id === 'research') {
+                  void sendWith(id === 'chatbi' ? 'chatbi' : 'rihua', base);
+                } else {
+                  void send(`${base}（按${label.replace(/（.*?）/, '')}口径，即${id}）`);
+                }
+              } : undefined}
+            />
+          ))}
+          {pending === null ? null : (
+            <section className="conversation-turn">
+              <h2 className="thread-question">{pending}</h2>
+              <p className="pending">正在启动任务…</p>
+            </section>
+          )}
+        </div>
       </div>
 
       <div className="composer">
@@ -569,15 +577,15 @@ function Workspace(props: {
             placeholder="问一个数据问题，或给一个调研命题…（自动判断）"
             onChange={(event) => setInput(event.target.value)}
             onKeyDown={(event) => {
-              if (event.key === 'Enter') void send(input);
+              if (event.key === 'Enter' && !event.nativeEvent.isComposing) void send(input);
             }}
           />
-          <button type="button" className="send" onClick={() => void send(input)} aria-label="发送">
+          <button type="button" className="send" disabled={busy} onClick={() => void send(input)} aria-label="发送">
             发送
           </button>
         </div>
         <label className="dry-toggle">
-          <input type="checkbox" checked={dryRun} onChange={(event) => setDryRun(event.target.checked)} />
+          <input type="checkbox" checked={props.dryRun} onChange={(event) => props.onDryRun(event.target.checked)} />
           演示模式（不调用真实模型）
         </label>
       </div>
@@ -786,21 +794,25 @@ function DataView() {
 
 export function App() {
   const [view, setView] = useState<'chat' | 'data'>('chat');
-  const [tasks, setTasks] = useState<TaskSummary[]>([]);
-  const [selectedId, setSelectedId] = useState<string | null>(null);
+  const [dryRun, setDryRun] = useState(false);
+  const [tasks, setTasks] = useState<ConversationTask[]>([]);
+  const [submitted, setSubmitted] = useState<ConversationTask[]>([]);
+  const [selectedId, setSelectedId] = useState(() => sessionStorage.getItem('rihua-conversation') ?? newSessionId());
   const [filter, setFilter] = useState<'all' | SessionKind>('all');
   /** 待确认删除的会话 id（两步确认：点 × → 行内出现"删除/取消"）。 */
   const [pendingDelete, setPendingDelete] = useState<string | null>(null);
+  const [deletingId, setDeletingId] = useState<string | null>(null);
   const [deleteError, setDeleteError] = useState<string | null>(null);
 
   /** 拉一次任务列表；发起/删除后立刻调用，不必等 4 秒轮询。 */
   const refreshTasks = useCallback(async (): Promise<void> => {
     try {
-      const body = await fetchJson<{ tasks: TaskSummary[] }>('/api/tasks');
-      // 统一入口的意图确认任务也列出来（用户点完选项后才知道结果去哪了）
-      setTasks(
-        body.tasks.filter((task) => task.pipeline === 'chatbi' || task.pipeline === 'rihua' || task.pipeline === 'route'),
-      );
+      const body = await fetchJson<{ tasks: (Omit<ConversationTask, 'conversationId'> & { conversationId?: string })[] }>('/api/tasks');
+      setTasks(body.tasks
+        .filter((task) => task.pipeline === 'chatbi' || task.pipeline === 'rihua' || task.pipeline === 'route')
+        .map((task) => ({ ...task, conversationId: task.conversationId ?? task.sessionId ?? task.taskId })));
+      const persisted = new Set(body.tasks.filter((task) => isFinished(task.state)).map((task) => task.taskId));
+      setSubmitted((current) => current.filter((task) => !persisted.has(task.taskId)));
     } catch {
       // 列表刷新失败不影响当前详情
     }
@@ -820,26 +832,54 @@ export function App() {
     };
   }, [refreshTasks]);
 
-  const filtered = useMemo(
-    () => (filter === 'all' ? tasks : tasks.filter((task) => task.pipeline === filter)),
-    [tasks, filter],
-  );
-  const selected = useMemo(() => tasks.find((task) => task.taskId === selectedId) ?? null, [tasks, selectedId]);
+  const conversations = useMemo(() => {
+    const byId = new Map(tasks.map((task) => [task.taskId, task]));
+    for (const task of submitted) {
+      const stored = byId.get(task.taskId);
+      if (stored === undefined) byId.set(task.taskId, task);
+      else if (isFinished(task.state) && !isFinished(stored.state)) {
+        byId.set(task.taskId, { ...stored, state: task.state });
+      }
+    }
+    return groupTasks([...byId.values()]);
+  }, [tasks, submitted]);
+  const filtered = conversations.filter((turns) => filter === 'all' || turns.some((task) => task.pipeline === filter));
+  const selected = conversations.find((turns) => turns[0]?.conversationId === selectedId) ?? [];
+  const activeTaskId = submitted.find((task) => task.conversationId === selectedId && !isFinished(task.state))?.taskId;
+  const persistedIds = new Set(tasks.map((task) => task.taskId));
 
-  const openSession = useCallback((taskId: string): void => {
-    setSelectedId(taskId);
+  const openSession = (conversationId: string): void => {
+    sessionStorage.setItem('rihua-conversation', conversationId);
+    setSelectedId(conversationId);
     setView('chat');
-  }, []);
+  };
+  const onSent = (task: ConversationTask): void => {
+    if (sessionStorage.getItem('rihua-conversation') === null) {
+      sessionStorage.setItem('rihua-conversation', task.conversationId);
+    }
+    setSubmitted((current) => [...current.filter((item) => item.taskId !== task.taskId), task]);
+    void refreshTasks();
+  };
+  const onSettled = useCallback((taskId: string, state: string): void => {
+    setSubmitted((current) => current.map((task) => task.taskId === taskId ? { ...task, state } : task));
+    void refreshTasks();
+  }, [refreshTasks]);
 
-  /** 删除一条对话：两步确认（点 × 后在同一行出现"删除/取消"），成功后刷新列表。 */
-  const removeSession = async (taskId: string): Promise<void> => {
+  const removeConversation = async (conversationId: string): Promise<void> => {
+    if (deletingId !== null) return;
+    setDeleteError(null);
+    setDeletingId(conversationId);
     try {
-      await deleteSession(taskId);
+      await deleteSession(conversationId);
       setPendingDelete(null);
-      setTasks((current) => current.filter((task) => task.taskId !== taskId));
-      setSelectedId((current) => (current === taskId ? null : current));
+      setTasks((current) => current.filter((item) => item.conversationId !== conversationId));
+      setSubmitted((current) => current.filter((item) => item.conversationId !== conversationId));
+      if (sessionStorage.getItem('rihua-conversation') === conversationId) openSession(newSessionId());
     } catch (reason: unknown) {
       setDeleteError(reason instanceof Error ? reason.message : String(reason));
+    } finally {
+      setDeletingId(null);
+      void refreshTasks();
     }
   };
 
@@ -851,10 +891,7 @@ export function App() {
           <button
             type="button"
             className="new"
-            onClick={() => {
-              setSelectedId(null);
-              setView('chat');
-            }}
+            onClick={() => openSession(newSessionId())}
             title="开始新对话"
           >
             新对话
@@ -880,40 +917,32 @@ export function App() {
           {filtered.length === 0 ? (
             <p className="rail-empty">还没有对话</p>
           ) : (
-            filtered.map((task) => (
-              <div key={task.taskId} className={task.taskId === selectedId && view === 'chat' ? 'session on' : 'session'}>
-                <button type="button" className="session-main" onClick={() => openSession(task.taskId)}>
-                  <StateDot state={task.state} />
-                  <span className="session-text">{task.input ?? task.taskId}</span>
-                  <span className="session-kind">{PIPELINE_LABEL[task.pipeline ?? ''] ?? '未标注'}</span>
-                </button>
-                {pendingDelete === task.taskId ? (
-                  <span className="session-confirm">
-                    <button
-                      type="button"
-                      className="danger"
-                      onClick={() => {
-                        void removeSession(task.taskId);
-                      }}
-                    >
-                      删除
-                    </button>
-                    <button type="button" onClick={() => setPendingDelete(null)}>
-                      取消
-                    </button>
-                  </span>
-                ) : (
-                  <button
-                    type="button"
-                    className="session-remove"
-                    title="删除这条对话"
-                    onClick={() => setPendingDelete(task.taskId)}
-                  >
-                    ×
+            filtered.map((turns) => {
+              const [first] = turns;
+              if (first === undefined) return null;
+              const latest = turns.at(-1) ?? first;
+              const { conversationId } = first;
+              const canDelete = turns.every((task) => isFinished(task.state) && persistedIds.has(task.taskId));
+              return (
+                <div key={conversationId} className={conversationId === selectedId && view === 'chat' ? 'session on' : 'session'}>
+                  <button type="button" className="session-main" onClick={() => openSession(conversationId)}>
+                    <StateDot state={latest.state} />
+                    <span className="session-text">{first.input ?? first.taskId}</span>
+                    <span className="session-kind">{PIPELINE_LABEL[latest.pipeline ?? ''] ?? '未标注'}</span>
                   </button>
-                )}
-              </div>
-            ))
+                  {!canDelete ? null : pendingDelete === conversationId ? (
+                    <span className="session-confirm">
+                      <button type="button" className="danger" disabled={deletingId !== null} onClick={() => void removeConversation(conversationId)}>
+                        {deletingId === conversationId ? '删除中…' : '删除对话'}
+                      </button>
+                      <button type="button" disabled={deletingId === conversationId} onClick={() => setPendingDelete(null)}>取消</button>
+                    </span>
+                  ) : (
+                    <button type="button" className="session-remove" title="删除整段对话" aria-label="删除整段对话" onClick={() => setPendingDelete(conversationId)}>×</button>
+                  )}
+                </div>
+              );
+            })
           )}
         </div>
 
@@ -926,11 +955,15 @@ export function App() {
           <DataView />
         ) : (
           <Workspace
-            session={selected}
-            onSession={(taskId) => {
-              openSession(taskId);
-              void refreshTasks();
-            }}
+            key={selectedId}
+            conversationId={selectedId}
+            turns={selected}
+            activeTaskId={activeTaskId}
+            deleting={deletingId === selectedId}
+            dryRun={dryRun}
+            onDryRun={setDryRun}
+            onSent={onSent}
+            onSettled={onSettled}
           />
         )}
       </main>

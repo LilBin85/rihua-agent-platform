@@ -99,6 +99,14 @@ describe('classifyByLlm（单次 cheap 调用 + Zod 校验）', () => {
 });
 
 describe('routeInput（三级递进）', () => {
+  it('先查各区域差评率，再问原因：指标名和上一轮都不能覆盖归因意图', async () => {
+    const initial = await routeInput('2025年各区域差评率');
+    expect(initial.decision.intent).toBe('chatbi');
+    const followUp = await routeInput('为什么华东差评率最高', { sessionHint: initial.decision.intent });
+    expect(followUp.decision).toMatchObject({ intent: 'research', method: 'keyword', matched: ['为什么', '差评率'] });
+    expect(followUp.usage).toBeNull();
+    await expect(routeInput('那华南呢', { sessionHint: 'chatbi' })).resolves.toMatchObject({ decision: { intent: 'chatbi' } });
+  });
   it('关键词命中时不调用模型（零成本）', async () => {
     const provider = createScriptedProvider(() => {
       throw new Error('不应该调用模型');
@@ -225,6 +233,7 @@ describe('不确定时的澄清任务（不跑流水线，只给两个选项）'
     const clarification = writeRouteClarification({
       rootDir,
       taskId: 'task-clarify',
+      sessionId: 'conversation-1',
       input: '帮我看看这个',
       decision: { intent: 'uncertain', confidence: 0, method: 'keyword', reason: '演示模式无法判断', matched: [] },
       clock,
@@ -236,6 +245,7 @@ describe('不确定时的澄清任务（不跑流水线，只给两个选项）'
     const state = blackboard.loadState();
     expect(state?.state).toBe('CLARIFYING');
     expect(state?.pipeline).toBe('route');
+    expect(state?.sessionId).toBe('conversation-1');
     expect(blackboard.readJsonOf('route', ROUTE_DECISION_FILE)).toMatchObject({
       clarification: { options: [{ id: 'chatbi' }, { id: 'research' }] },
     });

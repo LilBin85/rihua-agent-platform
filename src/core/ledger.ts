@@ -160,7 +160,10 @@ export class Ledger {
    * `actual` 用于「调用前无法预知真实用量」的场景（LLM 的 tokens/cost 只有事后才知道）：
    * 预扣时先占调用次数，提交时再按真实值入账。
    */
-  commit(reservation: Reservation, actual?: { tokens: number; costCNY: number; cacheRead?: number }): void {
+  commit(
+    reservation: Reservation,
+    actual?: { tokens: number; costCNY: number; cacheRead?: number; inputTokens?: number; outputTokens?: number },
+  ): void {
     const settled: Reservation =
       actual === undefined
         ? reservation
@@ -168,7 +171,10 @@ export class Ledger {
     this.account(settled.node, settled.type, settled.tokens, settled.costCNY);
     this.blackboard.appendLedgerLine({
       ...this.buildLine(settled, 'ok'),
+      // 可选字段缺省不写：旧调用方（tool 调用）不产生这些键，保持账本行形态不变
       ...(actual?.cacheRead !== undefined ? { cacheRead: actual.cacheRead } : {}),
+      ...(actual?.inputTokens !== undefined ? { inputTokens: actual.inputTokens } : {}),
+      ...(actual?.outputTokens !== undefined ? { outputTokens: actual.outputTokens } : {}),
     });
   }
 

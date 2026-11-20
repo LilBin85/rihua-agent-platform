@@ -34,8 +34,25 @@ export interface NodeUsage {
   costCNY: number;
   toolCalls: number;
   llmCalls: number;
+  /** 输入/输出 token 拆分（旧账本行缺字段按 0 计）。 */
+  inputTokens: number;
+  outputTokens: number;
+  /** 命中的上下文缓存 tokens。 */
+  cacheRead: number;
+  /**
+   * 缓存命中率 = cacheRead / (inputTokens + cacheRead)；分母为 0（无数据/演示）时为 null，不冒充 0%。
+   * 口径依据：pi-ai 的 Usage.input 已扣除 cacheRead（openai-completions: input = prompt - cacheRead - cacheWrite），
+   * 故分母取 inputTokens + cacheRead，等价于 prompt tokens。
+   */
+  cacheHitRate: number | null;
   /** 该节点预算上限；旧任务没有 budget.json 形态的预算表时为 null。 */
   limit: Budget | null;
+}
+
+/** 缓存命中率：无数据返回 null，调用方据此显示「无数据」，禁止把 0 当结论（R-ERR-03）。 */
+export function hitRateOf(inputTokens: number, cacheRead: number): number | null {
+  const promptTokens = inputTokens + cacheRead;
+  return promptTokens > 0 ? cacheRead / promptTokens : null;
 }
 
 export interface ArtifactRef {
@@ -68,7 +85,16 @@ export interface TaskSnapshot {
   skippedLines: number;
   globalBudget: Budget;
   usage: NodeUsage[];
-  globalUsage: { tokens: number; costCNY: number; toolCalls: number; llmCalls: number };
+  globalUsage: {
+    tokens: number;
+    costCNY: number;
+    toolCalls: number;
+    llmCalls: number;
+    inputTokens: number;
+    outputTokens: number;
+    cacheRead: number;
+    cacheHitRate: number | null;
+  };
   nodes: NodeView[];
   artifacts: ArtifactRef[];
 }
@@ -156,31 +182,58 @@ function aggregateUsage(ledger: readonly LedgerLine[], budgets: Record<string, B
   globalUsage: TaskSnapshot['globalUsage'];
 } {
   const perNode = new Map<string, NodeUsage>();
-  const global = { tokens: 0, costCNY: 0, toolCalls: 0, llmCalls: 0 };
+  const global = {
+    tokens: 0,
+    costCNY: 0,
+    toolCalls: 0,
+    llmCalls: 0,
+    inputTokens: 0,
+    outputTokens: 0,
+    cacheRead: 0,
+    cacheHitRate: null as number | null,
+  };
+  const blankNode = (node: string, limit: Budget | null): NodeUsage => ({
+    node,
+    tokens: 0,
+    costCNY: 0,
+    toolCalls: 0,
+    llmCalls: 0,
+    inputTokens: 0,
+    outputTokens: 0,
+    cacheRead: 0,
+    cacheHitRate: null,
+    limit,
+  });
   for (const line of ledger) {
-    const current = perNode.get(line.node) ?? {
-      node: line.node,
-      tokens: 0,
-      costCNY: 0,
-      toolCalls: 0,
-      llmCalls: 0,
-      limit: budgets?.[line.node] ?? null,
-    };
+    const current = perNode.get(line.node) ?? blankNode(line.node, budgets?.[line.node] ?? null);
+    const inputTokens = line.inputTokens ?? 0;
+    const outputTokens = line.outputTokens ?? 0;
+    const cacheRead = line.cacheRead ?? 0;
     current.tokens += line.tokens;
     current.costCNY += line.costCNY;
+    current.inputTokens += inputTokens;
+    current.outputTokens += outputTokens;
+    current.cacheRead += cacheRead;
     if (line.type === 'tool') current.toolCalls += 1;
     else current.llmCalls += 1;
     perNode.set(line.node, current);
 
     global.tokens += line.tokens;
     global.costCNY += line.costCNY;
+    global.inputTokens += inputTokens;
+    global.outputTokens += outputTokens;
+    global.cacheRead += cacheRead;
     if (line.type === 'tool') global.toolCalls += 1;
     else global.llmCalls += 1;
   }
+  // 命中率在聚合完成后算一次，避免逐行平均（逐行平均会被小额调用稀释）
+  for (const node of perNode.values()) {
+    node.cacheHitRate = hitRateOf(node.inputTokens, node.cacheRead);
+  }
+  global.cacheHitRate = hitRateOf(global.inputTokens, global.cacheRead);
+
   for (const [node, limit] of Object.entries(budgets ?? {})) {
-    if (!perNode.has(node)) {
-      perNode.set(node, { node, tokens: 0, costCNY: 0, toolCalls: 0, llmCalls: 0, limit });
-    }
+    if (!perNode.has(node)) perNode.set(node, blankNode(node, limit));
   }
   return { usage: [...perNode.values()], globalUsage: global };
 }

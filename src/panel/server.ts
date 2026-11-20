@@ -1,7 +1,9 @@
+import { createHash } from 'node:crypto';
 import fs from 'node:fs';
 import http from 'node:http';
 import path from 'node:path';
-import { ArtifactPathError, listTasks, readArtifact, readTaskSnapshot } from '../core/inspect.js';
+import { ArtifactPathError, listTasks, readArtifact, readTaskSnapshot, type TaskSummary } from '../core/inspect.js';
+import { isValidSessionId, SESSIONS_DIR, SESSION_TURNS_FILE } from '../core/session.js';
 import {
   deleteTask,
   dispatchTask,
@@ -175,6 +177,10 @@ function serveStatic(res: http.ServerResponse, distDir: string, pathname: string
   res.end(fs.readFileSync(target));
 }
 
+function conversationIdOf(task: TaskSummary): string {
+  return task.sessionId ?? `legacy-${createHash('sha256').update(task.taskId).digest('hex').slice(0, 40)}`;
+}
+
 export function createPanelServer(options: PanelServerOptions = {}): http.Server {
   const rootDir = options.rootDir ?? path.resolve(process.cwd(), 'tasks');
   const distDir = options.distDir ?? PANEL_DIST_DIR;
@@ -186,7 +192,12 @@ export function createPanelServer(options: PanelServerOptions = {}): http.Server
     const pathname = decodeURIComponent(url.pathname);
 
     if (pathname === '/api/tasks') {
-      sendJson(res, 200, { tasks: listTasks(rootDir) });
+      const tasks = listTasks(rootDir).map((task) => ({
+        ...task,
+        // 旧任务没有会话字段；给它稳定的分组 ID，不回写历史状态。
+        conversationId: conversationIdOf(task),
+      }));
+      sendJson(res, 200, { tasks });
       return;
     }
 
@@ -205,11 +216,10 @@ export function createPanelServer(options: PanelServerOptions = {}): http.Server
             sendJson(res, 400, { error: '输入过长（≤500 字）' });
             return;
           }
-          const dryRun = (body as { dryRun?: unknown }).dryRun !== false;
+          const dryRun = (body as { dryRun?: unknown }).dryRun === true;
           // M5.5-3：会话 id（可选）。只做格式校验，具体隔离由 CLI 侧同一规则保证。
           const rawSession = (body as { sessionId?: unknown }).sessionId;
-          const sessionId =
-            typeof rawSession === 'string' && /^[A-Za-z0-9_-]{1,64}$/.test(rawSession) ? rawSession : undefined;
+          const sessionId = typeof rawSession === 'string' && isValidSessionId(rawSession) ? rawSession : undefined;
           const handle = dispatchTask({ mode, input, dryRun, ...(sessionId === undefined ? {} : { sessionId }) });
           sendJson(res, 200, { ...handle, mode, dryRun, ...(sessionId === undefined ? {} : { sessionId }) });
         })
@@ -241,6 +251,30 @@ export function createPanelServer(options: PanelServerOptions = {}): http.Server
           const message = error instanceof Error ? error.message : String(error);
           sendJson(res, 500, { error: message });
         });
+      return;
+    }
+
+    const conversationRoute = /^\/api\/conversations\/([A-Za-z0-9_-]{1,64})\/?$/.exec(pathname);
+    if (req.method === 'DELETE' && conversationRoute?.[1] !== undefined) {
+      const conversationId = conversationRoute[1];
+      const tasks = listTasks(rootDir).filter((task) => conversationIdOf(task) === conversationId);
+      if (tasks.length === 0) {
+        sendJson(res, 404, { error: '对话不存在' });
+        return;
+      }
+      if (tasks.some((task) => !['DONE', 'FAILED', 'CLARIFYING', 'DENIED', 'CANCELLED'].includes(task.state))) {
+        sendJson(res, 409, { error: '对话中还有未结束的任务，暂不能删除' });
+        return;
+      }
+      try {
+        for (const task of tasks) deleteTask(rootDir, task.taskId);
+        if (tasks.some((task) => task.sessionId === conversationId)) {
+          fs.rmSync(path.join(rootDir, SESSIONS_DIR, conversationId, SESSION_TURNS_FILE), { force: true });
+        }
+        sendJson(res, 200, { deleted: conversationId });
+      } catch (error) {
+        sendJson(res, 500, { error: error instanceof Error ? error.message : String(error) });
+      }
       return;
     }
 

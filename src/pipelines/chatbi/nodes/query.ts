@@ -164,6 +164,8 @@ export async function runQueryAgent(options: QueryAgentOptions): Promise<QueryAg
       tokens: completion.tokens,
       costCNY: completion.costCNY,
       cacheRead: completion.message.usage.cacheRead,
+      inputTokens: completion.message.usage.input,
+      outputTokens: completion.message.usage.output,
     });
     return completion.message;
   };

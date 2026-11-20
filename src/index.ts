@@ -334,14 +334,14 @@ export async function bootstrapAsk(argv: readonly string[]): Promise<RoutedOutco
   });
 
   if (decision.intent === 'uncertain') {
-    // 澄清任务用独立 id：否则用户点完选项再带显式模式重发时，会同名命中这条 CLARIFYING 终态，
-    // 真正的流水线任务永远起不来（实测踩到）。
-    const clarifyTaskId = deriveTaskId(input, `route:${sessionId ?? ''}`);
+    // 面板已经为每轮分配独立 id，SSE 用同一个 id 跟踪。CLI 未指定时沿用澄清专用 id。
+    const clarifyTaskId = readFlag(argv, '--task-id') ?? deriveTaskId(input, `route:${sessionId ?? ''}`);
     const clarification = writeRouteClarification({
       rootDir: TASKS_ROOT,
       taskId: clarifyTaskId,
       input,
       decision,
+      ...(sessionId === undefined ? {} : { sessionId }),
     });
     return { taskId: clarifyTaskId, kind: 'clarification', decision, clarification };
   }

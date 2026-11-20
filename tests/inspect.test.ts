@@ -90,4 +90,49 @@ describe('任务观测读模型（core/inspect）', () => {
     expect(() => readArtifact(rootDir, 'task-1', '../../package.json')).toThrow(ArtifactPathError);
     expect(() => readArtifact(rootDir, 'task-1', 'missing.json')).toThrow(ArtifactPathError);
   });
+
+  it('快照暴露输入/输出 tokens、cacheRead 与缓存命中率', () => {
+    blackboard.initState('task-1', { pipeline: 'rihua' });
+    blackboard.appendLedgerLine({
+      ts: new Date(0).toISOString(),
+      node: 'plan',
+      type: 'llm',
+      name: 'plan.complete',
+      tokens: 1_000,
+      costCNY: 0.02,
+      latencyMs: 5,
+      status: 'ok',
+      cacheRead: 200,
+      inputTokens: 700,
+      outputTokens: 100,
+    });
+
+    const snapshot = readTaskSnapshot(rootDir, 'task-1');
+    expect(snapshot?.globalUsage.inputTokens).toBe(700);
+    expect(snapshot?.globalUsage.outputTokens).toBe(100);
+    expect(snapshot?.globalUsage.cacheRead).toBe(200);
+    // 200 / (700 + 200)
+    expect(snapshot?.globalUsage.cacheHitRate).toBeCloseTo(200 / 900);
+    const plan = snapshot?.usage.find((item) => item.node === 'plan');
+    expect(plan?.inputTokens).toBe(700);
+    expect(plan?.cacheHitRate).toBeCloseTo(200 / 900);
+  });
+
+  it('旧账本行无输入字段时命中率为 null（无数据，不冒充 0%）', () => {
+    blackboard.initState('task-1', { pipeline: 'rihua' });
+    blackboard.appendLedgerLine({
+      ts: new Date(0).toISOString(),
+      node: 'plan',
+      type: 'llm',
+      name: 'plan.call',
+      tokens: 500,
+      costCNY: 0.01,
+      latencyMs: 3,
+      status: 'ok',
+    });
+
+    const snapshot = readTaskSnapshot(rootDir, 'task-1');
+    expect(snapshot?.globalUsage.inputTokens).toBe(0);
+    expect(snapshot?.globalUsage.cacheHitRate).toBeNull();
+  });
 });

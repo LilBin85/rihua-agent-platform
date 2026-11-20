@@ -196,7 +196,13 @@ export async function runTierA(provider: LlmProvider, dryRun: boolean): Promise<
         ledger.rollback(reservation);
         throw error;
       }
-      ledger.commit(reservation, { tokens: completion.tokens, costCNY: completion.costCNY });
+      ledger.commit(reservation, {
+        tokens: completion.tokens,
+        costCNY: completion.costCNY,
+        cacheRead: completion.message.usage.cacheRead,
+        inputTokens: completion.message.usage.input,
+        outputTokens: completion.message.usage.output,
+      });
       messages.push(completion.message);
 
       for (const call of toolCallsOf(completion.message)) {

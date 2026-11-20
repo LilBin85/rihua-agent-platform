@@ -1,4 +1,5 @@
 import { spawn } from 'node:child_process';
+import { randomUUID } from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import { parse } from 'yaml';
@@ -25,7 +26,7 @@ export type DispatchMode = 'chatbi' | 'rihua' | 'auto';
 export interface DispatchRequest {
   mode: DispatchMode;
   input: string;
-  /** true = 确定性 provider（零成本自检），面板默认勾选。 */
+  /** true = 确定性 provider（零成本自检），需要显式开启。 */
   dryRun: boolean;
   /** M5.5-3：会话 id（面板为"同一段对话"生成，追问靠它继承上文）。 */
   sessionId?: string;
@@ -38,8 +39,8 @@ export interface DispatchHandle {
 
 /**
  * 发起一个流水线任务：子进程跑既有 CLI，面板只等它退出。
- * 同一输入重复发起会得到同一 taskId（CLI 续跑语义），前端据此跟踪。
- * `mode=auto` 走统一入口（先识别意图），路由结论由任务目录的 route.json / 事件呈现。
+ * 同一会话中的每次发送都有独立 taskId；无会话的请求保留 CLI 续跑语义。
+ * `mode=auto` 走统一入口（先识别意图），路由结论由任务目录的产物和事件呈现。
  */
 export function dispatchTask(request: DispatchRequest): DispatchHandle {
   const input = request.input.trim();
@@ -50,13 +51,16 @@ export function dispatchTask(request: DispatchRequest): DispatchHandle {
       : request.mode === 'rihua'
         ? ['--import', 'tsx', ENTRY, '--topic', input]
         : ['--import', 'tsx', ENTRY, '--input', input];
+  // 每次发送都是一轮；即使原文相同，也不能覆盖此前的问答。
+  const taskId = request.sessionId === undefined
+    ? deriveTaskId(input)
+    : deriveTaskId(input, `${request.sessionId}:${randomUUID()}`);
+  if (request.sessionId !== undefined) args.push('--task-id', taskId, '--session', request.sessionId);
   if (request.dryRun) args.push('--dry-run');
-  if (request.sessionId !== undefined) args.push('--session', request.sessionId);
   const child = spawn(process.execPath, args, { cwd: REPO_ROOT, stdio: 'ignore', detached: false });
   child.on('error', () => {}); // 进程级失败由任务目录的 FAILED 状态呈现（R-ERR-03 不静默靠文件）
   child.unref();
-  // 会话里的任务 id 带会话盐（与 CLI 一致），前端据此立刻打开跟踪
-  return { taskId: deriveTaskId(input, request.sessionId), pid: child.pid };
+  return { taskId, pid: child.pid };
 }
 
 // ---------------------------------------------------------------------------

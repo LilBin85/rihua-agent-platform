@@ -56,9 +56,13 @@ export async function dispatchTask(
   return body.taskId;
 }
 
-/** 删除任务（后端手写递归删除并对 taskId 做边界校验）。 */
-export async function deleteSession(taskId: string): Promise<void> {
-  await fetchJson<{ deleted: string }>(`/api/tasks/${encodeURIComponent(taskId)}`, { method: 'DELETE' });
+/** 删除整段对话；由后端按会话归属选择任务，不信任客户端提交任务列表。 */
+export async function deleteSession(conversationId: string): Promise<void> {
+  const response = await fetch(`/api/conversations/${encodeURIComponent(conversationId)}`, { method: 'DELETE' });
+  if (!response.ok) {
+    const body = (await response.json()) as { error?: string };
+    throw new Error(body.error ?? `删除失败（${response.status}）`);
+  }
 }
 
 export interface SemanticDoc {

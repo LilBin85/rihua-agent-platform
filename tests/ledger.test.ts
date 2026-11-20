@@ -101,4 +101,42 @@ describe('ledger 预扣式核算（R-BUD-03）', () => {
     const reopened = new Ledger(blackboard, fakeClock(), NODE_BUDGETS);
     expect(reopened.usageOf('scout', 0).tokens).toBe(3_000);
   });
+
+  it('commit 的 actual 携带 inputTokens/outputTokens 时落进账本行', () => {
+    const reservation = ledger.reserve({
+      node: 'scout',
+      type: 'llm',
+      name: 'scout.turn',
+      tokens: 0,
+      costCNY: 0,
+    });
+    ledger.commit(reservation, {
+      tokens: 1_000,
+      costCNY: 0.5,
+      cacheRead: 120,
+      inputTokens: 680,
+      outputTokens: 200,
+    });
+
+    const lines = blackboard.readLedgerLines();
+    expect(lines[0]?.inputTokens).toBe(680);
+    expect(lines[0]?.outputTokens).toBe(200);
+    expect(lines[0]?.cacheRead).toBe(120);
+    expect(lines[0]?.tokens).toBe(1_000);
+  });
+
+  it('commit 不带 inputTokens/outputTokens 时不写这两个键（tool 调用账本形态不变）', () => {
+    const reservation = ledger.reserve({
+      node: 'scout',
+      type: 'tool',
+      name: 'list_reviews',
+      tokens: 0,
+      costCNY: 0,
+    });
+    ledger.commit(reservation);
+
+    const lines = blackboard.readLedgerLines();
+    expect(lines[0]).not.toHaveProperty('inputTokens');
+    expect(lines[0]).not.toHaveProperty('outputTokens');
+  });
 });

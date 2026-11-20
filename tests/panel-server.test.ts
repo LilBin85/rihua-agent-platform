@@ -1,14 +1,21 @@
+import { spawn } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import type { AddressInfo } from 'node:net';
 import type http from 'node:http';
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { Blackboard } from '../src/core/blackboard.js';
 import { ROUTE_LAYOUT } from '../src/core/routing.js';
+import { appendSessionTurn, readSessionTurns } from '../src/core/session.js';
 import { NODE_BUDGETS, RIHUA_LAYOUT } from '../src/pipelines/rihua/constants.js';
 import { createPanelServer, startPanelServer } from '../src/panel/server.js';
 import { fakeClock } from './helpers/clock.js';
+
+vi.mock('node:child_process', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('node:child_process')>();
+  return { ...actual, spawn: vi.fn(() => ({ pid: 123, on: vi.fn(), unref: vi.fn() })) };
+});
 
 /** 面板后端（M5-5 + 工作台整改）：只读接口、SSE 推帧、路径穿越拒绝、发起任务、数据中台。 */
 
@@ -67,6 +74,29 @@ describe('panel 后端（M5-5）', () => {
     expect(snapshot.usage.find((item) => item.node === 'plan')?.limit?.tokens).toBe(
       NODE_BUDGETS.plan.tokens,
     );
+  });
+
+  it('快照携带输入/输出 tokens 与缓存命中率（无数据时为 null）', async () => {
+    blackboard.appendLedgerLine({
+      ts: new Date(0).toISOString(),
+      node: 'plan',
+      type: 'llm',
+      name: 'plan.complete',
+      tokens: 1_000,
+      costCNY: 0.02,
+      latencyMs: 5,
+      status: 'ok',
+      cacheRead: 100,
+      inputTokens: 800,
+      outputTokens: 100,
+    });
+    const snapshot = (await (await fetch(`${baseUrl}/api/tasks/task-1`)).json()) as {
+      globalUsage: { inputTokens: number; outputTokens: number; cacheRead: number; cacheHitRate: number | null };
+    };
+    expect(snapshot.globalUsage.inputTokens).toBe(800);
+    expect(snapshot.globalUsage.outputTokens).toBe(100);
+    expect(snapshot.globalUsage.cacheRead).toBe(100);
+    expect(snapshot.globalUsage.cacheHitRate).toBeCloseTo(100 / 900);
   });
 
   it('产物读取与路径穿越拒绝', async () => {
@@ -190,7 +220,7 @@ describe('panel 后端（M5-5）', () => {
     await new Promise<void>((resolve) => other.close(() => resolve()));
   });
 
-  it('发起任务：空输入被拒，合法输入返回 taskId 且子进程已启动', async () => {
+  it('发起任务：空输入被拒，合法输入返回 taskId 与子进程 pid', async () => {
     const empty = await fetch(`${baseUrl}/api/dispatch`, {
       method: 'POST',
       headers: { 'content-type': 'application/json' },
@@ -204,8 +234,8 @@ describe('panel 后端（M5-5）', () => {
         headers: { 'content-type': 'application/json' },
         body: JSON.stringify({ mode: 'chatbi', input: '2025年销量是多少', dryRun: true }),
       })
-    ).json()) as { taskId: string; mode: string; dryRun: boolean };
-    // taskId 规则与 CLI 一致：同输入恒同 id，前端据此立刻打开跟踪
+    ).json()) as { taskId: string; mode: string; dryRun: boolean; pid: number };
+    expect(dispatch.pid).toBe(123);
     expect(dispatch.mode).toBe('chatbi');
     expect(dispatch.dryRun).toBe(true);
     expect(dispatch.taskId).toMatch(/-\w{8}$/);
@@ -221,6 +251,36 @@ describe('panel 后端（M5-5）', () => {
     ).json()) as { mode: string; taskId: string };
     expect(dispatch.mode).toBe('auto');
     expect(dispatch.taskId).toMatch(/-\w{8}$/);
+  });
+
+  it('同一会话重复发送同一句话，每轮使用独立任务 ID，默认真实模式', async () => {
+    const sessionId = 'test-conversation';
+    const send = async () => (await (await fetch(`${baseUrl}/api/dispatch`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ input: '帮我看看这个', sessionId }),
+    })).json()) as { taskId: string; sessionId: string; dryRun: boolean };
+
+    const first = await send();
+    const second = await send();
+    expect(first).toMatchObject({ sessionId, dryRun: false });
+    expect(second.taskId).not.toBe(first.taskId);
+    const args = vi.mocked(spawn).mock.lastCall?.[1];
+    expect(args).toEqual(expect.arrayContaining(['--task-id', second.taskId, '--session', sessionId]));
+    expect(args).not.toContain('--dry-run');
+  });
+
+  it('会话任务沿用会话 ID，旧任务获得稳定的独立对话 ID', async () => {
+    const later = Blackboard.open(rootDir, 'task-2', RIHUA_LAYOUT, fakeClock());
+    later.initState('task-2', { pipeline: 'rihua', sessionId: 'conversation-1' });
+    const list = async () => (await (await fetch(`${baseUrl}/api/tasks`)).json()) as {
+      tasks: { taskId: string; conversationId: string; sessionId: string | null }[];
+    };
+    const rows = (await list()).tasks;
+    const legacy = rows.find((task) => task.taskId === 'task-1');
+    expect(legacy).toMatchObject({ sessionId: null, conversationId: expect.stringMatching(/^legacy-[0-9a-f]{40}$/) });
+    expect((await list()).tasks.find((task) => task.taskId === 'task-1')).toEqual(legacy);
+    expect(rows.find((task) => task.taskId === 'task-2')?.conversationId).toBe('conversation-1');
   });
 
   it('意图确认任务（pipeline=route）出现在列表里，面板可点选项', async () => {
@@ -325,6 +385,34 @@ describe('panel 后端（M5-5）', () => {
       expect(factSales?.nullRate?.column).toBe('revenue');
       expect(factSales?.nullRate?.ratio).toBeGreaterThanOrEqual(0);
     }
+  });
+
+  it('删除整段对话：所有任务和注入用的会话记录都消失，其他对话不受影响', async () => {
+    const sessionId = 'conversation-delete';
+    const ids = ['turn-1', 'turn-2'];
+    for (const taskId of ids) {
+      const task = Blackboard.open(rootDir, taskId, RIHUA_LAYOUT, fakeClock());
+      const state = task.initState(taskId, { pipeline: 'rihua', sessionId });
+      task.saveState({ ...state, state: 'DONE' });
+      appendSessionTurn(rootDir, { taskId, sessionId, pipeline: 'rihua', input: taskId, summary: '已完成' });
+    }
+    const response = await fetch(`${baseUrl}/api/conversations/${sessionId}`, { method: 'DELETE' });
+    expect(response.status).toBe(200);
+    for (const taskId of ids) expect(fs.existsSync(path.join(rootDir, taskId))).toBe(false);
+    expect(readSessionTurns(rootDir, sessionId)).toEqual([]);
+    expect(fs.existsSync(path.join(rootDir, 'task-1'))).toBe(true);
+  });
+
+  it('对话中还有未结束的任务时，不删除任何一轮', async () => {
+    const sessionId = 'conversation-running';
+    for (const [taskId, state] of [['completed', 'DONE'], ['running', 'PLANNING']] as const) {
+      const task = Blackboard.open(rootDir, taskId, RIHUA_LAYOUT, fakeClock());
+      task.saveState({ ...task.initState(taskId, { pipeline: 'rihua', sessionId }), state });
+    }
+    const response = await fetch(`${baseUrl}/api/conversations/${sessionId}`, { method: 'DELETE' });
+    expect(response.status).toBe(409);
+    expect(fs.existsSync(path.join(rootDir, 'completed'))).toBe(true);
+    expect(fs.existsSync(path.join(rootDir, 'running'))).toBe(true);
   });
 
   it('删除会话：校验边界并真的删掉中文命名的任务目录', async () => {

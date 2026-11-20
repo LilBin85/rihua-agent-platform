@@ -67,17 +67,32 @@ export interface RouteOutcome {
 /** 会话追问沿用的置信度：低于关键词但高于阈值（这不是猜，是"同一会话同一任务"的连续性）。 */
 const SESSION_HINT_CONFIDENCE = 0.8;
 
+const CAUSAL_WORDS = ['为什么', '什么原因', '原因是什么', '原因分析', '归因'] as const;
+const CAUSAL_METRICS = ['差评率', '销量', '成交额', '销售额', '营收', '平均评分', '评论数', '客单价', '订单量'] as const;
+
+function classifyCausalQuestion(text: string): RouteDecision | null {
+  const cause = CAUSAL_WORDS.find((word) => text.includes(word));
+  const metric = CAUSAL_METRICS.find((word) => text.includes(word));
+  if (cause === undefined || metric === undefined) return null;
+  return {
+    intent: 'research',
+    confidence: 0.95,
+    method: 'keyword',
+    reason: `命中归因提问（${cause}）与指标（${metric}）：需要解释原因，按调研处理`,
+    matched: [cause, metric],
+  };
+}
+
 /**
- * 路由主入口：关键词唯一命中即分发；否则单次 cheap 模型分类；再不确定就转澄清。
- * 演示模式（无 provider）不调用模型，直接给"不确定"，保证零成本可复现。
- *
- * `sessionHint`（M5.5-3）：同一会话里"那华南呢"这类追问没有任何关键词，
- * 沿用上一轮所属流水线比重新猜更符合用户预期，也省一次模型调用。
+ * 路由主入口：关键词唯一命中即分发；两类关键词都不明确时才调用 cheap 模型。
+ * 归因提问优先于指标名："为什么华东差评率最高"是在问原因，不是再次查询差评率。
  */
 export async function routeInput(
   text: string,
   options: { provider?: LlmProvider; clock?: Clock; sessionHint?: RouteIntent } = {},
 ): Promise<RouteOutcome> {
+  const causal = classifyCausalQuestion(text);
+  if (causal !== null) return { decision: causal, usage: null };
   const keyword = classifyByKeywords(text, ROUTE_LEXICON);
   if (keyword !== null) return { decision: keyword, usage: null };
 
@@ -204,6 +219,7 @@ export interface ClarifyRouteOptions {
   taskId: string;
   input: string;
   decision: RouteDecision;
+  sessionId?: string;
   clock?: Clock;
 }
 
@@ -215,11 +231,10 @@ export function writeRouteClarification(options: ClarifyRouteOptions): Clarifica
   const clock = options.clock ?? systemClock;
   const clarification = buildRouteClarification(options.input, options.decision.reason);
   const blackboard = Blackboard.open(options.rootDir, options.taskId, ROUTE_LAYOUT, clock);
-  const state = blackboard.initState(options.taskId, { pipeline: 'route', input: options.input });
-  blackboard.saveState({
-    ...state,
-    state: 'CLARIFYING',
-    route: options.decision,
+  const state = blackboard.initState(options.taskId, {
+    pipeline: 'route',
+    input: options.input,
+    ...(options.sessionId === undefined ? {} : { sessionId: options.sessionId }),
   });
   blackboard.writeJson('route', ROUTE_DECISION_FILE, {
     taskId: options.taskId,
@@ -238,5 +253,6 @@ export function writeRouteClarification(options: ClarifyRouteOptions): Clarifica
     guards: { status: true, budget: true, schema: true, wallclock: true },
     reason: options.decision.reason,
   });
+  blackboard.saveState({ ...state, state: 'CLARIFYING', route: options.decision });
   return clarification;
 }
