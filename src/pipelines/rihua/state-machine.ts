@@ -18,6 +18,7 @@ import { MEMORY_RESULT_FILE } from './constants.js';
 import {
   CriticOutputSchema,
   ResearchPlanSchema,
+  isClarification,
   type Guards,
   type NodeName,
   type NodeOutput,
@@ -40,6 +41,11 @@ export interface NodeContext {
    * 状态机注入；直接单测节点时可省略（round=1 用不到）。
    */
   state?: TaskState;
+  /**
+   * M5.5-3：本会话上文（装配层渲染的确定性文本块，仅作参考数据）。
+   * 缺省 = 独立单轮任务；Plan/Analyst 在 prompt 里带上它，支持"基于上一轮结论再深入"。
+   */
+  sessionContext?: string;
 }
 
 /**
@@ -74,6 +80,7 @@ const STEP_BY_STATE: Partial<Record<StateName, Step>> = {
 
 /** 终态：续跑时无事可做，直接返回（架构 §8.2）。 */
 const TERMINAL_STATES: ReadonlySet<StateName> = new Set<StateName>([
+  'CLARIFYING',
   'DONE',
   'FAILED',
   'CANCELLED',
@@ -94,6 +101,11 @@ export interface RunResearchOptions {
    * 失败不改变任务终态（R-MEM-06）。
    */
   memoryWriter?: MemoryWriter;
+  /** M5.5-3：本会话上文（装配层渲染；缺省 = 独立单轮任务）。 */
+  sessionContext?: string;
+  /** M5.5-3：所属会话与轮次（落进 state，面板据此把追问串起来）。 */
+  sessionId?: string;
+  turn?: number;
 }
 
 interface StepResult {
@@ -126,7 +138,19 @@ export async function runResearch(options: RunResearchOptions): Promise<TaskStat
   const ledger = new Ledger(blackboard, clock, NODE_BUDGETS);
   const nodesByName = new Map(options.nodes.map((node) => [node.name, node]));
 
-  let state = blackboard.loadState() ?? blackboard.initState(options.taskId);
+  let state =
+    blackboard.loadState() ??
+    blackboard.initState(options.taskId, {
+      pipeline: 'rihua',
+      input: options.topic,
+      ...(options.sessionId === undefined ? {} : { sessionId: options.sessionId }),
+      ...(options.turn === undefined ? {} : { turn: options.turn }),
+    });
+  // M5-1：预算表随任务落盘一次，面板据此显示"预算余量"（幂等，旧任务缺失时补写）
+  if (state.budgets === undefined) {
+    blackboard.saveBudgets(NODE_BUDGETS);
+    state = blackboard.loadState() ?? state;
+  }
   if (state.round === undefined) {
     state = { ...state, round: FIRST_ROUND };
     blackboard.saveState(state);
@@ -351,10 +375,24 @@ export async function runResearch(options: RunResearchOptions): Promise<TaskStat
       ledger,
       clock,
       state,
+      ...(options.sessionContext === undefined ? {} : { sessionContext: options.sessionContext }),
     });
 
     if (!result.ok) {
       transition('FAILED', result.guards, step.node, round, result.reason);
+      return state;
+    }
+
+    // M5-2：Plan 判定命题不足以定位品类 → 出选项澄清并终止（不进入采集）
+    const planClarification = step.node === 'plan' ? result.output?.data : undefined;
+    if (isClarification(planClarification)) {
+      transition(
+        'CLARIFYING',
+        result.guards,
+        'plan',
+        round,
+        `命题不足以定位品类，产出澄清选项：${planClarification.question}`,
+      );
       return state;
     }
 

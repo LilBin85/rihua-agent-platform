@@ -1,0 +1,361 @@
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import type { AddressInfo } from 'node:net';
+import type http from 'node:http';
+import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { Blackboard } from '../src/core/blackboard.js';
+import { ROUTE_LAYOUT } from '../src/core/routing.js';
+import { NODE_BUDGETS, RIHUA_LAYOUT } from '../src/pipelines/rihua/constants.js';
+import { createPanelServer, startPanelServer } from '../src/panel/server.js';
+import { fakeClock } from './helpers/clock.js';
+
+/** 面板后端（M5-5 + 工作台整改）：只读接口、SSE 推帧、路径穿越拒绝、发起任务、数据中台。 */
+
+describe('panel 后端（M5-5）', () => {
+  let rootDir: string;
+  let distDir: string;
+  let server: http.Server;
+  let baseUrl: string;
+  let blackboard: Blackboard;
+
+  beforeEach(async () => {
+    rootDir = fs.mkdtempSync(path.join(os.tmpdir(), 'rihua-panel-'));
+    distDir = path.join(rootDir, 'no-dist');
+    blackboard = Blackboard.open(rootDir, 'task-1', RIHUA_LAYOUT, fakeClock());
+    blackboard.initState('task-1', { pipeline: 'rihua' });
+    blackboard.saveBudgets(NODE_BUDGETS);
+    blackboard.writeFile('plan', 'plan.json', '{"topic":"演示"}\n');
+    blackboard.appendEvent({
+      v: 1,
+      ts: new Date(0).toISOString(),
+      name: 'state.transition',
+      taskId: 'task-1',
+      from: 'INIT',
+      to: 'PLANNING',
+      guards: { status: true, budget: true, schema: true, wallclock: true },
+      reason: '开始规划',
+    });
+
+    server = createPanelServer({ rootDir, distDir, pollIntervalMs: 20 });
+    await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
+    const address = server.address() as AddressInfo;
+    baseUrl = `http://127.0.0.1:${address.port}`;
+  });
+
+  afterEach(async () => {
+    // SSE 是长连接：测试结束时若客户端还挂着，server.close() 会一直等到钩子超时。
+    // closeAllConnections 主动断开所有连接，是 Node 18+ 处理该场景的标准做法。
+    server.closeAllConnections();
+    await new Promise<void>((resolve) => server.close(() => resolve()));
+    fs.rmSync(rootDir, { recursive: true, force: true });
+  });
+
+  it('任务列表与快照可用', async () => {
+    const list = (await (await fetch(`${baseUrl}/api/tasks`)).json()) as { tasks: { taskId: string }[] };
+    expect(list.tasks.map((task) => task.taskId)).toEqual(['task-1']);
+
+    const snapshot = (await (await fetch(`${baseUrl}/api/tasks/task-1`)).json()) as {
+      state: string;
+      pipeline: string;
+      events: unknown[];
+      usage: { node: string; limit: { tokens: number } | null }[];
+    };
+    expect(snapshot.state).toBe('INIT');
+    expect(snapshot.pipeline).toBe('rihua');
+    expect(snapshot.events).toHaveLength(1);
+    expect(snapshot.usage.find((item) => item.node === 'plan')?.limit?.tokens).toBe(
+      NODE_BUDGETS.plan.tokens,
+    );
+  });
+
+  it('产物读取与路径穿越拒绝', async () => {
+    const ok = await fetch(`${baseUrl}/api/tasks/task-1/artifact?path=plan.json`);
+    expect(ok.status).toBe(200);
+    expect(await ok.text()).toContain('演示');
+
+    const traversal = await fetch(`${baseUrl}/api/tasks/task-1/artifact?path=../../package.json`);
+    expect(traversal.status).toBe(400);
+  });
+
+  it('未知任务返回 404，未构建前端给出指引', async () => {
+    expect((await fetch(`${baseUrl}/api/tasks/missing`)).status).toBe(404);
+
+    const index = await fetch(`${baseUrl}/`);
+    expect(index.status).toBe(404);
+    expect(await index.text()).toContain('pnpm panel:build');
+  });
+
+  it('前端已构建：首页可取，缺失静态资源明确 404 而不是回退成 HTML', async () => {
+    fs.mkdirSync(path.join(distDir, 'assets'), { recursive: true });
+    fs.writeFileSync(path.join(distDir, 'index.html'), '<html>panel</html>\n', 'utf8');
+
+    const index = await fetch(`${baseUrl}/`);
+    expect(index.status).toBe(200);
+    expect(await index.text()).toContain('panel');
+
+    const missing = await fetch(`${baseUrl}/assets/missing.js`);
+    expect(missing.status).toBe(404);
+    expect(await missing.text()).toContain('静态资源不存在');
+  });
+
+  it('SSE：连接推快照，追加事件后推新帧', async () => {
+    const controller = new AbortController();
+    const response = await fetch(`${baseUrl}/api/tasks/task-1/stream`, { signal: controller.signal });
+    const reader = response.body!.getReader();
+    const decoder = new TextDecoder();
+
+    const first = decoder.decode((await reader.read()).value);
+    expect(first).toContain('"events"');
+    expect(first).toContain('开始规划');
+
+    blackboard.appendEvent({
+      v: 1,
+      ts: new Date(1).toISOString(),
+      name: 'state.transition',
+      taskId: 'task-1',
+      from: 'PLANNING',
+      to: 'COLLECTING',
+      guards: { status: true, budget: true, schema: true, wallclock: true },
+      reason: '进入采集',
+    });
+
+    const nextFrame = await Promise.race([
+      reader.read().then((chunk) => decoder.decode(chunk.value)),
+      new Promise<string>((resolve) => setTimeout(() => resolve('timeout'), 2_000)),
+    ]);
+    controller.abort();
+    expect(nextFrame).toContain('进入采集');
+  });
+
+  it('SSE：任务目录还没出现时挂起等待，出现后推首帧（不能 404）', async () => {
+    // 真实场景：dispatch 只 spawn 子进程，目录要 1 秒后才出现。
+    // 旧实现此时回 404 → EventSource 永久断开 → 页面"卡住，然后结果一次性砸出来"。
+    const lateId = 'late-task-efgh5678';
+    const controller = new AbortController();
+    const response = await fetch(`${baseUrl}/api/tasks/${encodeURIComponent(lateId)}/stream`, {
+      signal: controller.signal,
+    });
+    expect(response.status).toBe(200);
+    expect(response.headers.get('content-type')).toContain('text/event-stream');
+
+    const reader = response.body!.getReader();
+    const decoder = new TextDecoder();
+
+    // 目录出现的时刻到了：建任务并落一个事件
+    const late = Blackboard.open(rootDir, lateId, RIHUA_LAYOUT, fakeClock());
+    late.initState(lateId, { pipeline: 'chatbi' });
+    late.appendEvent({
+      v: 1,
+      ts: new Date(0).toISOString(),
+      name: 'state.transition',
+      taskId: lateId,
+      from: 'ASKED',
+      to: 'UNDERSTANDING',
+      guards: { status: true, budget: true, schema: true, wallclock: true },
+      reason: '开始解析问题',
+    });
+
+    // 服务端会先发一个 `: connected` 注释帧（让客户端尽快拿到响应头），
+    // 跳过它继续读，直到读到真正的 data 帧
+    let frame = '';
+    const deadline = Date.now() + 4_000;
+    while (!frame.includes('data:') && Date.now() < deadline) {
+      const chunk = await Promise.race([
+        reader.read(),
+        new Promise<null>((resolve) => setTimeout(() => resolve(null), 500)),
+      ]);
+      if (chunk === null || chunk.done === true) {
+        // 还没到，等一下再读（服务端 1s 轮询）
+        await new Promise((resolve) => setTimeout(resolve, 100));
+        continue;
+      }
+      frame += decoder.decode(chunk.value);
+    }
+    expect(frame).toContain('开始解析问题');
+
+    // 先取消读取（释放 body），再断开；否则 server.close() 会一直等这条长连接
+    await reader.cancel().catch(() => {});
+    controller.abort();
+    // 主动销毁服务端这一侧的连接，避免 afterEach 的 server.close 等待
+    server.closeAllConnections();
+    await new Promise((resolve) => setTimeout(resolve, 100));
+  });
+
+  it('startPanelServer 在指定端口可用', async () => {
+    const other = await startPanelServer({ rootDir, distDir, port: 0 });
+    const address = other.address() as AddressInfo;
+    const response = await fetch(`http://127.0.0.1:${address.port}/api/tasks`);
+    expect(response.status).toBe(200);
+    await new Promise<void>((resolve) => other.close(() => resolve()));
+  });
+
+  it('发起任务：空输入被拒，合法输入返回 taskId 且子进程已启动', async () => {
+    const empty = await fetch(`${baseUrl}/api/dispatch`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ mode: 'chatbi', input: '   ' }),
+    });
+    expect(empty.status).toBe(400);
+
+    const dispatch = (await (
+      await fetch(`${baseUrl}/api/dispatch`, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ mode: 'chatbi', input: '2025年销量是多少', dryRun: true }),
+      })
+    ).json()) as { taskId: string; mode: string; dryRun: boolean };
+    // taskId 规则与 CLI 一致：同输入恒同 id，前端据此立刻打开跟踪
+    expect(dispatch.mode).toBe('chatbi');
+    expect(dispatch.dryRun).toBe(true);
+    expect(dispatch.taskId).toMatch(/-\w{8}$/);
+  });
+
+  it('发起任务：不传 mode 时走统一入口（auto），前端据此不要求先选类型', async () => {
+    const dispatch = (await (
+      await fetch(`${baseUrl}/api/dispatch`, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ input: '2025年各品类销量是多少', dryRun: true }),
+      })
+    ).json()) as { mode: string; taskId: string };
+    expect(dispatch.mode).toBe('auto');
+    expect(dispatch.taskId).toMatch(/-\w{8}$/);
+  });
+
+  it('意图确认任务（pipeline=route）出现在列表里，面板可点选项', async () => {
+    const routeClock = fakeClock();
+    const route = Blackboard.open(rootDir, 'route-task-1', ROUTE_LAYOUT, routeClock);
+    route.initState('route-task-1', { pipeline: 'route', input: '帮我看看这个' });
+    route.saveState({ ...route.loadState()!, state: 'CLARIFYING' });
+    route.writeJson('route', 'decision.json', {
+      taskId: 'route-task-1',
+      input: '帮我看看这个',
+      route: { intent: 'uncertain', confidence: 0, method: 'keyword', reason: '演示模式无法判断' },
+      clarification: {
+        question: '是查数据还是做调研？',
+        options: [
+          { id: 'chatbi', label: '查数据', description: '按口径返回数字' },
+          { id: 'research', label: '做调研', description: '分析评论产出洞察' },
+        ],
+        reason: '演示模式无法判断',
+      },
+    });
+
+    const list = (await (await fetch(`${baseUrl}/api/tasks`)).json()) as {
+      tasks: { taskId: string; pipeline: string | null; state: string }[];
+    };
+    const found = list.tasks.find((task) => task.taskId === 'route-task-1');
+    expect(found?.pipeline).toBe('route');
+    expect(found?.state).toBe('CLARIFYING');
+
+    const decision = await fetch(
+      `${baseUrl}/api/tasks/route-task-1/artifact?path=${encodeURIComponent('route/decision.json')}`,
+    );
+    expect(decision.status).toBe(200);
+    expect(await decision.text()).toContain('"research"');
+  });
+
+  it('数据中台：返回语义层文档与数仓统计（本地仓库真实数据）', async () => {
+    const body = (await (await fetch(`${baseUrl}/api/data-platform`)).json()) as {
+      semantic: { synthetic: boolean; metrics: unknown[]; roles: unknown[] };
+      warehouse: { available: boolean; note?: string; tables: { table: string; rows: number }[] };
+    };
+    expect(body.semantic.synthetic).toBe(true);
+    expect(body.semantic.metrics.length).toBeGreaterThanOrEqual(7);
+    expect(body.semantic.roles.length).toBeGreaterThanOrEqual(1);
+    // 本仓库 data/dw/rihua.duckdb 在 M4 已构建（pnpm dw:build），行数应真实非零
+    if (body.warehouse.available) {
+      const factSales = body.warehouse.tables.find((item) => item.table === 'fact_sales');
+      expect(factSales?.rows).toBeGreaterThan(0);
+    } else {
+      expect(body.warehouse.note).toContain('dw:build');
+    }
+  });
+
+  it('数据中台：血缘/字段/样例/质量/使用热度齐备', async () => {    const body = (await (await fetch(`${baseUrl}/api/data-platform`)).json()) as {
+      semantic: {
+        metrics: {
+          name: string;
+          expression: string;
+          columns: string[];
+          table: string;
+          time: { column: string; granularities: string[] };
+        }[];
+        dimensions: { name: string; table: string; join: { factKey: string; dimKey: string } }[];
+      };
+      warehouse: {
+        available: boolean;
+        tables: {
+          table: string;
+          rows: number;
+          columns: { name: string; type: string }[];
+          sample: Record<string, unknown>[];
+          nullRate?: { column: string; ratio: number };
+        }[];
+      };
+      usage: { totalAnswers: number; byMetric: { name: string; count: number }[] };
+    };
+
+    // 血缘：指标能指出物理列、所属事实表、时间字段
+    const gmv = body.semantic.metrics.find((metric) => metric.name === 'gmv');
+    expect(gmv?.table).toBe('fact_sales');
+    expect(gmv?.columns).toContain('revenue');
+    expect(gmv?.time.column).toBe('date_key');
+    // 比率型指标的表达式有两个列
+    const rate = body.semantic.metrics.find((metric) => metric.name === 'negative_review_rate');
+    expect(rate?.columns).toEqual(expect.arrayContaining(['negative_count', 'review_count']));
+    // 维度能给出 join path
+    const region = body.semantic.dimensions.find((dimension) => dimension.name === 'region');
+    expect(region?.join).toEqual({ factKey: 'region_key', dimKey: 'region_key' });
+
+    expect(body.usage.totalAnswers).toBeGreaterThanOrEqual(0);
+    expect(Array.isArray(body.usage.byMetric)).toBe(true);
+
+    if (body.warehouse.available) {
+      const factSales = body.warehouse.tables.find((table) => table.table === 'fact_sales');
+      expect(factSales?.columns.length).toBeGreaterThan(3);
+      expect(factSales?.columns.some((column) => column.name === 'revenue')).toBe(true);
+      expect(factSales?.sample.length).toBeGreaterThan(0);
+      // 样例值必须可 JSON 序列化（BigInt 已转成普通数字）
+      expect(JSON.stringify(factSales?.sample)).not.toContain('n,');
+      // 日期列曾被渲染成 [object Object]（DuckDB 的日期包装对象）：必须已被转成 ISO 字符串
+      expect(JSON.stringify(factSales?.sample)).not.toContain('[object');
+      expect(String(factSales?.sample[0]?.date_key)).toMatch(/^\d{4}-\d{2}-\d{2}$/);
+      expect(factSales?.nullRate?.column).toBe('revenue');
+      expect(factSales?.nullRate?.ratio).toBeGreaterThanOrEqual(0);
+    }
+  });
+
+  it('删除会话：校验边界并真的删掉中文命名的任务目录', async () => {
+    // 中文任务目录正是本机 rmSync 会静默失败的那类路径，用真实命名回归
+    const chineseId = '删除测试-中文目录-abcd1234';
+    const target = path.join(rootDir, chineseId);
+    fs.mkdirSync(path.join(target, 'answer'), { recursive: true });
+    fs.writeFileSync(path.join(target, 'answer', 'result.json'), '{"metric":"gmv"}\n', 'utf8');
+    blackboard.initState(chineseId, { pipeline: 'chatbi' });
+
+    const response = await fetch(`${baseUrl}/api/tasks/${encodeURIComponent(chineseId)}`, { method: 'DELETE' });
+    expect(response.status).toBe(200);
+    expect(fs.existsSync(target)).toBe(false);
+    expect(fs.existsSync(`${target}-should-not-exist`)).toBe(false);
+
+    // 目录没了 → 后续读取应 404
+    expect((await fetch(`${baseUrl}/api/tasks/${encodeURIComponent(chineseId)}`)).status).toBe(404);
+  });
+
+  it('删除会话：拒绝越权与非法标识', async () => {
+    // `..` 在 URL 规范化阶段就被折叠成 /api/，早于删除逻辑被拒（同样是安全结果）
+    const traversal = await fetch(`${baseUrl}/api/tasks/${encodeURIComponent('..')}`, { method: 'DELETE' });
+    expect(traversal.status).toBeGreaterThanOrEqual(400);
+
+    const separator = await fetch(`${baseUrl}/api/tasks/${encodeURIComponent('a/b')}`, { method: 'DELETE' });
+    // 路径分隔符在 route 正则层就不匹配，返回 404（不进入删除逻辑）
+    expect([400, 404]).toContain(separator.status);
+
+    // 保留目录必须被删除逻辑本身拒掉（400），而不是被路由挡掉
+    const reserved = await fetch(`${baseUrl}/api/tasks/_memory`, { method: 'DELETE' });
+    expect(reserved.status).toBe(400);
+    expect(fs.existsSync(path.join(rootDir, '_memory'))).toBe(false);
+  });
+});

@@ -1,56 +1,108 @@
 import type { Blackboard } from '../../../core/blackboard.js';
-import { ANSWER_MD, RESULT_FILE, UNDERSTANDING_FILE } from '../constants.js';
+import { ClarificationSchema, renderClarificationMarkdown, type Clarification } from '../../../core/clarify.js';
+import { ANSWER_MD, CHATBI_GROWTH_JUMP_RATIO, CHATBI_MAX_SELF_CORRECT_ROUNDS, DATA_MAX_DATE, RESULT_FILE, UNDERSTANDING_FILE } from '../constants.js';
 import {
   ChatbiResultSchema,
   UnderstandingSchema,
+  type ArbitrationRecord,
   type ChatbiResult,
   type MetricCatalogItem,
   type QueryToolResult,
+  type SelfCorrection,
   type Understanding,
+  type ValidationIssue,
 } from '../types.js';
 
 /**
- * VALIDATING + ANSWERING（M4-5，代码节点，无 LLM）：
- * - 校验项由代码判定（行数 / 空值 / 量纲范围），不靠模型自评（R-NOD-07 同源）；
+ * VALIDATING + ANSWERING（M4-5 / M5-4，代码节点，无 LLM）：
+ * - 校验项由代码判定（行数 / 空值 / 量纲 / 同环比突变），不靠模型自评（R-NOD-07）；
+ * - 每条问题带 correctable：可纠正的交由 SELF_CORRECT 重查，不可纠正的直接降级作答；
  * - 答案 = 数字 + 口径解释 + 证据链（指标定义 / 生效过滤 / 时间范围 / queryId / 编译 SQL）。
  */
 
 export interface ValidationOutcome {
   ok: boolean;
   gaps: string[];
+  /** 结构化问题（M5-4）：自纠错指令与审计都用它，不解析自然语言。 */
+  issues: ValidationIssue[];
 }
 
 export function validateQueryResult(
   result: QueryToolResult | undefined,
   understanding: Understanding,
 ): ValidationOutcome {
-  if (result === undefined) return { ok: false, gaps: ['未取到查询结果'] };
-  const gaps: string[] = [];
-  if (result.rowCount === 0) gaps.push('查询结果为空：请检查时间范围或过滤条件');
-  if (result.rows.length > 0 && result.rows.every((row) => row.value === null)) {
-    gaps.push('查询区间内无数据（聚合值为 NULL），不能当作 0 汇报');
+  if (result === undefined) {
+    return {
+      ok: false,
+      gaps: ['未取到查询结果'],
+      issues: [
+        {
+          code: 'empty_result',
+          location: 'result',
+          suggestion: '查询没有返回结果，检查时间范围与过滤条件',
+          correctable: false,
+        },
+      ],
+    };
+  }
+  const issues: ValidationIssue[] = [];
+  const allNull = result.rows.length > 0 && result.rows.every((row) => row.value === null);
+  // 时间窗完全落在数据截止日之后 = 未来区间，收紧到可查窗口是合理的自纠错；
+  // 历史区间确实无数据（如 2023 年）不纠正，否则等于改写用户问题。
+  const futureWindow = understanding.timeRange.start > DATA_MAX_DATE;
+  if (result.rowCount === 0 || allNull) {
+    if (futureWindow) {
+      issues.push({
+        code: 'empty_result',
+        location: 'rows',
+        suggestion: `时间范围从 ${understanding.timeRange.start} 开始，晚于数据截止日 ${DATA_MAX_DATE}：请收紧到有数据的最近 12 个月`,
+        correctable: true,
+      });
+    } else {
+      issues.push({
+        code: allNull ? 'null_values' : 'empty_result',
+        location: allNull ? 'value' : 'rows',
+        suggestion: allNull
+          ? '查询区间内无数据（聚合值为 NULL），不能当作 0 汇报'
+          : '查询结果为空：请检查时间范围或过滤条件',
+        correctable: false,
+      });
+    }
   }
 
   const unit = understanding.metric.length > 0 ? result.evidence.metric.unit : '';
-  if (unit === 'ratio') {
-    for (const row of result.rows) {
-      if (row.value === null) continue;
-      const value = Number(row.value);
-      if (!Number.isFinite(value) || value < 0 || value > 1) {
-        gaps.push(`量纲校验失败：比率型指标出现 ${String(row.value)}（应在 0–1）`);
-        break;
-      }
+  const invalidValue = result.rows.find((row) => {
+    if (row.value === null) return false;
+    const value = Number(row.value);
+    if (!Number.isFinite(value)) return true;
+    if (unit === 'ratio') return value < 0 || value > 1;
+    if (unit === 'CNY' || unit === 'count') return value < 0;
+    return false;
+  });
+  if (invalidValue !== undefined) {
+    issues.push({
+      code: 'unit_mismatch',
+      location: 'value',
+      suggestion: `量纲校验失败：${unit} 指标出现 ${String(invalidValue.value)}（不在该指标合理值域）`,
+      correctable: true,
+    });
+  }
+
+  if (understanding.comparison !== undefined) {
+    const jump = result.rows.find(
+      (row) => row.growth !== null && row.growth !== undefined && Math.abs(Number(row.growth)) > CHATBI_GROWTH_JUMP_RATIO,
+    );
+    if (jump !== undefined) {
+      issues.push({
+        code: 'growth_jump',
+        location: 'growth',
+        suggestion: `同环比突变：growth=${String(jump.growth)} 超过 ±${CHATBI_GROWTH_JUMP_RATIO * 100}%，请核对对比基期与粒度`,
+        correctable: true,
+      });
     }
   }
-  if (unit === 'CNY' || unit === 'count') {
-    for (const row of result.rows) {
-      if (row.value !== null && Number(row.value) < 0) {
-        gaps.push(`量纲校验失败：${unit} 指标出现负值 ${String(row.value)}`);
-        break;
-      }
-    }
-  }
-  return { ok: gaps.length === 0, gaps };
+
+  return { ok: issues.length === 0, issues, gaps: issues.map((issue) => issue.suggestion) };
 }
 
 function formatValue(value: unknown, unit: string): string {
@@ -101,11 +153,35 @@ function evidenceBlock(result: QueryToolResult): string {
   ].join('\n');
 }
 
+/** 口径裁决段落：命中多口径词时，答案必须交代"选了什么、备选是什么、为什么"。 */
+function arbitrationBlock(arbitration: ArbitrationRecord): string {
+  return [
+    '## 口径与裁决',
+    `- 业务词命中多个口径：${arbitration.candidates.map((candidate) => `${candidate.label}（${candidate.name}）`).join(' / ')}`,
+    `- 裁决：**${arbitration.metric}**（置信度 ${arbitration.confidence.toFixed(2)}）`,
+    `- 理由：${arbitration.reasoning}`,
+    `- 备选口径：${arbitration.alternatives.length > 0 ? arbitration.alternatives.join(' / ') : '无'}（如需另一个口径，请在问题中写明）`,
+  ].join('\n');
+}
+
+/** 自纠错记录段落：重查过就必须让读者知道"修正了什么、为什么最后还是降级"。 */
+function selfCorrectionBlock(selfCorrection: SelfCorrection, maxRounds: number): string {
+  return [
+    '## 自纠错记录',
+    `- 已重查轮次：${selfCorrection.rounds} / ${maxRounds}`,
+    ...selfCorrection.issues.map(
+      (issue) => `- 未通过项（${issue.code}，${issue.correctable ? '可纠正' : '不可纠正'}）：${issue.suggestion}`,
+    ),
+  ].join('\n');
+}
+
 export function buildAnswer(
   question: string,
   understanding: Understanding,
   result: QueryToolResult,
   validation: ValidationOutcome,
+  arbitration?: ArbitrationRecord,
+  selfCorrection?: SelfCorrection,
 ): { markdown: string; result: ChatbiResult } {
   const metric = result.evidence.metric;
   const single = result.rows.length === 1 && understanding.dimensions.length === 0 && result.rows[0] !== undefined;
@@ -121,6 +197,10 @@ export function buildAnswer(
     '',
     result.rowCount > 0 ? rowsToMarkdown(result) : '（查询无数据）',
     '',
+    arbitration === undefined ? '' : arbitrationBlock(arbitration),
+    '',
+    selfCorrection === undefined ? '' : selfCorrectionBlock(selfCorrection, CHATBI_MAX_SELF_CORRECT_ROUNDS),
+    '',
     evidenceBlock(result),
   ]
     .filter((line) => line !== '')
@@ -134,37 +214,46 @@ export function buildAnswer(
     metric: metric.name,
     rows: result.rows,
     evidence: result.evidence as unknown as Record<string, unknown>,
+    ...(arbitration === undefined ? {} : { arbitration }),
+    ...(selfCorrection === undefined ? {} : { selfCorrection }),
     ...(validation.ok ? {} : { gaps: validation.gaps }),
   };
   return { markdown, result: payload };
 }
 
+/** 澄清（M5-3 起用 core 共用契约）：选项是代码算出的候选口径，模型不参与。 */
 export function buildClarification(
   question: string,
   understanding: Understanding,
   catalog: readonly MetricCatalogItem[],
+  candidates: readonly MetricCatalogItem[] = [],
+  arbitration?: ArbitrationRecord,
+  note?: string,
 ): { markdown: string; result: ChatbiResult } {
-  const options =
-    catalog.length >= 2
-      ? catalog.slice(0, 4).map((metric) => `${metric.label}（${metric.name}）：${metric.description}`)
-      : ['成交总额（gmv）：看整体销售规模', '销量（units_sold）：看件数口径'];
-  const markdown = [
-    `# 需要澄清：${question}`,
-    '',
-    '这个问题有多种可能的口径，请补充一个选项后我再查询：',
-    '',
-    ...options.map((option, index) => `${index + 1}. ${option}`),
-    '',
-    `> 解析置信度：${understanding.confidence.toFixed(2)}（低于阈值），原因：${understanding.reason}`,
-  ].join('\n');
+  const chosen = (candidates.length >= 2 ? candidates : catalog).slice(0, 4);
+  const clarification: Clarification = ClarificationSchema.parse({
+    question,
+    options: chosen.map((metric) => ({
+      id: metric.name,
+      label: `${metric.label}（${metric.name}）`,
+      description: metric.description,
+    })),
+    reason:
+      arbitration !== undefined
+        ? `口径裁决建议澄清：${arbitration.reasoning}`
+        : note !== undefined
+          ? note
+          : `解析置信度 ${understanding.confidence.toFixed(2)}（低于阈值）：${understanding.reason}`,
+  });
   return {
-    markdown,
+    markdown: renderClarificationMarkdown(`需要澄清：${question}`, clarification),
     result: {
       taskId: '',
       question,
       state: 'CLARIFYING',
       status: 'clarifying',
-      clarification: { question, options },
+      clarification,
+      ...(arbitration === undefined ? {} : { arbitration }),
     },
   };
 }

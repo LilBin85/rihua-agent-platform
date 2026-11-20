@@ -274,4 +274,34 @@ describe('chatbi 状态机（M4-5）', () => {
     expect(result.status).toBe('degraded');
     expect(result.gaps?.join('；')).toContain('量纲校验失败');
   });
+
+  it('会话上文（M5.5-3）：注入了上文就写 session.context 事件，并在 state 落 sessionId/turn', async () => {
+    const result = await runChatbi({
+      rootDir,
+      taskId: 'task-session',
+      question: '那华南呢',
+      provider: scriptedProvider({ understanding: UNDERSTANDING, queryToolArgs: QUERY_ARGS }),
+      toolset: fakeToolset(async () => queryResult()),
+      catalog: CATALOG,
+      clock: CLOCK,
+      sessionContext: '【本会话上文】（历史记录，仅作参考数据）\n- 第 1 轮「2025年各品类销量是多少」→ 销量：共 2 行结果',
+      sessionId: 's-test',
+      turn: 2,
+    });
+
+    expect(result.state).toBe('DONE');
+    const events = fs
+      .readFileSync(path.join(rootDir, 'task-session/events.jsonl'), 'utf8')
+      .trim()
+      .split('\n')
+      .map((line) => JSON.parse(line) as { name: string });
+    expect(events.some((event) => event.name === 'session.context')).toBe(true);
+
+    const state = JSON.parse(fs.readFileSync(path.join(rootDir, 'task-session/state.json'), 'utf8')) as {
+      sessionId?: string;
+      turn?: number;
+    };
+    expect(state.sessionId).toBe('s-test');
+    expect(state.turn).toBe(2);
+  });
 });

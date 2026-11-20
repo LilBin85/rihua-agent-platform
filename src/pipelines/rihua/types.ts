@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { ClarificationSchema, type Clarification } from '../../core/clarify.js';
 import { PlanBudgetSchema, ReviewIssueSchema, ReviewVerdictSchema } from '../../core/types.js';
 
 /**
@@ -71,6 +72,8 @@ export const RiHuaStateNameSchema = z.enum([
   'REVIEWING',
   'REWORK',
   'FINALIZING',
+  /** M5-2：命题不足以定位品类，出选项澄清后终止（终态）。 */
+  'CLARIFYING',
   'DONE',
   'FAILED',
   'CANCELLED',
@@ -104,6 +107,18 @@ export const ResearchPlanSchema = z.object({
   priorFindings: z.array(PriorFindingSchema).max(5).optional(),
 });
 export type ResearchPlan = z.infer<typeof ResearchPlanSchema>;
+
+/**
+ * M5-2：PLANNING 节点的两种合法产出——研究计划，或"命题不足以定位品类"的澄清请求。
+ * 两种形态共用 `plan.json`（checkpoint / 幂等键 / 续跑语义不变，只多一个分支）。
+ */
+export const PlanNodeOutputSchema = z.union([ResearchPlanSchema, ClarificationSchema]);
+export type PlanNodeOutput = z.infer<typeof PlanNodeOutputSchema>;
+
+/** 判别函数：澄清与计划字段无重叠，safeParse 即可，不需要额外判别键。 */
+export function isClarification(value: unknown): value is Clarification {
+  return ClarificationSchema.safeParse(value).success;
+}
 
 /** 架构 §6.1：list_reviews 的返回单元，带 sourceId 供溯源。 */
 export const ReviewSchema = z.object({

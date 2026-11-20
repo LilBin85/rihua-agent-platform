@@ -38,6 +38,9 @@ metrics:
   - name: gmv
     label: 成交总额
     description: 指定时间与维度范围内，所有订单的成交金额合计（单位：元）。
+    # aliases：业务口语里指向该口径的说法（M5-3）。同一说法出现在多个指标上即为"多口径词"，
+    # 由代码算候选、模型在候选内裁决；口径真源仍是本 YAML，不进 prompt。
+    aliases: [成交额, 销售额, 营收, GMV, 卖了多少钱, 卖了多少]
     certified: true
     table: fact_sales
     expression: SUM(f.revenue)
@@ -48,6 +51,7 @@ metrics:
   - name: units_sold
     label: 销量
     description: 售出件数合计（单位：件）。
+    aliases: [销量, 件数, 售出, 卖了多少]
     certified: true
     table: fact_sales
     expression: SUM(f.units)
@@ -58,6 +62,7 @@ metrics:
   - name: order_count
     label: 订单量
     description: 订单数合计（单位：单）。
+    aliases: [订单量, 订单数, 单量]
     certified: true
     table: fact_sales
     expression: SUM(f.order_count)
@@ -68,6 +73,7 @@ metrics:
   - name: avg_order_value
     label: 客单价
     description: 成交总额 ÷ 订单量，衡量每单平均金额（单位：元）。
+    aliases: [客单价, 平均每单, 每单金额]
     certified: true
     table: fact_sales
     expression: SUM(f.revenue) / NULLIF(SUM(f.order_count), 0)
@@ -78,6 +84,7 @@ metrics:
   - name: review_count
     label: 评论数
     description: 评论条数合计（单位：条）。
+    aliases: [评论数, 评价数, 评论量]
     certified: true
     table: fact_reviews
     expression: SUM(f.review_count)
@@ -88,6 +95,7 @@ metrics:
   - name: negative_review_rate
     label: 差评率
     description: 差评数 ÷ 评论数（差评定义为 1–2 星），0–1 之间的比率。
+    aliases: [差评率, 差评占比, 负面率]
     certified: true
     table: fact_reviews
     expression: SUM(f.negative_count) / NULLIF(SUM(f.review_count), 0)
@@ -98,6 +106,7 @@ metrics:
   - name: rating_avg
     label: 平均评分
     description: 星级总分 ÷ 评论数，1–5 分。
+    aliases: [平均评分, 评分, 星级]
     certified: true
     table: fact_reviews
     expression: SUM(f.rating_sum) / NULLIF(SUM(f.review_count), 0)

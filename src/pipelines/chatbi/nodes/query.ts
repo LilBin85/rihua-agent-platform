@@ -77,6 +77,8 @@ export interface QueryAgentOptions {
   clock: Clock;
   question: string;
   understanding: Understanding;
+  /** M5-4：上一轮代码校验未通过时的结构化纠正指令（≤3 轮，由状态机传入）。 */
+  correction?: { round: number; issues: { code: string; suggestion: string }[] };
 }
 
 export interface QueryAgentResult {
@@ -124,6 +126,12 @@ export async function runQueryAgent(options: QueryAgentOptions): Promise<QueryAg
       content: [
         `用户问题：${options.question}`,
         `已解析请求（必须优先使用）：${JSON.stringify(options.understanding)}`,
+        ...(options.correction === undefined
+          ? []
+          : [
+              `自纠错第 ${options.correction.round} 轮：上一轮结果未通过代码校验，必须按以下问题修正查询后重查（不要重复同样的请求）：`,
+              ...options.correction.issues.map((issue) => `- [${issue.code}] ${issue.suggestion}`),
+            ]),
         '请调用语义层工具取数；拿到非空结果后停止。',
       ].join('\n'),
       timestamp: clock.now(),

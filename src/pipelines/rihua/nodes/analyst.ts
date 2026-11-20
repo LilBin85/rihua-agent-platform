@@ -1,5 +1,17 @@
 import { z } from 'zod';
-import { CLUSTERS_FILE, INSIGHTS_FILE, PLAN_FILE, REVIEWS_FILE } from '../constants.js';
+import {
+  CLUSTERS_FILE,
+  INSIGHTS_FILE,
+  MARKET_FILE,
+  PLAN_FILE,
+  REVIEWS_FILE,
+} from '../constants.js';
+import {
+  collectMarketSnapshot,
+  renderMarketMarkdown,
+  renderMarketPromptBlock,
+  type MarketQuery,
+} from '../market.js';
 import { runLlmNode } from '../../../core/llm-node.js';
 import { applySkills } from '../skills.js';
 import type { LlmProvider, ModelTier } from '../models.js';
@@ -288,7 +300,13 @@ function buildInsightsSchema(knownIds: ReadonlySet<string>): z.ZodType<Insights>
 }
 
 /** 只给聚类摘要，不喂原始评论全文（架构 §5.2）。 */
-function buildPrompt(topic: string, plan: ResearchPlan, clusters: readonly Cluster[]): string {
+function buildPrompt(
+  topic: string,
+  plan: ResearchPlan,
+  clusters: readonly Cluster[],
+  marketBlock: string,
+  sessionContext?: string,
+): string {
   const summaries = clusters.map((cluster) => ({
     clusterId: cluster.clusterId,
     size: cluster.size,
@@ -306,9 +324,13 @@ function buildPrompt(topic: string, plan: ResearchPlan, clusters: readonly Clust
     `评论总数 ${total} 条，代码聚类为 ${clusters.length} 类。`,
     '聚类摘要（代码产出；representativeSourceIds 可直接引用，不得编造）：',
     JSON.stringify(summaries),
+    marketBlock,
+    sessionContext === undefined ? '' : sessionContext,
     '请输出 summary 与 insights：每条洞察至少引用 1 个上面出现过的 representativeSourceIds。',
     '输出长度硬约束：insights 控制在 4-6 条；每条 statement ≤100 字，只给结论与依据，不要展开 RICE 计算过程或重复聚类统计；summary ≤200 字。',
-  ].join('\n');
+  ]
+    .filter((line) => line.length > 0)
+    .join('\n');
 }
 
 const ANALYST_SYSTEM_PROMPT = [
@@ -333,6 +355,7 @@ function renderInsights(
   output: AnalystOutput,
   status: 'ok' | 'degraded',
   gaps: readonly string[],
+  marketMarkdown = '',
 ): string {
   const total = output.clusters.reduce((sum, cluster) => sum + cluster.size, 0);
   const lines: string[] = [
@@ -356,6 +379,9 @@ function renderInsights(
     }
     lines.push('');
   }
+
+  // M5.5-1：数据中台事实单独成段（数字由语义层产出，不经模型）
+  if (marketMarkdown.length > 0) lines.push(marketMarkdown);
 
   if (gaps.length > 0) {
     lines.push('## 缺口清单', '');
@@ -381,6 +407,35 @@ function readReviews(ctx: NodeContext): { reviews: Review[]; invalidCount: numbe
 
 export interface AnalystNodeOptions {
   provider: LlmProvider;
+  /**
+   * M5.5-1：数据中台取数（装配层注入 mcp-dw 适配；缺省 = 本任务不接数据中台）。
+   * 为什么在 Analyst 而不是 Scout：调研要的是"已认证口径的事实"，不是自由取数；
+   * 一次固定指标集比给 agent 加一个取数工具更省轮次、更可复现（R-SIM-01 三问）。
+   */
+  market?: MarketQuery;
+}
+
+/** 每次指标查询记一行 tool 账（R-BUD-01：LLM 与工具调用都要入账）。 */
+function withLedger(query: MarketQuery, ctx: NodeContext): MarketQuery {
+  return {
+    async queryMetric(input) {
+      const reservation = ctx.ledger.reserve({
+        node: 'analyst',
+        type: 'tool',
+        name: `market.${input.metric}`,
+        tokens: 0,
+        costCNY: 0,
+      });
+      try {
+        const result = await query.queryMetric(input);
+        ctx.ledger.commit(reservation);
+        return result;
+      } catch (error) {
+        ctx.ledger.rollback(reservation);
+        throw error;
+      }
+    },
+  };
 }
 
 export function createAnalystNode(options: AnalystNodeOptions): NodeDefinition {
@@ -404,6 +459,9 @@ export function createAnalystNode(options: AnalystNodeOptions): NodeDefinition {
       // 空数据：不调用模型，产出带缺口声明的可用产物（R-ERR-04）
       if (clusters.length === 0) {
         gaps.push('raw/reviews.jsonl 为空：Analyst 未调用模型，insights.md 仅含缺口声明');
+        if (options.market !== undefined) {
+          gaps.push('数据中台：无评论聚类结果，本次未发起指标查询');
+        }
         const data: AnalystOutput = {
           clusters: [],
           insights: {
@@ -422,6 +480,22 @@ export function createAnalystNode(options: AnalystNodeOptions): NodeDefinition {
       }
 
       const plan = ResearchPlanSchema.parse(ctx.blackboard.readJsonOf('plan', PLAN_FILE));
+
+      // M5.5-1：数据中台事实（单指标失败只记缺口，不阻断调研）
+      let marketMarkdown = '';
+      let marketBlock = '';
+      if (options.market !== undefined) {
+        const snapshot = await collectMarketSnapshot(
+          withLedger(options.market, ctx),
+          plan.scope.category,
+          ctx.clock,
+        );
+        ctx.blackboard.writeJson('analyst', MARKET_FILE, snapshot);
+        marketMarkdown = renderMarketMarkdown(snapshot);
+        marketBlock = renderMarketPromptBlock(snapshot);
+        gaps.push(...snapshot.gaps.map((gap) => `数据中台：${gap}`));
+      }
+
       const knownIds = new Set(reviews.map((review) => review.sourceId));
       const output = await runLlmNode<Insights>({
         node: 'analyst',
@@ -430,7 +504,7 @@ export function createAnalystNode(options: AnalystNodeOptions): NodeDefinition {
         clock: ctx.clock,
         tier: ANALYST_TIER,
         system,
-        prompt: buildPrompt(ctx.topic, plan, clusters),
+        prompt: buildPrompt(ctx.topic, plan, clusters, marketBlock, ctx.sessionContext),
         schema: buildInsightsSchema(knownIds),
       });
 
@@ -448,7 +522,7 @@ export function createAnalystNode(options: AnalystNodeOptions): NodeDefinition {
         ctx.blackboard.writeFile(
           'analyst',
           INSIGHTS_FILE,
-          renderInsights(ctx.topic, data, 'degraded', failedGaps),
+          renderInsights(ctx.topic, data, 'degraded', failedGaps, marketMarkdown),
         );
         return {
           node: 'analyst',
@@ -467,7 +541,7 @@ export function createAnalystNode(options: AnalystNodeOptions): NodeDefinition {
       ctx.blackboard.writeFile(
         'analyst',
         INSIGHTS_FILE,
-        renderInsights(ctx.topic, data, degraded ? 'degraded' : 'ok', nodeGaps),
+        renderInsights(ctx.topic, data, degraded ? 'degraded' : 'ok', nodeGaps, marketMarkdown),
       );
       return {
         node: 'analyst',

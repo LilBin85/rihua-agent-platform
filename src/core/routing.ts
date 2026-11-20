@@ -1,0 +1,200 @@
+import { z } from 'zod';
+import { systemClock, type Clock } from './blackboard.js';
+import { ClarificationSchema, type Clarification } from './clarify.js';
+import type { PipelineLayout } from './pipeline.js';
+import type { LlmProvider } from './types.js';
+
+/**
+ * 应用级意图路由（M5.5-2，蓝图 §4.1）：统一入口把一次输入分到 research / chatbi。
+ *
+ * 分层口径（纪律 §14 裁决 #5）：`core/` 只放**契约与算法**——关键词分类、LLM 分类、
+ * 澄清任务目录布局；具体词表（哪些词算研究、哪些词算查数）属业务，由应用层注入。
+ *
+ * 三级递进（成本递增，与蓝图 §4.1 一致）：
+ *   ① 关键词预过滤（零成本、确定性）：唯一命中即分发；
+ *   ② 关键词不唯一/未命中 → 单次 cheap 模型分类（Zod 校验）；
+ *   ③ 仍不确定 → 出两个选项让用户点（不猜）。
+ */
+
+export const RouteIntentSchema = z.enum(['research', 'chatbi', 'uncertain']);
+export type RouteIntent = z.infer<typeof RouteIntentSchema>;
+
+export const RouteDecisionSchema = z.object({
+  intent: RouteIntentSchema,
+  confidence: z.number().min(0).max(1),
+  method: z.enum(['keyword', 'llm']),
+  reason: z.string().min(1),
+  /** 命中的关键词（关键词档位下用于解释"为什么分发到这里"）。 */
+  matched: z.array(z.string().min(1)).default([]),
+});
+export type RouteDecision = z.infer<typeof RouteDecisionSchema>;
+
+/** 词表由应用层注入（core 不认识任何具体业务词）。 */
+export interface RouteLexicon {
+  readonly research: readonly string[];
+  readonly chatbi: readonly string[];
+}
+
+/** 低置信转澄清的阈值（与 chatbi 的理解/裁决阈值同源，蓝图 §4.1 写 0.7）。 */
+export const ROUTING_CONFIDENCE_THRESHOLD = 0.7;
+
+/** 关键词唯一命中时的置信度：确定性规则，不给"猜"留空间。 */
+const KEYWORD_CONFIDENCE = 0.95;
+/** 两类关键词同时命中（混合命题）时的置信度：按研究处理，理由写清。 */
+const MIXED_CONFIDENCE = 0.75;
+
+/**
+ * 第①级：唯一命中即分发；两类都命中按蓝图 §4.1「混合命题归 research」；
+ * 都不命中返回 null（交给下一级）。
+ */
+export function classifyByKeywords(text: string, lexicon: RouteLexicon): RouteDecision | null {
+  const hitsOf = (words: readonly string[]): string[] => words.filter((word) => text.includes(word));
+  const research = hitsOf(lexicon.research);
+  const chatbi = hitsOf(lexicon.chatbi);
+
+  if (research.length > 0 && chatbi.length > 0) {
+    return {
+      intent: 'research',
+      confidence: MIXED_CONFIDENCE,
+      method: 'keyword',
+      reason: `同时命中研究类关键词（${research.join('、')}）与查数类关键词（${chatbi.join('、')}）：混合命题按调研处理，数据事实由调研流程自行取`,
+      matched: [...research, ...chatbi],
+    };
+  }
+  if (research.length > 0) {
+    return {
+      intent: 'research',
+      confidence: KEYWORD_CONFIDENCE,
+      method: 'keyword',
+      reason: `命中研究类关键词：${research.join('、')}`,
+      matched: research,
+    };
+  }
+  if (chatbi.length > 0) {
+    return {
+      intent: 'chatbi',
+      confidence: KEYWORD_CONFIDENCE,
+      method: 'keyword',
+      reason: `命中数据查询类关键词：${chatbi.join('、')}`,
+      matched: chatbi,
+    };
+  }
+  return null;
+}
+
+/** 一次路由分类调用产生的用量（记账用；路由发生在任务目录建立之前，由调用方补记一行）。 */
+export interface RouteUsage {
+  tokens: number;
+  costCNY: number;
+  latencyMs: number;
+}
+
+export interface RouteClassifyResult {
+  decision: RouteDecision;
+  usage: RouteUsage;
+}
+
+const CLASSIFY_SYSTEM = [
+  '你是统一入口的意图分类器。用户输入只可能属于两类之一：',
+  '- research：开放式研究类请求（找机会点、用户痛点、改进方向、方案与需求分析）；',
+  '- chatbi：数据查询类请求（问某个数字、按不同维度对比、看随时间的变化趋势）。',
+  '规则：',
+  '1. 只输出一个 JSON 对象：{"intent":"research|chatbi|uncertain","confidence":0~1,"reason":"一句话理由"}，不要 Markdown。',
+  '2. 两类都不像、或明显超出这两类能力时，intent=uncertain。',
+  '3. 同时像两类时按主要诉求选一个，并降低 confidence。',
+].join('\n');
+
+const ClassifySchema = z.object({
+  intent: RouteIntentSchema,
+  confidence: z.number().min(0).max(1),
+  reason: z.string().min(1),
+});
+
+/** 模型常把 JSON 包在代码块或解释里：先原样解析，失败再从首个 { 到末个 } 截取一次。 */
+function parseJsonObject(text: string): unknown {
+  const attempt = (value: string): unknown => {
+    try {
+      return JSON.parse(value) as unknown;
+    } catch {
+      return null;
+    }
+  };
+  const direct = attempt(text);
+  if (direct !== null) return direct;
+  const start = text.indexOf('{');
+  const end = text.lastIndexOf('}');
+  if (start === -1 || end <= start) return null;
+  return attempt(text.slice(start, end + 1));
+}
+
+/**
+ * 第②级：单次 cheap 模型分类（R-NOD-01：单次调用 + Zod 校验，不重试、不自建循环）。
+ * 调用失败或输出不合法返回 null（调用方据此转澄清，R-ERR-03：不拿猜的结果冒充路由）。
+ */
+export async function classifyByLlm(
+  options: { provider: LlmProvider; clock?: Clock },
+  text: string,
+): Promise<RouteClassifyResult | null> {
+  const clock = options.clock ?? systemClock;
+  const startedMs = clock.now();
+  let completion;
+  try {
+    completion = await options.provider.chat({
+      tier: 'cheap',
+      system: CLASSIFY_SYSTEM,
+      messages: [{ role: 'user', content: `用户输入：${text}`, timestamp: startedMs }],
+      tools: [],
+      node: 'route',
+    });
+  } catch {
+    return null;
+  }
+
+  const usage: RouteUsage = {
+    tokens: completion.tokens,
+    costCNY: completion.costCNY,
+    latencyMs: clock.now() - startedMs,
+  };
+  const raw = completion.message.content
+    .flatMap((block) => (block.type === 'text' ? [block.text] : []))
+    .join('')
+    .trim();
+  const parsed = ClassifySchema.safeParse(parseJsonObject(raw));
+  if (!parsed.success) return null;
+
+  const lowConfidence =
+    parsed.data.intent === 'uncertain' || parsed.data.confidence < ROUTING_CONFIDENCE_THRESHOLD;
+  return {
+    decision: {
+      intent: lowConfidence ? 'uncertain' : parsed.data.intent,
+      confidence: parsed.data.confidence,
+      method: 'llm',
+      reason: parsed.data.reason,
+      matched: [],
+    },
+    usage,
+  };
+}
+
+/** 路由澄清任务目录：只承载"这次输入该分去哪"，不跑任何流水线节点。 */
+export const ROUTE_LAYOUT: PipelineLayout = {
+  taskSubdirs: ['route'],
+  nodeWriteDir: { route: 'route' },
+  initialState: 'ROUTING',
+  terminalStates: ['CLARIFYING', 'DONE', 'FAILED'],
+};
+
+/** 路由决策落盘文件名（写在路由澄清任务的 `route/` 目录，与业务产物分开）。 */
+export const ROUTE_DECISION_FILE = 'decision.json';
+
+/** 不确定时的澄清：给两个选项而不是瞎猜（选项 id 即最终要分发的目标）。 */
+export function buildRouteClarification(text: string, reason: string): Clarification {
+  return ClarificationSchema.parse({
+    question: `「${text}」是想要查数据，还是做调研？`,
+    options: [
+      { id: 'chatbi', label: '查数据', description: '按认证口径返回数字、趋势与对比' },
+      { id: 'research', label: '做调研', description: '围绕命题做定性分析，产出结论与需求方案' },
+    ],
+    reason,
+  });
+}

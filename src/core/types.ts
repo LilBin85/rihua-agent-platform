@@ -129,6 +129,22 @@ export const NodeCheckpointSchema = z.object({
   issues: z.array(ReviewIssueSchema).optional(),
 });
 
+/** 节点预算表在 state.json 里的落盘形态（M5-1：面板据此显示预算余量，R-TYP-06 只增不改）。 */
+export const BudgetTableSchema = z.record(NodeNameSchema, BudgetSchema);
+
+/**
+ * M5.5-2 新增：统一入口的路由结论（自动分发时存在）。
+ * 这里只约束"有一个路由结论"，具体意图词汇属应用层（core 不认识 research/chatbi）。
+ */
+export const RouteRecordSchema = z.object({
+  intent: z.string().min(1),
+  confidence: z.number().min(0).max(1),
+  method: z.string().min(1),
+  reason: z.string().min(1),
+  matched: z.array(z.string()).optional(),
+});
+export type RouteRecord = z.infer<typeof RouteRecordSchema>;
+
 /** 架构 §8.1：state.json = 当前状态 + 各节点 checkpoint。 */
 export const TaskStateSchema = z.object({
   taskId: z.string().min(1),
@@ -144,6 +160,17 @@ export const TaskStateSchema = z.object({
   gaps: z.array(z.string()).optional(),
   /** M2-6 新增：上一轮评审的结构化返工指令（Designer 返工时消费）。 */
   issues: z.array(ReviewIssueSchema).optional(),
+  /** M5-1 新增：任务所属流水线（观测面板按此分栏；旧任务缺省视为未标注）。 */
+  pipeline: z.string().min(1).optional(),
+  /** M5-1 新增：任务输入描述（rihua 为命题、chatbi 为问题），面板显示"节点输入"用。 */
+  input: z.string().min(1).optional(),
+  /** M5-1 新增：本任务生效的节点预算表（面板显示"预算余量"的数据源）。 */
+  budgets: BudgetTableSchema.optional(),
+  /** M5.5-2 新增：统一入口的路由结论（自动分发时存在，面板据此展示"为什么分发到这里"）。 */
+  route: RouteRecordSchema.optional(),
+  /** M5.5-3 新增：会话 id 与轮次（单会话短期记忆；缺省视为独立单轮任务）。 */
+  sessionId: z.string().min(1).optional(),
+  turn: z.number().int().positive().optional(),
 });
 export type TaskState = z.infer<typeof TaskStateSchema>;
 
@@ -165,6 +192,12 @@ export const EventNameSchema = z.enum([
   'node.reused',
   'budget.warning',
   'context.compacted',
+  /** M5-3 新增（只增不改）：口径裁决建议落盘后发一条，面板时间线可见裁决理由。 */
+  'caliber.arbitrated',
+  /** M5.5-2 新增：统一入口的路由决策（面板说明"为什么分发到这条流水线"）。 */
+  'route.decided',
+  /** M5.5-3 新增：本轮注入了会话上文（面板可见"带上了上一轮"）。 */
+  'session.context',
 ]);
 export const EventSchema = z.object({
   v: z.literal(1),

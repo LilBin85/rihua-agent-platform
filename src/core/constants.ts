@@ -29,6 +29,13 @@ export const SCOPE_MAX_ITEMS = 3;
 export const SCOUT_CONTEXT_MAX_TOKENS = 32_000;
 export const SCOUT_COMPACT_KEEP_TURNS = 2;
 
+/**
+ * M5.5-3 会话上下文上限：最近 3 轮、注入块总字符 1200。
+ * 3 轮够覆盖"追问 + 再追问"，再多就会把当轮输入挤出注意力（蓝图 §3.5 的上下文预算口径）。
+ */
+export const SESSION_MAX_TURNS = 3;
+export const SESSION_MAX_CHARS = 1_200;
+
 export const STATE_FILE = 'state.json';
 export const LEDGER_FILE = 'ledger.jsonl';
 /** 事件日志（纪律 §14 裁决 #10）：与账本分文件，保证 ledger 行数 == 调用次数。 */

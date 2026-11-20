@@ -13,6 +13,7 @@
     "test": "vitest run",
     "lint": "eslint .",
     "dev": "tsx src/index.ts",
+    "ask": "tsx src/index.ts",
     "mcp:rihua-data": "tsx src/mcp/rihua-data/server.ts",
     "mcp:dw": "tsx src/mcp/dw/server.ts",
     "dw:build": "tsx src/mcp/dw/build-db.ts",
@@ -20,7 +21,9 @@
     "memory:list": "tsx src/pipelines/rihua/memory/cli.ts",
     "eval:compare": "tsx evals/compare.ts",
     "eval:memory": "tsx evals/memory-compare.ts",
-    "eval:chatbi": "tsx evals/chatbi/run.ts"
+    "eval:chatbi": "tsx evals/chatbi/run.ts",
+    "panel": "tsx src/panel/server.ts",
+    "panel:build": "vite build --config src/panel/vite.config.ts"
   },
   "dependencies": {
     "@duckdb/node-api": "2.0.0-r.1",
@@ -29,18 +32,24 @@
     "@earendil-works/pi-coding-agent": "1.5.2",
     "@earendil-works/pi-mcp": "1.5.2",
     "@modelcontextprotocol/sdk": "1.32.2",
+    "react": "19.3.1",
+    "react-dom": "19.3.1",
     "yaml": "^2.9.1",
     "zod": "4.6.7"
   },
   "devDependencies": {
     "@eslint/js": "10.0.1",
     "@types/node": "26.6.6",
+    "@types/react": "19.3.0",
+    "@types/react-dom": "19.3.0",
     "@typescript/native": "npm:typescript@7.0.2",
+    "@vitejs/plugin-react": "6.3.0",
     "eslint": "10.15.0",
     "globals": "17.14.0",
     "tsx": "4.23.15",
     "typescript": "npm:@typescript/typescript6@6.0.2",
     "typescript-eslint": "8.73.0",
+    "vite": "8.3.8",
     "vitest": "5.1.0"
   }
 }

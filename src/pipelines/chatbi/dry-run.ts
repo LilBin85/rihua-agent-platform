@@ -1,5 +1,7 @@
 import type { AssistantMessage, Message, ToolCall } from '@earendil-works/pi-ai';
 import type { LlmProvider } from '../../core/types.js';
+import { parseSessionFacts } from '../../core/session.js';
+import { candidateMetrics, ruleArbitrate } from './arbitrate.js';
 import { DATA_MAX_DATE } from './constants.js';
 import type { MetricCatalogItem } from './types.js';
 
@@ -93,11 +95,74 @@ function timeRangeOf(question: string): { start: string; end: string } {
   return { start: '2025-01-01', end: DATA_MAX_DATE };
 }
 
-export function dryRunUnderstanding(question: string): DryRunUnderstanding {
+/** 从会话要点里继承上一轮口径（M5.5-3）：问题本身没提指标时才用，属"追问"场景。 */
+function inheritedUnderstanding(
+  question: string,
+  facts: Record<string, string | number>,
+): DryRunUnderstanding | null {
+  const metric = typeof facts.metric === 'string' ? facts.metric : '';
+  if (!METRIC_KEYWORDS.some((candidate) => candidate.name === metric)) return null;
+
+  const dimensions =
+    typeof facts.dimensions === 'string'
+      ? facts.dimensions.split(',').map((item) => item.trim()).filter((item) => item.length > 0)
+      : [];
+  const granularity =
+    typeof facts.granularity === 'string' &&
+    ['day', 'month', 'quarter', 'year'].includes(facts.granularity)
+      ? (facts.granularity as DryRunUnderstanding['granularity'])
+      : undefined;
+  const timeRangeMatch =
+    typeof facts.timeRange === 'string' ? /^(\d{4}-\d{2}-\d{2})~(\d{4}-\d{2}-\d{2})$/.exec(facts.timeRange) : null;
+  const timeRange =
+    timeRangeMatch === null
+      ? timeRangeOf(question)
+      : { start: timeRangeMatch[1] ?? '', end: timeRangeMatch[2] ?? '' };
+
+  const inherited: { dimension: string; values: string[] }[] =
+    typeof facts.filters === 'string'
+      ? facts.filters
+          .split(';')
+          .flatMap((item) => {
+            const [dimension, values] = item.split('=');
+            if (dimension === undefined || values === undefined) return [];
+            return [{ dimension, values: values.split('/').filter((value) => value.length > 0) }];
+          })
+      : [];
+
+  // 问题里明确提到的取值覆盖同一维度（"那华南呢" = 换区域，其余沿用）
+  const overrides: { dimension: string; values: string[] }[] = [];
+  const category = CATEGORY_VALUES.find((value) => question.includes(value));
+  const region = REGION_VALUES.find((value) => question.includes(value));
+  const channel = CHANNEL_VALUES.find((value) => question.includes(value));
+  if (category !== undefined) overrides.push({ dimension: 'category', values: [category] });
+  if (region !== undefined) overrides.push({ dimension: 'region', values: [region] });
+  if (channel !== undefined) overrides.push({ dimension: 'channel', values: [channel] });
+
+  const filters = [...inherited.filter((item) => !overrides.some((next) => next.dimension === item.dimension)), ...overrides];
+
+  return {
+    intent: 'answer',
+    metric,
+    dimensions,
+    ...(granularity === undefined ? {} : { granularity }),
+    timeRange,
+    filters,
+    confidence: 0.9,
+    reason: `[dry-run] 沿用上文口径（指标 ${metric}），并按问题更新过滤条件`,
+  };
+}
+
+export function dryRunUnderstanding(
+  question: string,
+  sessionFacts: Record<string, string | number> = {},
+): DryRunUnderstanding {
   const metric = METRIC_KEYWORDS.find((candidate) =>
     candidate.keywords.some((keyword) => question.includes(keyword)),
   );
   if (metric === undefined) {
+    const inherited = inheritedUnderstanding(question, sessionFacts);
+    if (inherited !== null) return inherited;
     return {
       intent: 'clarify',
       metric: '',
@@ -108,7 +173,6 @@ export function dryRunUnderstanding(question: string): DryRunUnderstanding {
       reason: '[dry-run] 问题中没有可识别的指标关键词，按歧义处理',
     };
   }
-
   const usesWord = (word: string, patterns: readonly string[]): boolean =>
     patterns.some((pattern) => question.includes(pattern)) && !question.includes(`不按${word}`);
   const dimensions: string[] = [];
@@ -170,6 +234,20 @@ function understandingFromPrompt(text: string): DryRunUnderstanding | null {
   }
 }
 
+/**
+ * dry-run 的自纠错剧本（M5-4）：只修"时间窗完全落在数据截止日之后"这类可确定的错误；
+ * 其它校验问题（量纲/突变）需要真实语义判断，如实返回"无法自动修正"，由状态机降级作答。
+ */
+function correctedUnderstanding(
+  text: string,
+  understanding: DryRunUnderstanding,
+): DryRunUnderstanding | null {
+  if (!text.includes('自纠错')) return understanding;
+  if (!text.includes('[empty_result]')) return null;
+  if (understanding.timeRange.start <= DATA_MAX_DATE) return null;
+  return { ...understanding, timeRange: { start: '2025-01-01', end: DATA_MAX_DATE } };
+}
+
 export function createChatbiDryRunProvider(catalog: readonly MetricCatalogItem[]): LlmProvider {
   return {
     name: 'chatbi-dry-run',
@@ -177,7 +255,8 @@ export function createChatbiDryRunProvider(catalog: readonly MetricCatalogItem[]
       if (node === 'understand') {
         const text = messageText(messages);
         const question = /用户问题：([^"\\\n]+)/.exec(text)?.[1]?.trim() ?? '';
-        const understanding = dryRunUnderstanding(question);
+        // M5.5-3：追问（如「那华南呢」）没有指标词时，继承上文要点里的指标与口径
+        const understanding = dryRunUnderstanding(question, parseSessionFacts(text));
         const allowed = new Set(catalog.map((metric) => metric.name));
         return completion([
           {
@@ -191,22 +270,34 @@ export function createChatbiDryRunProvider(catalog: readonly MetricCatalogItem[]
         ]);
       }
 
+      if (node === 'arbitrate') {
+        // 确定性裁决：候选集与规则都来自代码（与真实模型的输入完全一致，只是选择过程固定）
+        const text = messageText(messages);
+        const question = /用户问题：([^"\\\n]+)/.exec(text)?.[1]?.trim() ?? '';
+        const candidates = candidateMetrics(question, catalog);
+        return completion([{ type: 'text', text: JSON.stringify(ruleArbitrate(question, candidates)) }]);
+      }
+
       if (node === 'query') {
         const text = messageText(messages);
         const assistantTurns = messages.filter((message) => message.role === 'assistant').length;
         const understanding = understandingFromPrompt(text);
         if (assistantTurns === 0 && understanding !== null && understanding.metric.length > 0) {
+          const corrected = correctedUnderstanding(text, understanding);
+          if (corrected === null) {
+            return completion([{ type: 'text', text: '[dry-run] 无法自动修正该类校验问题。' }]);
+          }
           const call: ToolCall = {
             type: 'toolCall',
             id: 'dry-run-query',
             name: 'query_metric',
             arguments: {
-              metric: understanding.metric,
-              dimensions: understanding.dimensions,
-              ...(understanding.granularity === undefined ? {} : { granularity: understanding.granularity }),
-              timeRange: understanding.timeRange,
-              filters: understanding.filters,
-              ...(understanding.comparison === undefined ? {} : { comparison: understanding.comparison }),
+              metric: corrected.metric,
+              dimensions: corrected.dimensions,
+              ...(corrected.granularity === undefined ? {} : { granularity: corrected.granularity }),
+              timeRange: corrected.timeRange,
+              filters: corrected.filters,
+              ...(corrected.comparison === undefined ? {} : { comparison: corrected.comparison }),
             },
           };
           return completion([call], 'toolUse');

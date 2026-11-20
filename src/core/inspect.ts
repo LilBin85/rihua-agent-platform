@@ -1,0 +1,255 @@
+import fs from 'node:fs';
+import path from 'node:path';
+import type { z } from 'zod';
+import { EVENTS_FILE, GLOBAL_BUDGET, LEDGER_FILE, STATE_FILE, type Budget } from './constants.js';
+import type { LedgerLine, PlatformEvent, TaskState } from './types.js';
+import { EventSchema, LedgerLineSchema, TaskStateSchema } from './types.js';
+
+/**
+ * 任务产物只读读模型（M5-1/M5-5）：面板与测试共用，纯读、无业务词、无写操作。
+ *
+ * 为什么放 core：观测对象（state/events/ledger）本身就是 core 的落盘契约，
+ * 面板按 R-LAY-09 只能 import core；读模型留在这里，面板服务只是 HTTP 外壳。
+ */
+
+export interface TaskSummary {
+  taskId: string;
+  pipeline: string | null;
+  /** 任务输入描述（命题 / 问题）；老任务无该字段时为 null。 */
+  input: string | null;
+  state: string;
+  round: number | null;
+  degraded: boolean;
+  startedAt: string;
+  updatedAt: string;
+  gaps: string[];
+  /** M5.5-3：所属会话与轮次（单轮任务为 null），面板据此把追问串成一条。 */
+  sessionId: string | null;
+  turn: number | null;
+}
+
+export interface NodeUsage {
+  node: string;
+  tokens: number;
+  costCNY: number;
+  toolCalls: number;
+  llmCalls: number;
+  /** 该节点预算上限；旧任务没有 budget.json 形态的预算表时为 null。 */
+  limit: Budget | null;
+}
+
+export interface ArtifactRef {
+  path: string;
+  exists: boolean;
+  sizeBytes: number;
+}
+
+export interface NodeView {
+  node: string;
+  round: number;
+  status: string;
+  outputPath: string;
+  usage: { tokens: number; toolCalls: number; costCNY: number; wallclockMs: number };
+  verdict?: string;
+}
+
+export interface TaskSnapshot {
+  taskId: string;
+  pipeline: string | null;
+  input: string | null;
+  state: string;
+  round: number | null;
+  degraded: boolean;
+  startedAt: string;
+  updatedAt: string;
+  gaps: string[];
+  events: PlatformEvent[];
+  /** events/ledger 中无法解析的行数（写入中途读取、历史格式漂移都靠它可见，不静默）。 */
+  skippedLines: number;
+  globalBudget: Budget;
+  usage: NodeUsage[];
+  globalUsage: { tokens: number; costCNY: number; toolCalls: number; llmCalls: number };
+  nodes: NodeView[];
+  artifacts: ArtifactRef[];
+}
+
+/** 产物预览上限：再大就不是"观测"，而是把面板当文件下载器（超出明确报错）。 */
+export const INSPECT_MAX_ARTIFACT_BYTES = 512 * 1024;
+
+/** 任务根下的保留目录：不是任务，不参与列表与统计（M5.5-3 加入 `_sessions`）。 */
+export const RESERVED_DIRS: ReadonlySet<string> = new Set(['_memory', '_sessions']);
+
+export class ArtifactPathError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = 'ArtifactPathError';
+  }
+}
+
+function isDirectory(target: string): boolean {
+  try {
+    return fs.statSync(target).isDirectory();
+  } catch {
+    return false;
+  }
+}
+
+/** 读取 JSONL：坏行跳过并计数，绝不因为一行半截数据让整页 500。 */
+function readJsonLines<T>(file: string, schema: z.ZodType<T>): { rows: T[]; skipped: number } {
+  if (!fs.existsSync(file)) return { rows: [], skipped: 0 };
+  const rows: T[] = [];
+  let skipped = 0;
+  for (const line of fs.readFileSync(file, 'utf8').split('\n')) {
+    if (line.trim().length === 0) continue;
+    try {
+      const parsed = schema.safeParse(JSON.parse(line));
+      if (parsed.success && parsed.data !== undefined) rows.push(parsed.data);
+      else skipped += 1;
+    } catch {
+      skipped += 1;
+    }
+  }
+  return { rows, skipped };
+}
+
+function readState(taskDir: string): TaskState | null {
+  const file = path.join(taskDir, STATE_FILE);
+  if (!fs.existsSync(file)) return null;
+  try {
+    const parsed = TaskStateSchema.safeParse(JSON.parse(fs.readFileSync(file, 'utf8')));
+    return parsed.success ? parsed.data : null;
+  } catch {
+    return null;
+  }
+}
+
+function summarize(task: TaskState): TaskSummary {
+  return {
+    taskId: task.taskId,
+    pipeline: task.pipeline ?? null,
+    input: task.input ?? null,
+    state: task.state,
+    round: task.round ?? null,
+    degraded: task.degraded ?? false,
+    startedAt: task.startedAt,
+    updatedAt: task.updatedAt,
+    gaps: task.gaps ?? [],
+    sessionId: task.sessionId ?? null,
+    turn: task.turn ?? null,
+  };
+}
+
+/** 任务列表：只列有可解析 state.json 的目录（保留目录 `_memory` / `_sessions` 自然跳过）。 */
+export function listTasks(rootDir: string): TaskSummary[] {
+  if (!isDirectory(rootDir)) return [];
+  const tasks: TaskSummary[] = [];
+  for (const entry of fs.readdirSync(rootDir, { withFileTypes: true })) {
+    if (!entry.isDirectory() || RESERVED_DIRS.has(entry.name)) continue;
+    const task = readState(path.join(rootDir, entry.name));
+    if (task !== null) tasks.push(summarize(task));
+  }
+  return tasks.sort((a, b) => b.updatedAt.localeCompare(a.updatedAt));
+}
+
+function aggregateUsage(ledger: readonly LedgerLine[], budgets: Record<string, Budget> | undefined): {
+  usage: NodeUsage[];
+  globalUsage: TaskSnapshot['globalUsage'];
+} {
+  const perNode = new Map<string, NodeUsage>();
+  const global = { tokens: 0, costCNY: 0, toolCalls: 0, llmCalls: 0 };
+  for (const line of ledger) {
+    const current = perNode.get(line.node) ?? {
+      node: line.node,
+      tokens: 0,
+      costCNY: 0,
+      toolCalls: 0,
+      llmCalls: 0,
+      limit: budgets?.[line.node] ?? null,
+    };
+    current.tokens += line.tokens;
+    current.costCNY += line.costCNY;
+    if (line.type === 'tool') current.toolCalls += 1;
+    else current.llmCalls += 1;
+    perNode.set(line.node, current);
+
+    global.tokens += line.tokens;
+    global.costCNY += line.costCNY;
+    if (line.type === 'tool') global.toolCalls += 1;
+    else global.llmCalls += 1;
+  }
+  for (const [node, limit] of Object.entries(budgets ?? {})) {
+    if (!perNode.has(node)) {
+      perNode.set(node, { node, tokens: 0, costCNY: 0, toolCalls: 0, llmCalls: 0, limit });
+    }
+  }
+  return { usage: [...perNode.values()], globalUsage: global };
+}
+
+function artifactRefs(taskDir: string, task: TaskState): ArtifactRef[] {
+  return Object.values(task.checkpoints).map((checkpoint) => {
+    const target = path.join(taskDir, checkpoint.outputPath);
+    const exists = fs.existsSync(target);
+    return {
+      path: checkpoint.outputPath,
+      exists,
+      sizeBytes: exists ? fs.statSync(target).size : 0,
+    };
+  });
+}
+
+/** 任务快照：面板一次拿到渲染所需的全部只读事实（事件、账本聚合、checkpoint、产物）。 */
+export function readTaskSnapshot(rootDir: string, taskId: string): TaskSnapshot | null {
+  const taskDir = path.join(rootDir, taskId);
+  if (!isDirectory(taskDir)) return null;
+  const task = readState(taskDir);
+  if (task === null) return null;
+
+  const events = readJsonLines<PlatformEvent>(path.join(taskDir, EVENTS_FILE), EventSchema);
+  const ledger = readJsonLines<LedgerLine>(path.join(taskDir, LEDGER_FILE), LedgerLineSchema);
+  const budgets = task.budgets;
+  const { usage, globalUsage } = aggregateUsage(ledger.rows, budgets);
+
+  return {
+    ...summarize(task),
+    events: events.rows,
+    skippedLines: events.skipped + ledger.skipped,
+    globalBudget: GLOBAL_BUDGET,
+    usage,
+    globalUsage,
+    nodes: Object.values(task.checkpoints).map((checkpoint) => ({
+      node: checkpoint.node,
+      round: checkpoint.round,
+      status: checkpoint.status,
+      outputPath: checkpoint.outputPath,
+      usage: checkpoint.usage,
+      ...(checkpoint.verdict === undefined ? {} : { verdict: checkpoint.verdict }),
+    })),
+    artifacts: artifactRefs(taskDir, task),
+  };
+}
+
+/**
+ * 读取任务目录内的产物。路径必须落在任务目录内（本地单用户也拒绝 `..`：
+ * 面板是 HTTP 面，路径参数就是真实的外部输入，R-SIM-01 三问全部成立）。
+ */
+export function readArtifact(
+  rootDir: string,
+  taskId: string,
+  relativePath: string,
+): { content: string; sizeBytes: number } {
+  const taskDir = path.resolve(rootDir, taskId);
+  const target = path.resolve(taskDir, relativePath);
+  if (!target.startsWith(taskDir + path.sep)) {
+    throw new ArtifactPathError(`产物路径必须位于任务目录内：${relativePath}`);
+  }
+  if (!fs.existsSync(target) || !fs.statSync(target).isFile()) {
+    throw new ArtifactPathError(`产物不存在：${relativePath}`);
+  }
+  const sizeBytes = fs.statSync(target).size;
+  if (sizeBytes > INSPECT_MAX_ARTIFACT_BYTES) {
+    throw new ArtifactPathError(
+      `产物过大（${sizeBytes} 字节 > 上限 ${INSPECT_MAX_ARTIFACT_BYTES}）：${relativePath}`,
+    );
+  }
+  return { content: fs.readFileSync(target, 'utf8'), sizeBytes };
+}

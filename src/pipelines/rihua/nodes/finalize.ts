@@ -5,10 +5,12 @@ import {
   DESIGN_PROTOTYPE_FILE,
   FINAL_REPORT_FILE,
   INSIGHTS_FILE,
+  MARKET_FILE,
   PLAN_FILE,
   REVIEWS_FILE,
   nodeOutputFile,
 } from '../constants.js';
+import { MarketSnapshotSchema, renderMarketMarkdown } from '../market.js';
 import { FeaturesFileSchema, ReviewSchema } from '../types.js';
 
 /**
@@ -41,6 +43,7 @@ function listDeliverables(blackboard: Blackboard, round: number): Deliverable[] 
     { label: '原始评论', node: 'scout', file: REVIEWS_FILE },
     { label: '聚类结果', node: 'analyst', file: 'clusters.json' },
     { label: '洞察报告', node: 'analyst', file: INSIGHTS_FILE },
+    { label: '数据中台事实', node: 'analyst', file: MARKET_FILE },
     { label: `PRD（r${round}）`, node: 'designer', file: nodeOutputFile('designer', round) },
     { label: '需求清单', node: 'designer', file: DESIGN_FEATURES_FILE },
     { label: '原型说明', node: 'designer', file: DESIGN_PROTOTYPE_FILE },
@@ -73,6 +76,10 @@ export function buildFinalReport(input: FinalizeInput): string {
 
   const deliverables = listDeliverables(blackboard, round);
   const reviewMarkdown = blackboard.readFile('critic', nodeOutputFile('critic', round));
+  // M5.5-1：数据中台事实（快照存在才成段；数字由语义层产出，不是模型自报）
+  const marketRaw = blackboard.readJsonOf('analyst', MARKET_FILE);
+  const market = marketRaw === null ? null : MarketSnapshotSchema.safeParse(marketRaw);
+  const marketFacts = market !== null && market.success ? market.data.facts.length : 0;
 
   const lines: string[] = [
     `# 最终报告：${input.topic}`,
@@ -92,6 +99,7 @@ export function buildFinalReport(input: FinalizeInput): string {
     `- 原始评论：${reviews.length} 条（模拟数据集，见 data/dataset-manifest.json）`,
     `- 代码聚类 → 洞察：${insightCitations.size} 条洞察进报告`,
     `- PRD 需求：${features.length} 条；已溯源 ${coverage.coveredClaims}/${coverage.totalClaims}，引用覆盖率 ${(coverage.ratio * 100).toFixed(1)}%`,
+    ...(market !== null && market.success ? [`- 数据中台事实：${marketFacts} 项认证指标（语义层受控口径）`] : []),
     '',
     '## 三、可溯源引用',
     '',
@@ -114,6 +122,10 @@ export function buildFinalReport(input: FinalizeInput): string {
       lines.push(`- ${feature.id} ${feature.name}（${feature.priority}）→ ${sources}`);
     }
     lines.push('');
+  }
+
+  if (market !== null && market.success) {
+    lines.push(renderMarketMarkdown(market.data), '');
   }
 
   lines.push('## 四、缺口清单', '');

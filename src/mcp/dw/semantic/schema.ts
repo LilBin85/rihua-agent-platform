@@ -34,6 +34,11 @@ export const MetricSchema = z.object({
   name: z.string().regex(IDENTIFIER),
   label: z.string().min(1),
   description: z.string().min(1),
+  /**
+   * 业务口语别名（M5-3）：口径多义检测的输入。
+   * 同一别名出现在多个指标上 = "多口径词"，由 chatbi 的代码算候选、模型在候选内裁决。
+   */
+  aliases: z.array(z.string().min(1)).default([]),
   certified: z.boolean(),
   /** 指标所属事实表（一个查询只允许一个事实表，避免跨粒度聚合）。 */
   table: z.string().regex(IDENTIFIER),

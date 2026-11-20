@@ -1,0 +1,323 @@
+import fs from 'node:fs';
+import http from 'node:http';
+import path from 'node:path';
+import { ArtifactPathError, listTasks, readArtifact, readTaskSnapshot } from '../core/inspect.js';
+import {
+  deleteTask,
+  dispatchTask,
+  readDataOverview,
+  readMetricUsage,
+  readSemanticDoc,
+  readWarehouseStats,
+  type DispatchMode,
+} from './workbench.js';
+
+/**
+ * 观测面板服务（M5-5 / M5 整改）：只读接口 + SSE + 工作台（发起任务、数据中台）。
+ *
+ * - 观测数据全部来自 core/inspect.ts（任务产物只读）；
+ * - 发起任务 = spawn 既有 CLI 子进程（进程解耦，R-LAY-09：不 import pipelines）；
+ * - 数据中台 = workbench.ts 只读语义层 YAML 与 DuckDB 统计（不 import mcp/*）。
+ *
+ * 为什么观测是"文件尾随"而不是事件总线：唯一事实源已经是 tasks/<id>/{state,events,ledger}
+ * （裁决 #10）；面板进程与任务进程可以完全分离，不需要在新进程里重放编排。
+ */
+
+/** 固定端口：本地单用户演示，不做配置开关（R-SIM-02）；占用时启动期明确报错。 */
+export const PANEL_PORT = 4321;
+
+/** 前端构建产物目录（vite.config.ts 的 outDir）。 */
+export const PANEL_DIST_DIR = path.resolve(import.meta.dirname, 'dist');
+
+const DEFAULT_POLL_INTERVAL_MS = 1_000;
+
+/** 已发起但任务目录迟迟不出现（CLI 起不来）时，SSE 最多等这么久再明确报错并断开。 */
+const TASK_APPEAR_TIMEOUT_MS = 30_000;
+
+const CONTENT_TYPES: Record<string, string> = {
+  '.html': 'text/html; charset=utf-8',
+  '.js': 'text/javascript; charset=utf-8',
+  '.css': 'text/css; charset=utf-8',
+  '.json': 'application/json; charset=utf-8',
+  '.svg': 'image/svg+xml',
+};
+
+export interface PanelServerOptions {
+  /** 任务根目录，默认仓库根 tasks/。 */
+  rootDir?: string;
+  /** 前端产物目录，默认 src/panel/dist。 */
+  distDir?: string;
+  port?: number;
+  pollIntervalMs?: number;
+}
+
+function sendJson(res: http.ServerResponse, status: number, body: unknown): void {
+  res.writeHead(status, { 'content-type': 'application/json; charset=utf-8' });
+  res.end(`${JSON.stringify(body)}\n`);
+}
+
+function sendText(res: http.ServerResponse, status: number, text: string): void {
+  res.writeHead(status, { 'content-type': 'text/plain; charset=utf-8' });
+  res.end(text);
+}
+
+/** 读取 JSON 请求体（发起任务用）；大小与解析失败都显式报错（R-ERR-03）。 */
+function readBody(req: http.IncomingMessage, maxBytes = 64 * 1024): Promise<unknown> {
+  return new Promise((resolve, reject) => {
+    const chunks: Buffer[] = [];
+    let size = 0;
+    req.on('data', (chunk: Buffer) => {
+      size += chunk.length;
+      if (size > maxBytes) {
+        reject(new Error('请求体过大'));
+        req.destroy();
+        return;
+      }
+      chunks.push(chunk);
+    });
+    req.on('end', () => {
+      try {
+        const raw = Buffer.concat(chunks).toString('utf8');
+        resolve(raw.length === 0 ? {} : (JSON.parse(raw) as unknown));
+      } catch (error) {
+        reject(error instanceof Error ? error : new Error(String(error)));
+      }
+    });
+    req.on('error', reject);
+  });
+}
+
+/** 快照其余字段不变时不必推帧：用三个文件的 mtime+size 作为变更令牌。 */
+function changeToken(taskDir: string): string {
+  return ['state.json', 'events.jsonl', 'ledger.jsonl']
+    .map((file) => {
+      const target = path.join(taskDir, file);
+      if (!fs.existsSync(target)) return `${file}:none`;
+      const stat = fs.statSync(target);
+      return `${file}:${stat.mtimeMs}:${stat.size}`;
+    })
+    .join('|');
+}
+
+function streamTask(
+  req: http.IncomingMessage,
+  res: http.ServerResponse,
+  rootDir: string,
+  taskId: string,
+  pollIntervalMs: number,
+): void {
+  res.writeHead(200, {
+    'content-type': 'text/event-stream; charset=utf-8',
+    'cache-control': 'no-cache',
+    connection: 'keep-alive',
+  });
+  // 立刻发一个注释帧（SSE 规范里的 heartbeat）：任务目录可能还没出现，
+  // 若一直不写任何字节，客户端连"连接已建立"都感知不到（fetch 会卡在等响应）。
+  res.write(': connected\n\n');
+
+  const taskDir = path.join(rootDir, taskId);
+  let lastToken = '';
+  let waitingSince = Date.now();
+  const push = (): void => {
+    const snapshot = readTaskSnapshot(rootDir, taskId);
+    if (snapshot === null) {
+      // 任务目录还没出现（子进程正在启动）。等超过上限就发一条提示帧后断开，
+      // 免得前端永远停在"正在启动…"，也免得连接无限挂着。
+      if (Date.now() - waitingSince > TASK_APPEAR_TIMEOUT_MS) {
+        res.write(`event: timeout\ndata: ${JSON.stringify({ error: `任务目录未出现：${taskId}` })}\n\n`);
+        res.end();
+      }
+      return;
+    }
+    waitingSince = Date.now();
+    const token = changeToken(taskDir);
+    if (token === lastToken) return;
+    lastToken = token;
+    res.write(`data: ${JSON.stringify(snapshot)}\n\n`);
+  };
+
+  push();
+  const timer = setInterval(push, pollIntervalMs);
+  // stop 会被 req/res 两个 close 事件各触发一次，必须幂等：
+  // 重复 res.end() 会抛 ERR_STREAM_WRITE_AFTER_END，连接也清不干净。
+  let stopped = false;
+  const stop = (): void => {
+    if (stopped) return;
+    stopped = true;
+    clearInterval(timer);
+    res.end();
+  };
+  req.on('close', stop);
+  res.on('close', stop);
+}
+
+function serveStatic(res: http.ServerResponse, distDir: string, pathname: string): void {
+  const indexFile = path.join(distDir, 'index.html');
+  if (!fs.existsSync(indexFile)) {
+    sendText(res, 404, '前端未构建：请先运行 pnpm panel:build，再访问 http://127.0.0.1:4321\n');
+    return;
+  }
+  const relative = pathname === '/' ? 'index.html' : pathname.replace(/^\/+/, '');
+  const target = path.resolve(distDir, relative);
+  const inside = target.startsWith(distDir + path.sep);
+  if (!inside || !fs.existsSync(target) || !fs.statSync(target).isFile()) {
+    // 带扩展名的静态资源缺失就明确 404（构建产物过期时不要回退成 HTML 让浏览器报解析错）；
+    // 无扩展名路径交给单页路由。
+    if (path.extname(relative) !== '') {
+      sendText(res, 404, `静态资源不存在：${pathname}（重新运行 pnpm panel:build）\n`);
+      return;
+    }
+    res.writeHead(200, { 'content-type': 'text/html; charset=utf-8' });
+    res.end(fs.readFileSync(indexFile));
+    return;
+  }
+  res.writeHead(200, { 'content-type': CONTENT_TYPES[path.extname(target)] ?? 'application/octet-stream' });
+  res.end(fs.readFileSync(target));
+}
+
+export function createPanelServer(options: PanelServerOptions = {}): http.Server {
+  const rootDir = options.rootDir ?? path.resolve(process.cwd(), 'tasks');
+  const distDir = options.distDir ?? PANEL_DIST_DIR;
+  const pollIntervalMs = options.pollIntervalMs ?? DEFAULT_POLL_INTERVAL_MS;
+  const taskRoute = /^\/api\/tasks\/([^/]+)(\/(?:stream|artifact))?\/?$/;
+
+  return http.createServer((req, res) => {
+    const url = new URL(req.url ?? '/', 'http://127.0.0.1');
+    const pathname = decodeURIComponent(url.pathname);
+
+    if (pathname === '/api/tasks') {
+      sendJson(res, 200, { tasks: listTasks(rootDir) });
+      return;
+    }
+
+    // 工作台：发起任务（M5 整改 + M5.5-2 统一入口）。子进程跑 CLI，响应只回 taskId，进度走既有 SSE。
+    if (pathname === '/api/dispatch' && req.method === 'POST') {
+      void readBody(req)
+        .then((body) => {
+          const rawMode = (body as { mode?: string }).mode;
+          const mode: DispatchMode = rawMode === 'rihua' || rawMode === 'chatbi' ? rawMode : 'auto';
+          const input = String((body as { input?: unknown }).input ?? '').trim();
+          if (input.length === 0) {
+            sendJson(res, 400, { error: '输入为空' });
+            return;
+          }
+          if (input.length > 500) {
+            sendJson(res, 400, { error: '输入过长（≤500 字）' });
+            return;
+          }
+          const dryRun = (body as { dryRun?: unknown }).dryRun !== false;
+          // M5.5-3：会话 id（可选）。只做格式校验，具体隔离由 CLI 侧同一规则保证。
+          const rawSession = (body as { sessionId?: unknown }).sessionId;
+          const sessionId =
+            typeof rawSession === 'string' && /^[A-Za-z0-9_-]{1,64}$/.test(rawSession) ? rawSession : undefined;
+          const handle = dispatchTask({ mode, input, dryRun, ...(sessionId === undefined ? {} : { sessionId }) });
+          sendJson(res, 200, { ...handle, mode, dryRun, ...(sessionId === undefined ? {} : { sessionId }) });
+        })
+        .catch((error: unknown) => {
+          const message = error instanceof Error ? error.message : String(error);
+          sendJson(res, 500, { error: message });
+        });
+      return;
+    }
+
+        // 工作台：数据中台（语义层指标字典含血缘 + 数仓表结构/质量/样例 + 指标使用热度 + 图表聚合）。
+    // 两次只读打开串行执行：两者各有 30s 缓存，串行最坏多一次连接开销，但不必推理
+    // "同一 .duckdb 文件被两个只读连接同时打开"的边界（未实测过该场景，不去赌）。
+    if (pathname === '/api/data-platform') {
+      void (async () => {
+        const warehouse = await readWarehouseStats();
+        const overview = await readDataOverview();
+        return { warehouse, overview };
+      })()
+        .then(({ warehouse, overview }) =>
+          sendJson(res, 200, {
+            semantic: readSemanticDoc(),
+            warehouse,
+            usage: readMetricUsage(rootDir),
+            overview,
+          }),
+        )
+        .catch((error: unknown) => {
+          const message = error instanceof Error ? error.message : String(error);
+          sendJson(res, 500, { error: message });
+        });
+      return;
+    }
+
+    // 工作台：删除任务（手写递归删除，见 workbench.removeDirRecursive 的实测原因）。
+    const deleteRoute = /^\/api\/tasks\/([^/]+)\/?$/.exec(pathname);
+    if (deleteRoute !== null && req.method === 'DELETE') {
+      try {
+        deleteTask(rootDir, deleteRoute[1] ?? '');
+        sendJson(res, 200, { deleted: deleteRoute[1] });
+      } catch (error) {
+        const message = error instanceof Error ? error.message : String(error);
+        sendJson(res, 400, { error: message });
+      }
+      return;
+    }
+
+    const match = taskRoute.exec(pathname);
+    if (match !== null) {
+      const taskId = match[1] ?? '';
+      const action = match[2];
+      if (action === '/stream') {
+        // 任务可能"已发起但目录还没建好"（CLI 子进程启动需 1–2 秒）。
+        // 这种情况不能回 404——前端 EventSource 收到错误会永久断开，
+        // 表现就是"等了半天，然后所有结果一次性砸出来"。挂起连接，等目录出现再推首帧。
+        streamTask(req, res, rootDir, taskId, pollIntervalMs);
+        return;
+      }
+      if (action === '/artifact') {
+        try {
+          const artifact = readArtifact(rootDir, taskId, url.searchParams.get('path') ?? '');
+          sendText(res, 200, artifact.content);
+        } catch (error) {
+          const message = error instanceof Error ? error.message : String(error);
+          sendJson(res, error instanceof ArtifactPathError ? 400 : 500, { error: message });
+        }
+        return;
+      }
+      const snapshot = readTaskSnapshot(rootDir, taskId);
+      if (snapshot === null) {
+        sendJson(res, 404, { error: `任务不存在：${taskId}` });
+        return;
+      }
+      sendJson(res, 200, snapshot);
+      return;
+    }
+
+    if (pathname.startsWith('/api/')) {
+      sendJson(res, 404, { error: `未知接口：${pathname}` });
+      return;
+    }
+    serveStatic(res, distDir, pathname);
+  });
+}
+
+export function startPanelServer(options: PanelServerOptions = {}): Promise<http.Server> {
+  const server = createPanelServer(options);
+  return new Promise((resolve, reject) => {
+    server.once('error', reject);
+    server.listen(options.port ?? PANEL_PORT, '127.0.0.1', () => resolve(server));
+  });
+}
+
+function isDirectRun(): boolean {
+  const entry = process.argv[1];
+  return entry !== undefined && path.resolve(entry) === import.meta.filename;
+}
+
+if (isDirectRun()) {
+  try {
+    const server = await startPanelServer();
+    process.stdout.write(`panel: http://127.0.0.1:${PANEL_PORT}（任务根目录 ${path.resolve(process.cwd(), 'tasks')}）\n`);
+    process.stdout.write('未构建前端时先运行 pnpm panel:build。Ctrl+C 退出。\n');
+    server.on('close', () => process.exit(0));
+  } catch (error) {
+    const message = error instanceof Error ? error.message : String(error);
+    process.stderr.write(`面板启动失败：${message}\n`);
+    if (message.includes('EADDRINUSE')) process.stderr.write(`端口 ${PANEL_PORT} 被占用，请先停掉占用进程。\n`);
+    process.exitCode = 1;
+  }
+}

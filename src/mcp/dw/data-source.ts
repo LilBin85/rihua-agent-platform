@@ -24,6 +24,7 @@ export interface MetricSummary {
   name: string;
   label: string;
   description: string;
+  aliases: string[];
   unit: Metric['unit'];
   dimensions: string[];
   time: Metric['time'];
@@ -65,7 +66,7 @@ export class DwDataSource {
       .filter((metric) =>
         normalized.length === 0
           ? true
-          : [metric.name, metric.label, metric.description].some((text) =>
+          : [metric.name, metric.label, metric.description, ...metric.aliases].some((text) =>
               text.toLowerCase().includes(normalized),
             ),
       )
@@ -73,6 +74,7 @@ export class DwDataSource {
         name: metric.name,
         label: metric.label,
         description: metric.description,
+        aliases: metric.aliases,
         unit: metric.unit,
         dimensions: metric.dimensions,
         time: metric.time,

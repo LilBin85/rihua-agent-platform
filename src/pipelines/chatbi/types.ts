@@ -1,11 +1,12 @@
 import { z } from 'zod';
+import { ClarificationSchema } from '../../core/clarify.js';
 
 /**
  * chatbi 业务契约（M4-5）：状态/节点词汇、理解结果、工具集、最终结果。
  * core 只提供 blackboard / ledger / 预算等底座，问数语义留在本流水线。
  */
 
-export const ChatbiNodeNameSchema = z.enum(['understand', 'query', 'validate', 'answer']);
+export const ChatbiNodeNameSchema = z.enum(['understand', 'query', 'validate', 'answer', 'arbitrate']);
 export type ChatbiNodeName = z.infer<typeof ChatbiNodeNameSchema>;
 
 export const ChatbiStateNameSchema = z.enum([
@@ -15,6 +16,8 @@ export const ChatbiStateNameSchema = z.enum([
   'CLARIFYING',
   'QUERYING',
   'VALIDATING',
+  /** M5-4：结果校验未通过，带着结构化问题重查（≤3 轮）。 */
+  'SELF_CORRECT',
   'ANSWERING',
   'DONE',
   'DENIED',
@@ -45,10 +48,43 @@ export interface MetricCatalogItem {
   name: string;
   label: string;
   description: string;
+  /** 业务口语别名（M5-3 口径多义检测用；旧装配不传时按空处理）。 */
+  aliases?: string[];
   unit: string;
   dimensions: string[];
   time: { column: string; granularities: string[]; default: string };
 }
+
+/**
+ * 口径裁决（M5-3）：候选集由代码算（label/aliases 命中 ≥2 个指标），
+ * 模型只在候选内选一个并给理由；置信度不够就建议澄清。
+ */
+export const ArbitrationSchema = z.object({
+  metric: z.string().min(1),
+  confidence: z.number().min(0).max(1),
+  reasoning: z.string().min(1),
+});
+export type Arbitration = z.infer<typeof ArbitrationSchema>;
+
+export const ArbitrationCandidateSchema = z.object({
+  name: z.string().min(1),
+  label: z.string().min(1),
+  description: z.string().min(1),
+  unit: z.string().min(1),
+  aliases: z.array(z.string()),
+});
+export type ArbitrationCandidate = z.infer<typeof ArbitrationCandidateSchema>;
+
+/** 落盘形态 = 裁决建议 + 审计记录（谁在什么时候、基于哪些候选、选了哪个、为什么）。 */
+export const ArbitrationRecordSchema = ArbitrationSchema.extend({
+  question: z.string().min(1),
+  decidedAt: z.string().min(1),
+  tier: z.string().min(1),
+  candidates: z.array(ArbitrationCandidateSchema).min(2),
+  alternatives: z.array(z.string()),
+  decision: z.enum(['proceed', 'clarify']),
+});
+export type ArbitrationRecord = z.infer<typeof ArbitrationRecordSchema>;
 
 /** 工具错误：装配层把语义层 GovernanceError 转成这个流水线内错误，节点不依赖 mcp 实现。 */
 export class ChatbiToolError extends Error {
@@ -86,6 +122,25 @@ export interface ChatbiToolset {
   queryMetric(input: unknown): Promise<QueryToolResult>;
 }
 
+/**
+ * 结果校验问题（M5-4）：由代码判定并结构化，模型不参与；
+ * correctable=false 表示重查也不会变好（如历史区间确实无数据），直接降级作答。
+ */
+export const ValidationIssueSchema = z.object({
+  code: z.enum(['empty_result', 'null_values', 'unit_mismatch', 'growth_jump']),
+  location: z.string().min(1),
+  suggestion: z.string().min(1),
+  correctable: z.boolean(),
+});
+export type ValidationIssue = z.infer<typeof ValidationIssueSchema>;
+
+/** answer/result.json 的自纠错记录：轮次 + 最后一轮未通过的项。 */
+export const SelfCorrectionSchema = z.object({
+  rounds: z.number().int().nonnegative(),
+  issues: z.array(ValidationIssueSchema),
+});
+export type SelfCorrection = z.infer<typeof SelfCorrectionSchema>;
+
 /** answer/result.json 的落盘形态：答案 = 数字 + 口径解释 + 证据链（蓝图 §5）。 */
 export const ChatbiResultSchema = z.object({
   taskId: z.string().min(1),
@@ -95,9 +150,12 @@ export const ChatbiResultSchema = z.object({
   metric: z.string().optional(),
   rows: z.array(z.record(z.string(), z.unknown())).optional(),
   evidence: z.record(z.string(), z.unknown()).optional(),
-  clarification: z
-    .object({ question: z.string().min(1), options: z.array(z.string().min(1)).min(2) })
-    .optional(),
+  /** M5-3：澄清选项改为 core 共用契约（对象数组，含 id/label/description）。 */
+  clarification: ClarificationSchema.optional(),
+  /** M5-3：口径裁决建议 + 审计记录（多口径词触发时存在）。 */
+  arbitration: ArbitrationRecordSchema.optional(),
+  /** M5-4：自纠错记录（发生重查时存在）。 */
+  selfCorrection: SelfCorrectionSchema.optional(),
   denied: z.object({ code: z.string().min(1), message: z.string().min(1) }).optional(),
   gaps: z.array(z.string()).optional(),
 });

@@ -51,11 +51,19 @@ export const NODE_WRITE_DIR: Record<RiHuaNodeName, string> = {
 /** 架构 §8.1：任务目录的子区，建任务时一次建齐。 */
 export const TASK_SUBDIRS = ['raw', 'analysis', 'design', 'review', 'memory'] as const;
 
-export const RIHUA_TERMINAL_STATES: readonly RiHuaStateName[] = ['DONE', 'FAILED', 'CANCELLED'];
+/** M5.5-2：统一入口的路由决策写区（不是编排节点，单独列出，避免污染节点枚举）。 */
+export const ROUTE_WRITE_DIR = 'route';
+
+export const RIHUA_TERMINAL_STATES: readonly RiHuaStateName[] = [
+  'CLARIFYING',
+  'DONE',
+  'FAILED',
+  'CANCELLED',
+];
 
 export const RIHUA_LAYOUT: PipelineLayout = {
-  taskSubdirs: TASK_SUBDIRS,
-  nodeWriteDir: NODE_WRITE_DIR,
+  taskSubdirs: [...TASK_SUBDIRS, ROUTE_WRITE_DIR],
+  nodeWriteDir: { ...NODE_WRITE_DIR, route: ROUTE_WRITE_DIR },
   initialState: 'INIT',
   terminalStates: RIHUA_TERMINAL_STATES,
 };
@@ -84,6 +92,22 @@ export const MEMORY_WRITER_MAX_CANDIDATES = 6;
 
 export const PLAN_FILE = 'plan.json';
 export const REVIEWS_FILE = 'reviews.jsonl';
+/** M5.5-1：Analyst 取数落盘的数据中台事实快照（语义层受控口径）。 */
+export const MARKET_FILE = 'market.json';
+
+/**
+ * M5.5-1：调研引用的数据中台指标集（固定 4 项，覆盖规模/件数/口碑/评分）。
+ * 不开放成配置项：当前只有 Analyst 一个调用方，多一个开关就多一份维护税（R-SIM-02）。
+ */
+export const MARKET_METRIC_NAMES = [
+  'gmv',
+  'units_sold',
+  'negative_review_rate',
+  'rating_avg',
+] as const;
+
+/** 数据中台快照的时间窗：与演示数仓的完整年份对齐（2024–2025 数据，取最近完整年）。 */
+export const MARKET_WINDOW = { start: '2025-01-01', end: '2025-12-31' } as const;
 /** 架构 §8.1：Analyst 的两个产物，insights.md 为规范产出（checkpoint 记它）。 */
 export const CLUSTERS_FILE = 'clusters.json';
 export const INSIGHTS_FILE = 'insights.md';

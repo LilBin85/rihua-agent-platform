@@ -63,7 +63,13 @@ const DRY_RUN_PLAN_FIELDS = {
 function dryRunPlanText(messages: Message[]): string {
   const text = JSON.stringify(messages).replaceAll('\\"', '"');
   const topic = /调研命题：([^"\\\n]+)/.exec(text)?.[1]?.trim() ?? '';
-  return JSON.stringify({ topic, ...DRY_RUN_PLAN_FIELDS });
+  // M5.5-3：会话追问里 Plan 会带「品类线索：X」，dry-run 据此换品类（否则永远只出洗衣凝珠）
+  const hint = /品类线索：([^"\\\n；]+)/.exec(text)?.[1]?.trim();
+  const scope =
+    hint === undefined
+      ? DRY_RUN_PLAN_FIELDS.scope
+      : { ...DRY_RUN_PLAN_FIELDS.scope, category: hint };
+  return JSON.stringify({ topic, ...DRY_RUN_PLAN_FIELDS, scope });
 }
 
 /**

@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { bootstrap, deriveTaskId } from '../src/index';
+import { bootstrap, bootstrapAsk, deriveTaskId } from '../src/index';
 
 describe('bootstrap', () => {
   it('入口占位可被引用', () => {
@@ -8,6 +8,13 @@ describe('bootstrap', () => {
 
   it('缺 --topic 时返回 null 且不落目录', async () => {
     await expect(bootstrap([])).resolves.toBeNull();
+  });
+});
+
+describe('bootstrapAsk（统一入口，M5.5-2）', () => {
+  it('缺 --input 时返回 null，不落目录、不调模型', async () => {
+    await expect(bootstrapAsk([])).resolves.toBeNull();
+    await expect(bootstrapAsk(['--input', '   '])).resolves.toBeNull();
   });
 });
 
@@ -35,5 +42,13 @@ describe('deriveTaskId（纪律 §14 裁决 #13）', () => {
 
   it('空命题退化为 task-<hash>', () => {
     expect(deriveTaskId('///')).toMatch(/^task-[0-9a-f]{8}$/);
+  });
+
+  it('会话盐（M5.5-3）：同一文本在不同会话里得到不同 id，slug 仍可读', () => {
+    const text = '那华南呢';
+    const a = deriveTaskId(text, 'session-a');
+    const b = deriveTaskId(text, 'session-b');
+    expect(a).not.toBe(b);
+    expect(a.startsWith('那华南呢-')).toBe(true);
   });
 });

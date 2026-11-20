@@ -1,11 +1,18 @@
 import { PLAN_FILE, MEMORY_PRIOR_FINDINGS_MAX } from '../constants.js';
 import { runLlmNode } from '../../../core/llm-node.js';
 import { applySkills } from '../skills.js';
+import { detectTopicAmbiguity } from '../clarify.js';
 import { recallMemories, type RecallResult } from '../memory/recall.js';
 import { MemoryStore } from '../memory/store.js';
 import type { LlmProvider, ModelTier } from '../models.js';
 import type { NodeContext, NodeDefinition } from '../state-machine.js';
-import { ResearchPlanSchema, type NodeOutput, type ResearchPlan } from '../types.js';
+import {
+  PlanNodeOutputSchema,
+  ResearchPlanSchema,
+  type NodeOutput,
+  type PlanNodeOutput,
+  type ResearchPlan,
+} from '../types.js';
 
 /**
  * PLANNING 节点（架构 §4.2 的 LLM 节点，架构 §2：Plan 用强档）。
@@ -34,6 +41,8 @@ export interface PlanNodeOptions {
   provider: LlmProvider;
   /** 长期记忆 store（M2.5）：由装配层注入；缺省不做跨任务召回。 */
   memoryStore?: MemoryStore;
+  /** M5.5-3：本会话上一轮已确定的品类（有它就不重复澄清，Plan 直接用）。 */
+  priorCategory?: string;
 }
 
 /** priorFindings 校验（R-MEM-05）：memoryId 必须在本次召回集合内，text 是条目 text 的子串。 */
@@ -63,8 +72,21 @@ export function createPlanNode(options: PlanNodeOptions): NodeDefinition {
 
   return {
     name: 'plan',
-    dataSchema: ResearchPlanSchema,
-    async run(ctx: NodeContext): Promise<NodeOutput<ResearchPlan>> {
+    dataSchema: PlanNodeOutputSchema,
+    async run(ctx: NodeContext): Promise<NodeOutput<PlanNodeOutput>> {
+      // M5-2：命题没指明数据集覆盖的品类时，先出选项澄清，不调用模型（避免 Plan 猜品类）
+      // M5.5-3：但若本会话上一轮已确定品类，就不再重复问
+      const clarification = detectTopicAmbiguity(ctx.topic, options.priorCategory);
+      if (clarification !== null) {
+        ctx.blackboard.writeJson('plan', PLAN_FILE, clarification);
+        return {
+          node: 'plan',
+          status: 'ok',
+          usage: ctx.ledger.usageOf('plan', 0),
+          data: clarification,
+        };
+      }
+
       // M2.5：Plan 前召回长期记忆（架构 §3 流程第 2 步）；无 store 或无命中时不注入任何块
       const recall = options.memoryStore
         ? recallMemories(options.memoryStore, {
@@ -74,6 +96,25 @@ export function createPlanNode(options: PlanNodeOptions): NodeDefinition {
           })
         : null;
       const memoryBlock = recall?.block === null || recall === null ? '' : `\n\n${recall.block}`;
+      // M5.5-3：会话上文只作参考数据；品类线索让 Plan 在"上一轮已定品类"时不必再猜
+      const sessionBlock = ctx.sessionContext === undefined ? '' : `\n\n${ctx.sessionContext}`;
+      if (ctx.sessionContext !== undefined) {
+        // M5.5-3：带上了本会话上文时发一条事件（面板可见"这一轮参考了前几轮"）
+        ctx.blackboard.appendEvent({
+          v: 1,
+          ts: new Date(ctx.clock.now()).toISOString(),
+          name: 'session.context',
+          taskId: ctx.taskId,
+          node: 'plan',
+          round: ctx.round,
+          from: 'PLANNING',
+          to: 'PLANNING',
+          guards: { status: true, budget: true, schema: true, wallclock: true },
+          reason: `注入了本会话上文（${ctx.sessionContext.split('\n').length} 行）${options.priorCategory === undefined ? '' : '，并沿用上一轮品类'}`,
+        });
+      }
+      const categoryHint =
+        options.priorCategory === undefined ? '' : `\n品类线索：${options.priorCategory}`;
 
       const output = await runLlmNode({
         node: 'plan',
@@ -82,7 +123,7 @@ export function createPlanNode(options: PlanNodeOptions): NodeDefinition {
         clock: ctx.clock,
         tier: PLAN_TIER,
         system,
-        prompt: `调研命题：${ctx.topic}${memoryBlock}`,
+        prompt: `调研命题：${ctx.topic}${categoryHint}${memoryBlock}${sessionBlock}`,
         schema: ResearchPlanSchema,
       });
 

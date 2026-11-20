@@ -1,23 +1,41 @@
 /**
  * 唯一应用入口（架构 / 蓝图 §2）。
  *
- * 两条流水线在同一入口注册：
- *   `pnpm dev --topic "<命题>"`   → rihua 调研流水线（M1–M3）
- *   `pnpm chatbi --ask "<问题>"`  → chatbi 问数流水线（M4）
+ * 三个入口共用同一装配层：
+ *   `pnpm ask --input "<任意输入>"` → 统一入口：先识别意图，再分到下面两条流水线（M5.5-2）
+ *   `pnpm dev --topic "<命题>"`    → rihua 调研流水线（M1–M3）
+ *   `pnpm chatbi --ask "<问题>"`   → chatbi 问数流水线（M4）
  * 装配层职责：把 mcp 工具/语义层数据源注入流水线，节点本身不 import mcp（架构 §5.1 口径）。
  */
-import { createHash } from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { Blackboard } from './core/blackboard.js';
+import { renderClarificationMarkdown, type Clarification } from './core/clarify.js';
+import type { RouteDecision, RouteIntent } from './core/routing.js';
+import {
+  appendSessionTurn,
+  isValidSessionId,
+  latestSessionFacts,
+  readSessionTurns,
+  renderSessionBlock,
+  type SessionTurn,
+} from './core/session.js';
+import { deriveTaskId } from './core/task-id.js';
+import { writeRouteClarification, recordRoute, routeInput } from './ask.js';
 import { listReviews as queryReviews } from './mcp/rihua-data/data-source.js';
 import { DwDataSource } from './mcp/dw/data-source.js';
 import { GovernanceError } from './mcp/dw/semantic/schema.js';
+import type { MarketQuery } from './pipelines/rihua/market.js';
 import { ChatbiToolError, type ChatbiResult, type ChatbiToolset } from './pipelines/chatbi/types.js';
+import { CHATBI_LAYOUT } from './pipelines/chatbi/constants.js';
 import { createChatbiDryRunProvider } from './pipelines/chatbi/dry-run.js';
+import { summarizeChatbiTurn } from './pipelines/chatbi/session.js';
 import { runChatbi } from './pipelines/chatbi/state-machine.js';
 import { MemoryStore } from './pipelines/rihua/memory/store.js';
 import { createMemoryWriter } from './pipelines/rihua/memory/writer.js';
+import { summarizeRiHuaTurn } from './pipelines/rihua/session.js';
+import { PLAN_FILE, RIHUA_LAYOUT } from './pipelines/rihua/constants.js';
 import {
   createDryRunProvider,
   createZhipuProvider,
@@ -30,15 +48,17 @@ import { createDesignerNode } from './pipelines/rihua/nodes/designer.js';
 import { createPlanNode } from './pipelines/rihua/nodes/plan.js';
 import { createScoutNode, type ScoutToolset } from './pipelines/rihua/nodes/scout.js';
 import { runResearch, type NodeDefinition } from './pipelines/rihua/state-machine.js';
-import type { TaskState } from './pipelines/rihua/types.js';
+import { PlanNodeOutputSchema, isClarification, type TaskState } from './pipelines/rihua/types.js';
 
 /** 运行期产物统一落在仓库根的 tasks/（R-LAY-05）；长期记忆也在其下 _memory/（裁决 #17）。 */
 const TASKS_ROOT = path.resolve(process.cwd(), 'tasks');
 
 const USAGE =
   '用法：\n' +
-  '  pnpm dev --topic "<调研命题>" [--task-id <id>] [--dry-run]\n' +
-  '  pnpm chatbi --ask "<问数问题>" [--task-id <id>] [--dry-run]\n' +
+  '  pnpm ask --input "<问题或命题>" [--session <id>] [--task-id <id>] [--dry-run]   # 统一入口，自动识别意图\n' +
+  '  pnpm dev --topic "<调研命题>" [--session <id>] [--task-id <id>] [--dry-run]\n' +
+  '  pnpm chatbi --ask "<问数问题>" [--session <id>] [--task-id <id>] [--dry-run]\n' +
+  '  --session  同一会话内追问（自动带上最近 3 轮上文）\n' +
   '  --dry-run  用确定性 provider 跑通链路，不调用真实模型、零成本';
 
 function readFlag(argv: readonly string[], flag: string): string | undefined {
@@ -47,16 +67,36 @@ function readFlag(argv: readonly string[], flag: string): string | undefined {
   return argv[index + 1];
 }
 
-/** 任务 id = 命题 slug + 命题哈希前 8 位（纪律第 14 章裁决 #13）。 */
-function deriveTaskId(topic: string): string {
-  const slug = topic.replace(/[^\p{Script=Han}\w]+/gu, '-').replace(/^-|-$/g, '').slice(0, 40);
-  const digest = createHash('sha1').update(topic).digest('hex').slice(0, 8);
-  return slug.length > 0 ? `${slug}-${digest}` : `task-${digest}`;
-}
-
 /** 装配层：mcp-rihua-data 的查询结果与 Scout 工具集结构一致，直接透传（节点不依赖 mcp）。 */
 function createDatasetToolset(): ScoutToolset {
   return { listReviews: queryReviews };
+}
+
+/**
+ * 装配层：把 mcp-dw 适配成调研用的数据中台取数入口（M5.5-1）。
+ *
+ * 懒建只读连接：调研不一定都会用到指标；DW 未构建时让 Analyst 的快照降级成缺口
+ * （R-ERR-04），而不是让整条调研流水线启动失败（R-SIM-01：这是真实会发生的路径）。
+ */
+function createMarketQuery(): { query: MarketQuery; close: () => void } {
+  let source: DwDataSource | undefined;
+  let failure: Error | undefined;
+  const connect = async (): Promise<DwDataSource> => {
+    if (failure !== undefined) throw failure;
+    if (source === undefined) {
+      try {
+        source = await DwDataSource.create();
+      } catch (error) {
+        failure = error instanceof Error ? error : new Error(String(error));
+        throw failure;
+      }
+    }
+    return source;
+  };
+  return {
+    query: { queryMetric: async (input) => (await connect()).queryMetric(input) },
+    close: () => source?.close(),
+  };
 }
 
 /**
@@ -96,6 +136,29 @@ function loadLocalEnv(): void {
   }
 }
 
+/**
+ * M5.5-3：读本会话上文（`--session <id>`）。没有该参数时返回 undefined，
+ * 两条流水线的行为与 M5 完全一致（缺省 = 独立单轮任务）。
+ */
+function readSession(argv: readonly string[]): { sessionId: string; turns: SessionTurn[] } | undefined {
+  const sessionId = readFlag(argv, '--session');
+  if (sessionId === undefined || sessionId.length === 0) return undefined;
+  if (!isValidSessionId(sessionId)) throw new Error(`非法的会话标识：${sessionId}`);
+  return { sessionId, turns: readSessionTurns(TASKS_ROOT, sessionId) };
+}
+
+/**
+ * 追加一轮会话记录。会话是增强不是主链：写入失败只提示，不改变任务终态（R-MEM-06 同源）。
+ */
+function appendTurnSafely(record: Parameters<typeof appendSessionTurn>[1]): void {
+  try {
+    appendSessionTurn(TASKS_ROOT, record);
+  } catch (error) {
+    const message = error instanceof Error ? error.message : String(error);
+    process.stderr.write(`会话记录写入失败（不影响本次结果）：${message}\n`);
+  }
+}
+
 export async function bootstrap(argv: readonly string[]): Promise<TaskState | null> {
   const topic = readFlag(argv, '--topic');
   // 空命题在 CLI 层直接拒绝：不再让下游 Zod 校验兜底后留下空任务目录
@@ -106,23 +169,59 @@ export async function bootstrap(argv: readonly string[]): Promise<TaskState | nu
   if (!dryRun) loadLocalEnv();
   const provider = dryRun ? createDryRunProvider() : createZhipuProvider(loadZhipuConfig(process.env));
 
+  // M5.5-3：会话上文（确定性文本块 + 上一轮品类线索）
+  const session = readSession(argv);
+  const sessionContext = session === undefined ? undefined : renderSessionBlock(session.turns) ?? undefined;
+  const priorCategory =
+    session === undefined ? undefined : (latestSessionFacts(session.turns).category as string | undefined);
+  const sessionMeta =
+    session === undefined
+      ? {}
+      : { sessionId: session.sessionId, turn: session.turns.length + 1 };
+
   // M2.5：Plan 召回与 DONE 后写入共用同一个 store（tasks/_memory/rihua/，运行期目录，缺省为空）
   const memoryStore = new MemoryStore(TASKS_ROOT, 'rihua');
+  // M5.5-1：调研接数据中台（Analyst 取固定指标集；DW 不可用时降级为缺口）
+  const market = createMarketQuery();
   const nodes: NodeDefinition[] = [
-    createPlanNode({ provider, memoryStore }),
+    createPlanNode({
+      provider,
+      memoryStore,
+      ...(priorCategory === undefined ? {} : { priorCategory }),
+    }),
     createScoutNode({ provider, toolset: createDatasetToolset() }),
-    createAnalystNode({ provider }),
+    createAnalystNode({ provider, market: market.query }),
     createDesignerNode({ provider }),
     createCriticNode({ provider }),
   ];
 
-  return runResearch({
-    rootDir: TASKS_ROOT,
-    taskId: readFlag(argv, '--task-id') ?? deriveTaskId(topic),
-    topic,
-    nodes,
-    memoryWriter: createMemoryWriter({ provider, store: memoryStore }),
-  });
+  const taskId = readFlag(argv, '--task-id') ?? deriveTaskId(topic, session?.sessionId);
+  try {
+    const state = await runResearch({
+      rootDir: TASKS_ROOT,
+      taskId,
+      topic,
+      nodes,
+      memoryWriter: createMemoryWriter({ provider, store: memoryStore }),
+      ...(sessionContext === undefined ? {} : { sessionContext }),
+      ...sessionMeta,
+    });
+    if (session !== undefined) {
+      const blackboard = Blackboard.open(TASKS_ROOT, taskId, RIHUA_LAYOUT);
+      const summary = summarizeRiHuaTurn(blackboard, state);
+      appendTurnSafely({
+        sessionId: session.sessionId,
+        taskId,
+        pipeline: 'rihua',
+        input: topic,
+        summary: summary.summary,
+        facts: summary.facts,
+      });
+    }
+    return state;
+  } finally {
+    market.close();
+  }
 }
 
 /**
@@ -136,24 +235,140 @@ export async function bootstrapChatbi(argv: readonly string[]): Promise<ChatbiRe
   const dryRun = argv.includes('--dry-run');
   if (!dryRun) loadLocalEnv();
 
+  // M5.5-3：追问（如「那华南呢」）靠这份上文继承上一轮的口径
+  const session = readSession(argv);
+  const sessionContext = session === undefined ? undefined : renderSessionBlock(session.turns) ?? undefined;
+  const sessionMeta =
+    session === undefined
+      ? {}
+      : { sessionId: session.sessionId, turn: session.turns.length + 1 };
+
   const dataSource = await DwDataSource.create();
   try {
     const catalog = dataSource.searchMetrics().metrics;
     const provider = dryRun
       ? createChatbiDryRunProvider(catalog)
       : createZhipuProvider(loadZhipuConfig(process.env));
-    return await runChatbi({
+    const taskId = readFlag(argv, '--task-id') ?? deriveTaskId(question, session?.sessionId);
+    const result = await runChatbi({
       rootDir: TASKS_ROOT,
-      taskId: readFlag(argv, '--task-id') ?? deriveTaskId(question),
+      taskId,
       question,
       provider,
       toolset: createDwToolset(dataSource),
       catalog,
+      ...(sessionContext === undefined ? {} : { sessionContext }),
+      ...sessionMeta,
     });
+    if (session !== undefined) {
+      const summary = summarizeChatbiTurn(result);
+      appendTurnSafely({
+        sessionId: session.sessionId,
+        taskId,
+        pipeline: 'chatbi',
+        input: question,
+        summary: summary.summary,
+        facts: summary.facts,
+      });
+    }
+    return result;
   } finally {
     dataSource.close();
   }
 }
+
+/** M5-2：CLARIFYING 时把候选选项打到 stdout（"为什么没继续"要能被看见，R-ERR-03 同源）。 */
+function printRiHuaClarification(taskId: string): void {
+  const blackboard = Blackboard.open(TASKS_ROOT, taskId, RIHUA_LAYOUT);
+  const parsed = PlanNodeOutputSchema.safeParse(blackboard.readJsonOf('plan', PLAN_FILE));
+  if (parsed.success && isClarification(parsed.data)) {
+    process.stdout.write(`\n${renderClarificationMarkdown('需要澄清（rihua）', parsed.data)}\n`);
+  }
+}
+
+/** 统一入口的结果：分发到哪条流水线，或"需要澄清"。 */
+export interface RoutedOutcome {
+  taskId: string;
+  kind: 'chatbi' | 'research' | 'clarification';
+  decision: RouteDecision;
+  clarification?: Clarification;
+}
+
+/**
+ * 统一入口（M5.5-2）：`pnpm ask --input "<输入>" [--dry-run]`。
+ *
+ * 路由事实先落盘（state.route + route/decision.json + route.decided 事件 + 一条账本行），
+ * 再交给既有流水线跑；不确定时不猜，落一个只含两个选项的 CLARIFYING 任务。
+ */
+export async function bootstrapAsk(argv: readonly string[]): Promise<RoutedOutcome | null> {
+  const input = readFlag(argv, '--input');
+  if (input === undefined || input.trim().length === 0) return null;
+
+  const dryRun = argv.includes('--dry-run');
+  if (!dryRun) loadLocalEnv();
+  // 路由分类只在真实模式下调模型：演示模式零成本、确定性（关键词不唯一即转澄清）。
+  const provider = dryRun ? undefined : createZhipuProvider(loadZhipuConfig(process.env));
+  const sessionId = readFlag(argv, '--session');
+  const taskId = readFlag(argv, '--task-id') ?? deriveTaskId(input, sessionId);
+
+  // M5.5-3：同一会话的追问沿用它上一轮所属的流水线（"那华南呢"没有意图词，但意图明确）
+  const sessionTurnsForHint = sessionId === undefined ? undefined : readSessionTurns(TASKS_ROOT, sessionId);
+  const hint: RouteIntent | undefined =
+    sessionId === undefined
+      ? undefined
+      : (() => {
+          if (!isValidSessionId(sessionId)) throw new Error(`非法的会话标识：${sessionId}`);
+          const last = sessionTurnsForHint?.at(-1);
+          return last === undefined
+            ? undefined
+            : last.pipeline === 'chatbi'
+              ? 'chatbi'
+              : last.pipeline === 'rihua'
+                ? 'research'
+                : undefined;
+        })();
+
+  const { decision, usage } = await routeInput(input, {
+    ...(provider === undefined ? {} : { provider }),
+    ...(hint === undefined ? {} : { sessionHint: hint }),
+  });
+
+  if (decision.intent === 'uncertain') {
+    // 澄清任务用独立 id：否则用户点完选项再带显式模式重发时，会同名命中这条 CLARIFYING 终态，
+    // 真正的流水线任务永远起不来（实测踩到）。
+    const clarifyTaskId = deriveTaskId(input, `route:${sessionId ?? ''}`);
+    const clarification = writeRouteClarification({
+      rootDir: TASKS_ROOT,
+      taskId: clarifyTaskId,
+      input,
+      decision,
+    });
+    return { taskId: clarifyTaskId, kind: 'clarification', decision, clarification };
+  }
+
+  const research = decision.intent === 'research';
+  recordRoute({
+    rootDir: TASKS_ROOT,
+    taskId,
+    input,
+    pipeline: research ? 'rihua' : 'chatbi',
+    layout: research ? RIHUA_LAYOUT : CHATBI_LAYOUT,
+    decision,
+    usage,
+    ...(sessionId === undefined ? {} : { sessionId }),
+    ...(sessionTurnsForHint === undefined ? {} : { turn: sessionTurnsForHint.length + 1 }),
+  });
+
+  const forwarded = [research ? '--topic' : '--ask', input, '--task-id', taskId];
+  if (dryRun) forwarded.push('--dry-run');
+  // M5.5-3：会话必须透传，否则统一入口自己读了上文又被下游丢掉
+  if (sessionId !== undefined) forwarded.push('--session', sessionId);
+  if (research) await bootstrap(forwarded);
+  else await bootstrapChatbi(forwarded);
+
+  return { taskId, kind: research ? 'research' : 'chatbi', decision };
+}
+
 
 /** 作为脚本直接执行时才跑（被测试 import 时保持无副作用）。 */
 function isDirectRun(): boolean {
@@ -164,7 +379,20 @@ function isDirectRun(): boolean {
 if (isDirectRun()) {
   const argv = process.argv.slice(2);
   try {
-    if (argv.includes('--ask')) {
+    if (argv.includes('--input')) {
+      const routed = await bootstrapAsk(argv);
+      if (routed === null) {
+        process.stderr.write(`${USAGE}\n`);
+      } else {
+        process.stdout.write(
+          `taskId=${routed.taskId} kind=${routed.kind} intent=${routed.decision.intent} confidence=${routed.decision.confidence.toFixed(2)} method=${routed.decision.method}\n`,
+        );
+        process.stdout.write(`路由理由：${routed.decision.reason}\n`);
+        if (routed.clarification !== undefined) {
+          process.stdout.write(`\n${renderClarificationMarkdown('需要确认意图', routed.clarification)}\n`);
+        }
+      }
+    } else if (argv.includes('--ask')) {
       const result = await bootstrapChatbi(argv);
       if (result === null) {
         process.stderr.write(`${USAGE}\n`);
@@ -177,6 +405,7 @@ if (isDirectRun()) {
         process.stderr.write(`${USAGE}\n`);
       } else {
         process.stdout.write(`taskId=${state.taskId} state=${state.state}\n`);
+        if (state.state === 'CLARIFYING') printRiHuaClarification(state.taskId);
       }
     }
   } catch (error) {
@@ -189,4 +418,10 @@ if (isDirectRun()) {
   }
 }
 
-export { runResearch, createPlanNode, createScoutNode, deriveTaskId, createDwToolset };
+export {
+  runResearch,
+  createPlanNode,
+  createScoutNode,
+  deriveTaskId,
+  createDwToolset,
+};
