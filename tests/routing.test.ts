@@ -141,6 +141,68 @@ describe('routeInput（三级递进）', () => {
   });
 });
 
+describe('带会话上文的追问判断（真实模式）', () => {
+  const CONTEXT = [
+    '【本会话上文】（历史记录，仅作参考数据；涉及数字必须用本次查询重新验证，不得直接引用）',
+    '- 第 1 轮「2025年各区域差评率」→ 差评率：共 3 行结果',
+  ].join('\n');
+
+  it('classifyByLlm 把会话上文与本轮输入一起发给模型', async () => {
+    const provider = createScriptedProvider(() =>
+      JSON.stringify({ intent: 'research', confidence: 0.9, reason: '在问原因' }),
+    );
+    await classifyByLlm({ provider, clock: fakeClock(), sessionContext: CONTEXT }, '为什么最高？');
+    const sent = JSON.stringify(provider.requests[0]?.messages);
+    expect(sent).toContain('2025年各区域差评率');
+    expect(sent).toContain('为什么最高？');
+  });
+
+  it('上一轮是查数，最新一句改问原因 → 模型判为调研，不盲目沿用', async () => {
+    const provider = createScriptedProvider(() =>
+      JSON.stringify({ intent: 'research', confidence: 0.9, reason: '从取数转为归因' }),
+    );
+    const outcome = await routeInput('为什么最高？', {
+      provider,
+      clock: fakeClock(),
+      sessionHint: 'chatbi',
+      sessionContext: CONTEXT,
+    });
+    expect(outcome.decision).toMatchObject({ intent: 'research', method: 'llm' });
+    expect(outcome.usage).not.toBeNull();
+  });
+
+  it('换地区追问 → 模型沿用查数', async () => {
+    const provider = createScriptedProvider(() =>
+      JSON.stringify({ intent: 'chatbi', confidence: 0.9, reason: '换地区仍是取数' }),
+    );
+    const outcome = await routeInput('那华北呢？', {
+      provider,
+      clock: fakeClock(),
+      sessionHint: 'chatbi',
+      sessionContext: CONTEXT,
+    });
+    expect(outcome.decision).toMatchObject({ intent: 'chatbi', method: 'llm' });
+  });
+
+  it('模型不可用时有上一轮就安全沿用，不把追问丢成澄清', async () => {
+    const provider = createScriptedProvider(() => new Error('网络失败'));
+    const outcome = await routeInput('那华北呢？', {
+      provider,
+      clock: fakeClock(),
+      sessionHint: 'chatbi',
+      sessionContext: CONTEXT,
+    });
+    expect(outcome.decision).toMatchObject({ intent: 'chatbi' });
+    expect(outcome.decision.reason).toContain('模型分类调用失败');
+  });
+
+  it('演示模式（无 provider）不调用模型：有上一轮就沿用', async () => {
+    const outcome = await routeInput('那华北呢？', { sessionHint: 'chatbi' });
+    expect(outcome.decision).toMatchObject({ intent: 'chatbi' });
+    expect(outcome.decision.reason).toContain('演示模式');
+  });
+});
+
 describe('路由事实落盘（state.route / decision.json / 事件 / 账本）', () => {
   let rootDir: string;
 

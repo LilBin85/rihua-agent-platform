@@ -67,6 +67,17 @@ export interface RouteOutcome {
 /** 会话追问沿用的置信度：低于关键词但高于阈值（这不是猜，是"同一会话同一任务"的连续性）。 */
 const SESSION_HINT_CONFIDENCE = 0.8;
 
+/** 沿用上一轮的结论（演示模式，或真实模式下模型不可用时的安全回退）。 */
+function inheritedDecision(intent: RouteIntent, reason: string): RouteDecision {
+  return {
+    intent,
+    confidence: SESSION_HINT_CONFIDENCE,
+    method: 'keyword',
+    reason: `${reason}（上一轮属于${intent === 'chatbi' ? '查数据' : '调研'}）`,
+    matched: [],
+  };
+}
+
 const CAUSAL_WORDS = ['为什么', '什么原因', '原因是什么', '原因分析', '归因'] as const;
 const CAUSAL_METRICS = ['差评率', '销量', '成交额', '销售额', '营收', '平均评分', '评论数', '客单价', '订单量'] as const;
 
@@ -84,61 +95,71 @@ function classifyCausalQuestion(text: string): RouteDecision | null {
 }
 
 /**
- * 路由主入口：关键词唯一命中即分发；两类关键词都不明确时才调用 cheap 模型。
- * 归因提问优先于指标名："为什么华东差评率最高"是在问原因，不是再次查询差评率。
+ * 路由主入口（四级递进，成本递增）：
+ *   ① 归因提问且带指标名 → 调研（零成本，"为什么华东差评率最高"不是再查一次）；
+ *   ② 关键词唯一命中 → 直接分发（零成本）；
+ *   ③ 真实模式：把本轮输入与最近几轮上文一起交给 cheap 模型判断——
+ *      "那华北呢"会沿用查数，"为什么最高"会改判调研；
+ *   ④ 演示模式不调用模型：有上一轮就沿用，否则转澄清，不瞎猜。
+ * 真实模式下模型不可用（报错/输出不合法）时回退到上一轮意图，避免把追问丢成澄清。
  */
 export async function routeInput(
   text: string,
-  options: { provider?: LlmProvider; clock?: Clock; sessionHint?: RouteIntent } = {},
+  options: {
+    provider?: LlmProvider;
+    clock?: Clock;
+    sessionHint?: RouteIntent;
+    /** 最近几轮的渲染块（core/session.ts 的 renderSessionBlock 结果）。 */
+    sessionContext?: string;
+  } = {},
 ): Promise<RouteOutcome> {
   const causal = classifyCausalQuestion(text);
   if (causal !== null) return { decision: causal, usage: null };
+
   const keyword = classifyByKeywords(text, ROUTE_LEXICON);
   if (keyword !== null) return { decision: keyword, usage: null };
 
-  if (options.sessionHint !== undefined && options.sessionHint !== 'uncertain') {
-    return {
-      decision: {
-        intent: options.sessionHint,
-        confidence: SESSION_HINT_CONFIDENCE,
-        method: 'keyword',
-        reason: `本会话上一轮属于${options.sessionHint === 'chatbi' ? '查数据' : '调研'}，这句话没有新的意图关键词，按追问沿用`,
-        matched: [],
-      },
-      usage: null,
-    };
-  }
+  const hint = options.sessionHint === undefined || options.sessionHint === 'uncertain' ? undefined : options.sessionHint;
 
-  if (options.provider === undefined) {
-    return {
-      decision: {
-        intent: 'uncertain',
-        confidence: 0,
-        method: 'keyword',
-        reason: '关键词无法唯一判定，且当前为演示模式（不调用模型）',
-        matched: [],
+  if (options.provider !== undefined) {
+    const classified = await classifyByLlm(
+      {
+        provider: options.provider,
+        ...(options.clock === undefined ? {} : { clock: options.clock }),
+        ...(options.sessionContext === undefined ? {} : { sessionContext: options.sessionContext }),
       },
-      usage: null,
-    };
-  }
-
-  const classified = await classifyByLlm(
-    { provider: options.provider, clock: options.clock },
-    text,
-  );
-  if (classified === null) {
+      text,
+    );
+    if (classified !== null) return { decision: classified.decision, usage: classified.usage };
+    if (hint !== undefined) {
+      return { decision: inheritedDecision(hint, '模型分类调用失败，按本会话上一轮沿用'), usage: null };
+    }
     return {
       decision: {
         intent: 'uncertain',
         confidence: 0,
         method: 'llm',
-        reason: '意图分类调用失败或输出不合法，按不确定处理',
+        reason: '意图分类调用失败或输出不合法，且没有可沿用的上一轮，按不确定处理',
         matched: [],
       },
       usage: null,
     };
   }
-  return { decision: classified.decision, usage: classified.usage };
+
+  if (hint !== undefined) {
+    return { decision: inheritedDecision(hint, '演示模式不调用模型，按本会话上一轮沿用'), usage: null };
+  }
+
+  return {
+    decision: {
+      intent: 'uncertain',
+      confidence: 0,
+      method: 'keyword',
+      reason: '关键词无法唯一判定，且当前为演示模式（不调用模型）',
+      matched: [],
+    },
+    usage: null,
+  };
 }
 
 /** 路由澄清任务的落盘形态（面板读它渲染可点选项）。 */
