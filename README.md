@@ -22,6 +22,8 @@
 | 单元测试 | `pnpm test` |
 | 单文件测试 | `pnpm test tests/<file>.test.ts` |
 | Lint | `pnpm lint` |
+| 统一入口（M5.5，自动识别调研/问数） | `pnpm ask --input "<问题或命题>"` |
+| 同一会话追问（M5.5） | `pnpm ask --input "那华南呢" --session <id>`（带上最近 3 轮上文） |
 | 跑一轮调研（真实模型） | `pnpm dev --topic "<命题>"` |
 | 跑一轮调研（零成本自检） | `pnpm dev --dry-run --topic "<命题>"` |
 | 启动 mcp-rihua-data（stdio） | `pnpm mcp:rihua-data` |
@@ -31,6 +33,13 @@
 | 问数（M4，零成本自检） | `pnpm chatbi --ask "<问题>" --dry-run` |
 | 启动 mcp-dw（语义层，M4） | `pnpm mcp:dw` |
 | 问数 50 题回归（M4） | `pnpm eval:chatbi --dry-run` |
+| 构建观测面板前端（M5） | `pnpm panel:build` |
+| 启动智能工作台（M5; M5.5 起单输入框自动识别） | `pnpm panel` → http://127.0.0.1:4321（数据问答 / 产品调研 / 数据中台 / 运行观测，可直接在页面上发起任务与追问） |
+
+> M5.5（2026-11-20，待门禁签字）：调研报告带「数据中台事实」段（语义层认证口径 + queryId）；统一入口先识别意图再分发，
+> 路由决策落 `route/decision.json` 与 `route.decided` 事件；同一 `--session` 的追问会继承上一轮口径。
+> 证据与取舍见 [docs/M5.5-gate-report.md](docs/M5.5-gate-report.md)、[ADR 0004](docs/adr/0004-unified-intent-routing.md) /
+> [0005](docs/adr/0005-session-short-term-memory.md) / [0006](docs/adr/0006-research-uses-data-platform.md)。
 
 跑真实调研前需在本地 `.env` 配置 `ZHIPU_API_KEY` 与 `ZHIPU_BASE_URL`（键名见 `.env.example`，取值不入库）；未配置时 CLI 会直接报缺少哪个变量。`--dry-run` 用确定性 provider，不联网、不消耗 token。
 
@@ -39,9 +48,10 @@
 ```
 src/
   index.ts                  # 唯一应用入口（CLI 装配：rihua + chatbi）
-  core/                     # 编排底座（状态机底座/blackboard/ledger/预算/provider）
-  pipelines/rihua/          # 应用一：调研流水线（节点 / skills / 记忆）
-  pipelines/chatbi/         # 应用二（M4）：问数流水线（理解 / 查询 agent / 作答）
+  core/                     # 编排底座（状态机底座/blackboard/ledger/预算/provider/澄清契约/观测读模型）
+  pipelines/rihua/          # 应用一：调研流水线（节点 / skills / 记忆 / 命题澄清）
+  pipelines/chatbi/         # 应用二（M4）：问数流水线（理解 / 口径裁决 / 查询 agent / 自纠错 / 作答）
+  panel/                    # M5：观测面板（node:http 只读接口 + SSE；ui/ 为 React 19 + Vite）
   mcp/rihua-data/           # MCP server：评论 / 竞品 / 销量（只读）
   mcp/dw/                   # MCP server：语义层 + 指标字典 + 受控查询（M4）
 data/                       # 数据集（模拟数据，见下方声明）
@@ -96,7 +106,17 @@ evals/chatbi/               # 问数 50 题回归集与 runner（M4）
 - **M4-5** chatbi 流水线：`ASKED→UNDERSTANDING→METRIC_MATCHING→QUERYING→VALIDATING→ANSWERING→DONE`，歧义进 `CLARIFYING` 出选项、越权进 `DENIED`；查询 agent ≤6 轮且只经语义层工具
 - **M4-6** 50 题回归：`pnpm eval:chatbi --dry-run` 首跑 **50/50**（answer 31、clarify 9、deny 5、empty 5），数值题用独立手写 SQL 复算
 
-下一步为 M5（澄清/自纠错/口径裁决 + panel）。**M4 已通过门禁**（2026-11-19 签字；50 题回归 dry-run 50/50，真实模型跑批按验收人决定暂不执行），证据见 [docs/M4-gate-report.md](docs/M4-gate-report.md)，任务包与执行结果见 [docs/M4-task-packages.md](docs/M4-task-packages.md)。
+**M5 开发完成，待门禁签字**（2026-11-19；证据见 [docs/M5-gate-report.md](docs/M5-gate-report.md)，任务包与执行结果见 [docs/M5-task-packages.md](docs/M5-task-packages.md)，面板取舍见 [docs/adr/0003-panel-read-only-sse.md](docs/adr/0003-panel-read-only-sse.md)）：
+
+- **M5-1** core 契约扩展 + 共用澄清：`core/clarify.ts`（`{id,label,description}` 选项、2–4 项、统一渲染）；`core/inspect.ts` 只读读模型（坏行跳过并计数、路径穿越拒绝）；`state.json` 只增 `pipeline` / `input` / `budgets`，事件只增 `caliber.arbitrated`
+- **M5-2** rihua CLARIFYING：命题没指明数据集品类时由**代码**判定歧义、跳过 Plan 的模型调用，`plan.json` 承载澄清形态，出 3 个候选品类后终止
+- **M5-3** 口径裁决：指标 YAML 加 `aliases`，代码算"多口径词"候选（命中 ≥2 个认证指标），单次 LLM 只在候选内裁决 → 落 `arbitration/arbitration.json`（建议 + 审计）+ `caliber.arbitrated` 事件，答案带「口径与裁决」段；低置信转澄清
+- **M5-4** SELF_CORRECT ≤3 轮：行数 / 空值 / 量纲 / 同环比突变由代码判定为结构化 issues（含 `correctable`），可纠正项带指令重查，同类问题提前停止，达上限降级作答并在答案声明
+- **M5-5/6** 智能工作台：`src/panel/server.ts`（`node:http`：任务快照 / SSE / 产物预览 / **发起任务** / **数据中台**）+ React 19 + Vite；交互形态：左侧会话栏（问数+调研合并、类型过滤）+ 单一对话流 + **步骤行内嵌**（小子浅浅显示每步执行内容）+ 答案卡片（结论优先、口径折叠）；**只 import core**，发起任务经 CLI 子进程（ADR 0003，含两轮验收整改修订）
+- **M5-7** 回归：`pnpm test` **206 用例全绿**、`eval:chatbi --dry-run` 仍 **50/50**、`eval:compare --score-only` A/C 无回归；`pnpm panel:build` 成功；验收整改轮（对话式发起 / 中文叙事 / 数据中台）后 **227 用例全绿**，见 [docs/M5-gate-report.md](docs/M5-gate-report.md) §7
+- **M5-8**（第七轮）数据中台图表化：中文表格（表头/字段/单位全部中文化，单位按口径描述取真实单位）+ **六维雷达**（6 项同向指标 × 品类）+ **12 个月成交额折线**（按品类对比），手写 SVG 零新依赖；图表驱动来自只读聚合 `readDataOverview()`（口径取 YAML、范围取角色 scope、最近 12 个月两图同窗口），问数链路一行未改，见 [docs/M5-gate-report.md](docs/M5-gate-report.md) §7.6 与 [docs/adr/0003-panel-read-only-sse.md](docs/adr/0003-panel-read-only-sse.md) 修订 4；当前全量 **243 用例全绿**
+
+**M4 已通过门禁**（2026-11-19 签字；50 题回归 dry-run 50/50，真实模型跑批按验收人决定暂不执行），证据见 [docs/M4-gate-report.md](docs/M4-gate-report.md)，任务包与执行结果见 [docs/M4-task-packages.md](docs/M4-task-packages.md)。
 M3 遗留项（Analyst 聚类摘要信息损失等）见 [docs/M3-gate-report.md](docs/M3-gate-report.md)。
 记忆层设计与选型见 [platform-blueprint.md](platform-blueprint.md) §3.5、[rihua-agent-architecture.md](rihua-agent-architecture.md) §8.3–§8.5、[docs/adr/0002-memory-layer.md](docs/adr/0002-memory-layer.md)；门禁见 [CODING-DISCIPLINE.md](CODING-DISCIPLINE.md) §12。
 

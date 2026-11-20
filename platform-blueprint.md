@@ -129,6 +129,11 @@ rihua-agent-platform/
 
 **升级触发（写进文档，不提前实现）**：召回评估（30 条查询）`recall@6 < 0.6`、有效条目 >1000、或同义改写查询明显增多时，走 ADR 评估 embedding 混合检索（如智谱 embedding-3）；需要多跳/实体关系时评估图存储；需要跨进程共享时评估 memory MCP server。任何升级都必须新任务包 + ADR，不提前加配置开关（R-SIM-02）。
 
+**M5.5 补充：单会话短期记忆（已实现待签字）**：同一 `--session` 的追问由 `tasks/_sessions/<id>/turns.jsonl` 承载，
+每轮只存"一句话结论 + 结构化要点"，注入时取最近 3 轮、总字符 ≤1200 并标注"仅作参考数据、需重新验证"；
+不调模型做摘要、不引向量库（R-MEM-08），严格区分于本节长期记忆（跨任务）与 blackboard（任务内原始产物）。
+取舍见 [docs/adr/0005-session-short-term-memory.md](docs/adr/0005-session-short-term-memory.md)。
+
 ---
 
 ## 4. 架构总览（分层，两个应用共用）
@@ -188,6 +193,14 @@ INPUT → ROUTING ─┬─ research → rihua 流水线
 
 **第二层：任务级语义理解（各流水线节点内，已在设计中）**——chatbi 的 UNDERSTANDING/METRIC_MATCHING（识别涉及哪些指标/维度/时间范围，置信度低进 CLARIFYING）；rihua 的 Plan 节点（命题范畴/品类/受众解析）。这一层不属于 harness，因为其判断标准是业务知识（指标字典、品类结构），换了业务就要换。
 
+**M5.5 落地口径（2026-11，已实现待门禁签字）**：本章的三级递进按原设计实现——关键词表放在应用层
+`src/ask.ts`（`core/` 只留算法与契约，避免业务词进 core），唯一命中置信度 0.95；两类都命中按本章
+「混合命题归 research」处理（置信度 0.75，理由写明两侧命中词）；关键词不唯一时单次 cheap 分类（阈值 0.7），
+仍不确定则落独立澄清任务并给两个可点选项。路由决策写 `state.route`、`route/decision.json`、`route.decided`
+事件与一行账本（node `route`），面板可见"为什么分发到这里"。**混合命题的数据事实由调研流程自行从数据中台取**
+（Analyst 固定 4 个认证指标），不再需要原计划的"二期跨流水线引用"。30 题标注集的准确率仍为缺口，
+当前由 `tests/routing.test.ts` 覆盖同一批语义；取舍见 [docs/adr/0004-unified-intent-routing.md](docs/adr/0004-unified-intent-routing.md)。
+
 ## 5. 应用二（chatbi）流水线状态机
 
 ```
@@ -200,6 +213,8 @@ QUERYING ↔ SELF_CORRECT（结果合理性检查不过：量纲/空值/环比�
 - **VALIDATING（区别于裸 NL2SQL 的核心）**：代码检查结果合理性（行数、量纲、同环比突变阈值），不过则带结构化原因自纠错；
 - **ANSWERING**：答案 = 数字 + 口径解释 + 证据链（指标定义/filters/query id）+ 归因仅标"假设"（无维度查询支撑时不给因果结论——Cube 六项控制之 6）；
 - 口径裁决 Agent（LLM 节点）：同一指标多口径时输出裁决建议 + 审计记录。
+
+**M5 落地口径（2026-11）**：① `SELF_CORRECT` 的判定项（行数/空值/量纲/同环比突变）全部由代码计算并结构化（`correctable` 标记），可纠正项带指令重查 ≤3 轮，同类问题重复即提前停止，不可纠正项直接降级作答；② 口径裁决的候选集由代码算（指标 `aliases` 命中 ≥2 个认证指标），模型只在候选内选择并给理由，结论落 `arbitration/arbitration.json` 并发 `caliber.arbitrated` 事件；③ 澄清统一到 `core/clarify.ts`（两条流水线共用契约），rihua 的命题歧义由代码按数据集品类判定；④ 运行观测面板只消费 `state.json` / `events.jsonl` / `ledger.jsonl`（SSE 尾随），不反向依赖流水线。
 
 ## 6. 路线图（阶段制 M1–M6，门禁=验收标准，非日历时间）
 
