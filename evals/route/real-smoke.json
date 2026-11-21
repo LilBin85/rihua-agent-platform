@@ -1,0 +1,88 @@
+[
+  {
+    "id": "rr01",
+    "category": "plain_research",
+    "question": "梳理年轻家庭选择洗衣凝珠时最在意的因素",
+    "expectedIntent": "research",
+    "expectedMethod": "llm"
+  },
+  {
+    "id": "rr02",
+    "category": "causal_research",
+    "question": "用户不再购买这类产品时，背后的常见驱动因素有哪些",
+    "expectedIntent": "research",
+    "expectedMethod": "llm"
+  },
+  {
+    "id": "rr03",
+    "category": "mixed_primary_research",
+    "question": "先梳理消费者可能遇到的问题，再判断是否要看具体经营数字",
+    "expectedIntent": "research",
+    "expectedMethod": "llm",
+    "notes": "明确的混合诉求；要看输入没有显式规则词命中时模型能否判断主诉求。"
+  },
+  {
+    "id": "rr04",
+    "category": "plain_chatbi",
+    "question": "给我一张2025年洗衣凝珠和洗衣液的每单金额对照表",
+    "expectedIntent": "chatbi",
+    "expectedMethod": "llm"
+  },
+  {
+    "id": "rr05",
+    "category": "plain_chatbi",
+    "question": "把2024年线上订单数按季度整理成表",
+    "expectedIntent": "chatbi",
+    "expectedMethod": "llm"
+  },
+  {
+    "id": "rr06",
+    "category": "unsupported_or_uncertain",
+    "question": "帮我把这段文字翻译成英文",
+    "expectedIntent": "uncertain",
+    "expectedMethod": "llm"
+  },
+  {
+    "id": "rr07",
+    "category": "unsupported_or_uncertain",
+    "question": "写一首关于春天的诗",
+    "expectedIntent": "uncertain",
+    "expectedMethod": "llm"
+  },
+  {
+    "id": "rr08",
+    "category": "indirect_research",
+    "question": "新手第一次用这类产品时，通常会在哪些地方感到不方便",
+    "expectedIntent": "research",
+    "expectedMethod": "llm"
+  },
+  {
+    "id": "rr09",
+    "category": "indirect_chatbi",
+    "question": "请将2025年11月前后各一个月的交易笔数整理成逐月明细",
+    "expectedIntent": "chatbi",
+    "expectedMethod": "llm"
+  },
+  {
+    "id": "rr10",
+    "category": "causal_research",
+    "question": "消费者用过一次后不再选择洗衣液，可能是哪些因素造成的",
+    "expectedIntent": "research",
+    "expectedMethod": "llm"
+  },
+  {
+    "id": "rr11",
+    "category": "unsupported_or_uncertain",
+    "question": "帮我安排下周的出差日程",
+    "expectedIntent": "uncertain",
+    "expectedMethod": "llm"
+  },
+  {
+    "id": "rr12",
+    "category": "mixed_primary_chatbi",
+    "question": "先列出2025年按地区分组的每单金额，包装怎么改之后再讨论",
+    "expectedIntent": "chatbi",
+    "expectedMethod": "llm",
+    "notes": "混合语境中当前明确要求先查询数字；不能被“包装调研”词面带跑。"
+  }
+]

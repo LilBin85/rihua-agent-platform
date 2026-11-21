@@ -16,6 +16,8 @@
     "src/**/*.ts",
     "src/**/*.tsx",
     "tests/**/*.ts",
+    "evals/real-smoke.ts",
+    "evals/real-smoke-core.ts",
     "vitest.config.ts"
   ]
 }

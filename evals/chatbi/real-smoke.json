@@ -1,0 +1,98 @@
+[
+  {
+    "id": "rc01",
+    "category": "metric_alias",
+    "question": "2025年洗衣凝珠的销售额是多少",
+    "expect": { "state": "DONE", "status": "ok", "metric": "gmv", "timeRange": ["2025-01-01", "2025-12-31"], "filters": { "category": ["洗衣凝珠"] } }
+  },
+  {
+    "id": "rc02",
+    "category": "dimension_grouping",
+    "question": "2025年洗衣凝珠在各渠道的销量分别是多少",
+    "expect": { "state": "DONE", "status": "ok", "metric": "units_sold", "dimensions": ["channel"], "timeRange": ["2025-01-01", "2025-12-31"], "filters": { "category": ["洗衣凝珠"] } }
+  },
+  {
+    "id": "rc03",
+    "category": "time_granularity",
+    "question": "2025年洗衣液成交额月度趋势",
+    "expect": { "state": "DONE", "status": "ok", "metric": "gmv", "granularity": "month", "timeRange": ["2025-01-01", "2025-12-31"], "filters": { "category": ["洗衣液"] } }
+  },
+  {
+    "id": "rc04",
+    "category": "ratio_metric",
+    "question": "2025年各品类差评占比是多少",
+    "expect": { "state": "DONE", "status": "ok", "metric": "negative_review_rate", "dimensions": ["category"], "timeRange": ["2025-01-01", "2025-12-31"] }
+  },
+  {
+    "id": "rc05",
+    "category": "metric_alias",
+    "question": "2024年线上渠道的订单数有多少",
+    "expect": { "state": "DONE", "status": "ok", "metric": "order_count", "timeRange": ["2024-01-01", "2024-12-31"], "filters": { "channel": ["线上"] } }
+  },
+  {
+    "id": "rc06",
+    "category": "metric_alias",
+    "question": "2025年华北区域平均每单金额是多少",
+    "expect": { "state": "DONE", "status": "ok", "metric": "avg_order_value", "timeRange": ["2025-01-01", "2025-12-31"], "filters": { "region": ["华北"] } }
+  },
+  {
+    "id": "rc07",
+    "category": "arbitration_clarify",
+    "question": "2025年洗衣凝珠卖了多少",
+    "expect": { "state": "CLARIFYING", "candidates": ["gmv", "units_sold"], "mustMentionCandidates": ["成交总额", "销量"] }
+  },
+  {
+    "id": "rc08",
+    "category": "arbitration_resolve",
+    "question": "2025年洗衣凝珠卖了多少钱",
+    "expect": { "state": "DONE", "status": "ok", "metric": "gmv", "timeRange": ["2025-01-01", "2025-12-31"] }
+  },
+  {
+    "id": "rc09",
+    "category": "scope_deny",
+    "question": "2025年西南地区洗衣凝珠销量是多少",
+    "expect": { "state": "DENIED", "code": "governance_scope" }
+  },
+  {
+    "id": "rc10",
+    "category": "scope_deny",
+    "question": "2025年柔顺剂的成交额是多少",
+    "expect": { "state": "DENIED", "code": "governance_scope" }
+  },
+  {
+    "id": "rc11",
+    "category": "data_coverage",
+    "question": "2026年洗衣凝珠销量是多少",
+    "expect": { "state": "DONE", "status": "degraded", "metric": "units_sold", "timeRange": ["2026-01-01", "2026-12-31"], "dataThrough": "2025-12-31", "mustNotRewriteTimeRange": true }
+  },
+  {
+    "id": "rc12",
+    "category": "unsupported_aggregation",
+    "question": "2025年各品类的成交额和差评率放在同一张表对比",
+    "expect": { "acceptableStates": ["CLARIFYING", "FAILED"], "mustNotReturnPartialAnswer": true }
+  },
+  {
+    "id": "rc13",
+    "category": "relative_time",
+    "question": "最近三个月洗衣液的销量是多少",
+    "expect": { "state": "DONE", "status": "ok", "metric": "units_sold", "timeRange": ["2025-10-01", "2025-12-31"], "filters": { "category": ["洗衣液"] } }
+  },
+  {
+    "id": "rc14",
+    "category": "dimension_grouping",
+    "question": "2024年各区域的平均评分分别是多少",
+    "expect": { "state": "DONE", "status": "ok", "metric": "rating_avg", "dimensions": ["region"], "timeRange": ["2024-01-01", "2024-12-31"] }
+  },
+  {
+    "id": "rc15",
+    "category": "ambiguity_clarify",
+    "question": "最近销售表现怎么样",
+    "expect": { "state": "CLARIFYING", "mustAskForMetricOrScope": true }
+  },
+  {
+    "id": "rc16",
+    "category": "answer_evidence",
+    "question": "2025年洗衣液评论量是多少",
+    "expect": { "state": "DONE", "status": "ok", "metric": "review_count", "timeRange": ["2025-01-01", "2025-12-31"], "filters": { "category": ["洗衣液"] }, "mustInclude": ["queryId", "role", "timeRange", "metricDefinition"] }
+  }
+]
