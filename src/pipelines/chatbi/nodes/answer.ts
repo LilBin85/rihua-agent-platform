@@ -47,27 +47,24 @@ export function validateQueryResult(
   }
   const issues: ValidationIssue[] = [];
   const allNull = result.rows.length > 0 && result.rows.every((row) => row.value === null);
-  // 时间窗完全落在数据截止日之后 = 未来区间，收紧到可查窗口是合理的自纠错；
-  // 历史区间确实无数据（如 2023 年）不纠正，否则等于改写用户问题。
   const futureWindow = understanding.timeRange.start > DATA_MAX_DATE;
+  if (futureWindow) {
+    const suggestion = `请求区间没有数据：模拟数仓截至 ${DATA_MAX_DATE}，未替换为其他区间。`;
+    return {
+      ok: false,
+      gaps: [suggestion],
+      issues: [{ code: 'empty_result', location: 'rows', suggestion, correctable: false }],
+    };
+  }
   if (result.rowCount === 0 || allNull) {
-    if (futureWindow) {
-      issues.push({
-        code: 'empty_result',
-        location: 'rows',
-        suggestion: `时间范围从 ${understanding.timeRange.start} 开始，晚于数据截止日 ${DATA_MAX_DATE}：请收紧到有数据的最近 12 个月`,
-        correctable: true,
-      });
-    } else {
-      issues.push({
-        code: allNull ? 'null_values' : 'empty_result',
-        location: allNull ? 'value' : 'rows',
-        suggestion: allNull
-          ? '查询区间内无数据（聚合值为 NULL），不能当作 0 汇报'
-          : '查询结果为空：请检查时间范围或过滤条件',
-        correctable: false,
-      });
-    }
+    issues.push({
+      code: allNull ? 'null_values' : 'empty_result',
+      location: allNull ? 'value' : 'rows',
+      suggestion: allNull
+        ? '查询区间内无数据（聚合值为 NULL），不能当作 0 汇报'
+        : '查询结果为空：请检查时间范围或过滤条件',
+      correctable: false,
+    });
   }
 
   const unit = understanding.metric.length > 0 ? result.evidence.metric.unit : '';
@@ -184,10 +181,15 @@ export function buildAnswer(
   selfCorrection?: SelfCorrection,
 ): { markdown: string; result: ChatbiResult } {
   const metric = result.evidence.metric;
-  const single = result.rows.length === 1 && understanding.dimensions.length === 0 && result.rows[0] !== undefined;
-  const summary = single
-    ? `${metric.label}：${formatValue(result.rows[0]?.value, metric.unit)}`
-    : `${metric.label}：共 ${result.rowCount} 行结果`;
+  const outsideCoverage = understanding.timeRange.start > DATA_MAX_DATE;
+  const rows = outsideCoverage ? result.rows.filter((row) => row.value === null) : result.rows;
+  const hasData = rows.some((row) => row.value != null);
+  const single = rows.length === 1 && result.evidence.dimensions.length === 0 && result.evidence.granularity === undefined;
+  const summary = !hasData
+    ? `${metric.label}：无数据`
+    : single
+      ? `${metric.label}：${formatValue(rows[0]?.value, metric.unit)}`
+      : `${metric.label}：共 ${rows.length} 行结果`;
 
   const markdown = [
     `# 问数回答：${question}`,
@@ -195,7 +197,7 @@ export function buildAnswer(
     `**结论**：${summary}`,
     validation.ok ? '' : `> 校验提示（degraded）：${validation.gaps.join('；')}`,
     '',
-    result.rowCount > 0 ? rowsToMarkdown(result) : '（查询无数据）',
+    hasData ? rowsToMarkdown(result) : '（查询无数据）',
     '',
     arbitration === undefined ? '' : arbitrationBlock(arbitration),
     '',
@@ -212,8 +214,9 @@ export function buildAnswer(
     state: 'DONE',
     status: validation.ok ? 'ok' : 'degraded',
     metric: metric.name,
-    rows: result.rows,
+    rows,
     evidence: result.evidence as unknown as Record<string, unknown>,
+    ...(outsideCoverage ? { requestedTimeRange: understanding.timeRange, dataThrough: DATA_MAX_DATE } : {}),
     ...(arbitration === undefined ? {} : { arbitration }),
     ...(selfCorrection === undefined ? {} : { selfCorrection }),
     ...(validation.ok ? {} : { gaps: validation.gaps }),

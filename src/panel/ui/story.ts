@@ -207,6 +207,21 @@ export function renderMiniMarkdown(markdown: string): { type: 'h1' | 'h2' | 'row
     });
 }
 
+/** 只对明确的整年问题提供一键改查，季度及跨年区间留给用户选择。 */
+export function yearFallbackQuestion(
+  question: string,
+  requested: { start: string; end: string },
+  dataThrough: string,
+): string | null {
+  const requestedYear = requested.start.slice(0, 4);
+  const availableYear = dataThrough.slice(0, 4);
+  if (requested.start !== `${requestedYear}-01-01` || requested.end !== `${requestedYear}-12-31`) return null;
+  if (dataThrough !== `${availableYear}-12-31` || requestedYear <= availableYear) return null;
+  const years = question.match(/\d{4}年/g);
+  if (years?.length !== 1 || years[0] !== `${requestedYear}年`) return null;
+  return question.replace(`${requestedYear}年`, `${availableYear}年`);
+}
+
 /** chatbi 答案产物的固定位置（线性流程、不写 checkpoint）。 */
 export const CHATBI_ANSWER_RESULT = 'answer/result.json';
 export const CHATBI_ANSWER_MD = 'answer/answer.md';

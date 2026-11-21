@@ -156,6 +156,9 @@ export const ChatbiResultSchema = z.object({
   arbitration: ArbitrationRecordSchema.optional(),
   /** M5-4：自纠错记录（发生重查时存在）。 */
   selfCorrection: SelfCorrectionSchema.optional(),
+  /** 请求区间晚于数仓可用范围时，保留原区间与截止日。 */
+  requestedTimeRange: z.object({ start: z.iso.date(), end: z.iso.date() }).optional(),
+  dataThrough: z.iso.date().optional(),
   denied: z.object({ code: z.string().min(1), message: z.string().min(1) }).optional(),
   gaps: z.array(z.string()).optional(),
 });

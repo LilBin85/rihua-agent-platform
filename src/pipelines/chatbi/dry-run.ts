@@ -71,7 +71,7 @@ interface DryRunUnderstanding {
   reason: string;
 }
 
-function timeRangeOf(question: string): { start: string; end: string } {
+function timeRangeOf(question: string, fallback?: DryRunUnderstanding['timeRange']): DryRunUnderstanding['timeRange'] {
   const quarter = /(20\d{2})年?[Qq]([1-4])/.exec(question) ?? /(20\d{2})年第([一二三四])季度/.exec(question);
   if (quarter !== null) {
     const year = quarter[1] ?? '2025';
@@ -92,7 +92,7 @@ function timeRangeOf(question: string): { start: string; end: string } {
   if (question.includes('最近半年') || question.includes('近半年')) {
     return { start: '2025-07-01', end: DATA_MAX_DATE };
   }
-  return { start: '2025-01-01', end: DATA_MAX_DATE };
+  return fallback ?? { start: '2025-01-01', end: DATA_MAX_DATE };
 }
 
 /** 从会话要点里继承上一轮口径（M5.5-3）：问题本身没提指标时才用，属"追问"场景。 */
@@ -114,10 +114,9 @@ function inheritedUnderstanding(
       : undefined;
   const timeRangeMatch =
     typeof facts.timeRange === 'string' ? /^(\d{4}-\d{2}-\d{2})~(\d{4}-\d{2}-\d{2})$/.exec(facts.timeRange) : null;
-  const timeRange =
-    timeRangeMatch === null
-      ? timeRangeOf(question)
-      : { start: timeRangeMatch[1] ?? '', end: timeRangeMatch[2] ?? '' };
+  const timeRange = timeRangeOf(question, timeRangeMatch === null
+    ? undefined
+    : { start: timeRangeMatch[1] ?? '', end: timeRangeMatch[2] ?? '' });
 
   const inherited: { dimension: string; values: string[] }[] =
     typeof facts.filters === 'string'
@@ -234,20 +233,6 @@ function understandingFromPrompt(text: string): DryRunUnderstanding | null {
   }
 }
 
-/**
- * dry-run 的自纠错剧本（M5-4）：只修"时间窗完全落在数据截止日之后"这类可确定的错误；
- * 其它校验问题（量纲/突变）需要真实语义判断，如实返回"无法自动修正"，由状态机降级作答。
- */
-function correctedUnderstanding(
-  text: string,
-  understanding: DryRunUnderstanding,
-): DryRunUnderstanding | null {
-  if (!text.includes('自纠错')) return understanding;
-  if (!text.includes('[empty_result]')) return null;
-  if (understanding.timeRange.start <= DATA_MAX_DATE) return null;
-  return { ...understanding, timeRange: { start: '2025-01-01', end: DATA_MAX_DATE } };
-}
-
 export function createChatbiDryRunProvider(catalog: readonly MetricCatalogItem[]): LlmProvider {
   return {
     name: 'chatbi-dry-run',
@@ -283,8 +268,7 @@ export function createChatbiDryRunProvider(catalog: readonly MetricCatalogItem[]
         const assistantTurns = messages.filter((message) => message.role === 'assistant').length;
         const understanding = understandingFromPrompt(text);
         if (assistantTurns === 0 && understanding !== null && understanding.metric.length > 0) {
-          const corrected = correctedUnderstanding(text, understanding);
-          if (corrected === null) {
+          if (text.includes('自纠错')) {
             return completion([{ type: 'text', text: '[dry-run] 无法自动修正该类校验问题。' }]);
           }
           const call: ToolCall = {
@@ -292,12 +276,12 @@ export function createChatbiDryRunProvider(catalog: readonly MetricCatalogItem[]
             id: 'dry-run-query',
             name: 'query_metric',
             arguments: {
-              metric: corrected.metric,
-              dimensions: corrected.dimensions,
-              ...(corrected.granularity === undefined ? {} : { granularity: corrected.granularity }),
-              timeRange: corrected.timeRange,
-              filters: corrected.filters,
-              ...(corrected.comparison === undefined ? {} : { comparison: corrected.comparison }),
+              metric: understanding.metric,
+              dimensions: understanding.dimensions,
+              ...(understanding.granularity === undefined ? {} : { granularity: understanding.granularity }),
+              timeRange: understanding.timeRange,
+              filters: understanding.filters,
+              ...(understanding.comparison === undefined ? {} : { comparison: understanding.comparison }),
             },
           };
           return completion([call], 'toolUse');

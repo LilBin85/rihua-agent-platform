@@ -23,7 +23,7 @@ import {
   unitOfMetric,
 } from './labels';
 import { LineChart, RadarChart } from './charts';
-import { answerCandidates, CHATBI_ANSWER_MD, ROUTE_DECISION, eventsToStories, renderMiniMarkdown, stateLabel } from './story';
+import { answerCandidates, CHATBI_ANSWER_MD, ROUTE_DECISION, eventsToStories, renderMiniMarkdown, stateLabel, yearFallbackQuestion } from './story';
 import './styles.css';
 
 /**
@@ -152,8 +152,9 @@ function UsageStrip(props: { snapshot: TaskSnapshot }) {
  * 之前只从 checkpoint 找 answer 节点，导致 chatbi 的答案与澄清选项永远渲染不出来。
  */
 /** 答案卡：结论数字为主角。 */
-function AnswerCard(props: { snapshot: TaskSnapshot }) {
+function AnswerCard(props: { snapshot: TaskSnapshot; onRetryQuestion?: (question: string) => void }) {
   const [payload, setPayload] = useState<Record<string, unknown> | null>(null);
+  const [loadFailed, setLoadFailed] = useState(false);
   const [showEvidence, setShowEvidence] = useState(false);
   const candidates = useMemo(() => answerCandidates(props.snapshot.nodes), [props.snapshot]);
   const candidatesKey = candidates.join('|');
@@ -164,11 +165,16 @@ function AnswerCard(props: { snapshot: TaskSnapshot }) {
   useEffect(() => {
     let cancelled = false;
     void fetchFirstArtifact(props.snapshot.taskId, candidates).then((content) => {
-      if (cancelled || content === null) return;
+      if (cancelled) return;
       try {
-        setPayload(JSON.parse(content) as Record<string, unknown>);
+        if (content === null) throw new Error('结果文件缺失');
+        const parsed: unknown = JSON.parse(content);
+        if (parsed === null || typeof parsed !== 'object' || Array.isArray(parsed)) throw new Error('结果格式无效');
+        setPayload(parsed as Record<string, unknown>);
+        setLoadFailed(false);
       } catch {
         setPayload(null);
+        setLoadFailed(true);
       }
     });
     return () => {
@@ -176,7 +182,8 @@ function AnswerCard(props: { snapshot: TaskSnapshot }) {
     };
   }, [props.snapshot.taskId, candidatesKey, candidates]);
 
-  if (payload === null) return null;
+  if (loadFailed) return <p className="caution">无法读取这一轮的问数结果。</p>;
+  if (payload === null) return <p className="pending">正在读取结果…</p>;
 
   const denied = payload.denied as { code: string; message: string } | undefined;
   if (denied !== undefined) {
@@ -204,34 +211,34 @@ function AnswerCard(props: { snapshot: TaskSnapshot }) {
     | undefined;
   const selfCorrection = payload.selfCorrection as { rounds: number } | undefined;
 
-  const isScalar = rows.length === 1 && dimensions.length === 0;
+  const requestedTimeRange = payload.requestedTimeRange as typeof timeRange;
+  const dataThrough = payload.dataThrough as string | undefined;
+  const fallbackQuestion = requestedTimeRange !== undefined && dataThrough !== undefined
+    ? yearFallbackQuestion(props.snapshot.input ?? '', requestedTimeRange, dataThrough)
+    : null;
+  const hasData = rows.some((row) => row.value != null);
+  const isScalar = rows.length === 1 && dimensions.length === 0 && granularity === undefined && !('period' in (rows[0] ?? {}));
   const first = rows[0];
-  const trend =
-    comparison !== undefined && first !== undefined && 'growth' in first ? growthText(first.growth) : null;
   const periodLabel = granularity === 'month' ? '月' : granularity === 'quarter' ? '季度' : granularity === 'year' ? '年' : '日';
 
   return (
     <section className="conclusion">
       <p className="eyebrow">
         {metricLabel}
-        {timeRange === undefined ? '' : ` · ${timeRange.start.slice(0, 4)}${timeRange.start.slice(5, 7) === '01' ? '年' : '年起'}`}
+        {timeRange === undefined ? '' : ` · ${timeRange.start} 至 ${timeRange.end}`}
         {isDemo ? <span className="mode-tag" title="演示模式：确定性规则理解问题，数字来自同一数仓">演示</span> : <span className="mode-tag real" title="真实模式：模型理解问题">模型</span>}
       </p>
 
-      {isScalar && first !== undefined ? (
+      {hasData && isScalar && first !== undefined ? (
         <p className="big-number">
           {formatMetric(first.value, metric.unit)}
           <span className="unit">{unitName(metric.unit)}</span>
         </p>
       ) : (
-        <p className="big-number small">{rows.length === 0 ? '无数据' : `${rows.length} 项`}</p>
+        <p className="big-number small">{hasData ? `${rows.length} 项` : '无数据'}</p>
       )}
 
-      {trend !== null && trend.text.length > 0 ? (
-        <p className={`trend ${trend.tone}`}>{trend.text}</p>
-      ) : null}
-
-      {rows.length > 0 && (!isScalar || dimensions.length > 0) ? (
+      {hasData && !isScalar ? (
         <table className="data-table">
           <thead>
             <tr>
@@ -271,7 +278,7 @@ function AnswerCard(props: { snapshot: TaskSnapshot }) {
 
       {selfCorrection !== undefined ? (
         <p className="footnote">
-          这个结果经过 {selfCorrection.rounds} 次自动核对修正（例如把超出数据范围的时间窗收回到最近可查区间）。
+          已自动重查 {selfCorrection.rounds} 次，实际查询区间见上方。
         </p>
       ) : null}
 
@@ -283,8 +290,13 @@ function AnswerCard(props: { snapshot: TaskSnapshot }) {
       ) : null}
 
       <div className="conclusion-actions">
+        {fallbackQuestion !== null && props.onRetryQuestion !== undefined ? (
+          <button type="button" className="text-btn" onClick={() => props.onRetryQuestion?.(fallbackQuestion)}>
+            改查 {dataThrough?.slice(0, 4)} 年
+          </button>
+        ) : null}
         <button type="button" className="text-btn" onClick={() => setShowEvidence(!showEvidence)}>
-          {showEvidence ? '收起口径说明' : '这个数字怎么来的'}
+          {showEvidence ? '收起口径说明' : hasData ? '这个数字怎么来的' : '查看查询口径'}
         </button>
       </div>
 
@@ -315,6 +327,12 @@ function AnswerCard(props: { snapshot: TaskSnapshot }) {
             </dd>
             <dt>计算方式</dt>
             <dd><code>{metric.expression ?? '—'}</code></dd>
+            {typeof evidence.queryId === 'string' ? (
+              <>
+                <dt>查询编号</dt>
+                <dd><code>{evidence.queryId}</code></dd>
+              </>
+            ) : null}
             <dt>原始数据</dt>
             <dd>
               <button
@@ -380,6 +398,7 @@ function Clarify(props: {
 function TaskTurn(props: {
   task: ConversationTask;
   onPick?: (label: string, id: string) => void;
+  onRetryQuestion?: (question: string) => void;
   live: boolean;
   onSettled: (taskId: string, state: string) => void;
 }) {
@@ -455,7 +474,9 @@ function TaskTurn(props: {
           {snapshot.state === 'CLARIFYING' && clarify !== null ? (
             <Clarify question={clarify.question} options={clarify.options} onPick={props.onPick} />
           ) : null}
-          {snapshot.state === 'DONE' && snapshot.pipeline === 'chatbi' ? <AnswerCard snapshot={snapshot} /> : null}
+          {snapshot.pipeline === 'chatbi' && (snapshot.state === 'DONE' || snapshot.state === 'DENIED') ? (
+            <AnswerCard snapshot={snapshot} onRetryQuestion={props.onRetryQuestion} />
+          ) : null}
           {snapshot.state === 'DONE' && snapshot.pipeline === 'rihua' ? <ReportCard taskId={taskId} /> : null}
           {snapshot.state === 'FAILED' ? <p className="caution">这个任务没有跑完，细节见上方步骤。</p> : null}
         </>
@@ -548,6 +569,7 @@ function Workspace(props: {
           ) : null}
           {props.turns.map((task) => (
             <TaskTurn key={task.taskId} task={task} live={task.taskId === props.activeTaskId || (task === last && !isFinished(task.state))} onSettled={props.onSettled}
+              onRetryQuestion={task === last && !busy ? (question) => void sendWith('chatbi', question) : undefined}
               onPick={task === last && !busy ? (label, id) => {
                 const base = (task.input ?? '').replace(/（.*）$/, '');
                 if (task.pipeline === 'rihua') {

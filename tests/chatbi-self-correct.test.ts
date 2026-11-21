@@ -6,7 +6,7 @@ import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import type { Clock } from '../src/core/blackboard.js';
 import type { LlmProvider, ScoutChatRequest } from '../src/core/types.js';
 import { runChatbi } from '../src/pipelines/chatbi/state-machine.js';
-import type { ChatbiToolset, MetricCatalogItem, QueryToolResult } from '../src/pipelines/chatbi/types.js';
+import { ChatbiToolError, type ChatbiToolset, type MetricCatalogItem, type QueryToolResult } from '../src/pipelines/chatbi/types.js';
 
 /** M5-4：校验由代码判定，可纠正项最多重查 3 轮，不可纠正/同类重复直接降级作答。 */
 
@@ -121,11 +121,12 @@ async function run(
   taskId: string,
   toolset: ChatbiToolset,
   understanding: Record<string, unknown> = UNDERSTANDING,
+  question = '2025年洗衣凝珠销量是多少',
 ): Promise<{ result: Awaited<ReturnType<typeof runChatbi>>; taskDir: string }> {
   const output = await runChatbi({
     rootDir,
     taskId,
-    question: '2025年洗衣凝珠销量是多少',
+    question,
     provider: provider(understanding),
     toolset,
     catalog: [METRIC],
@@ -144,22 +145,55 @@ function selfCorrectEvents(taskDir: string): number {
 }
 
 describe('chatbi SELF_CORRECT（M5-4）', () => {
-  it('未来时间窗：第 1 轮纠正后通过，答案声明修正过程', async () => {
+  it('请求未来年份：保留原时间执行查询，不自动改查旧年份', async () => {
+    const requested = { start: '2026-01-01', end: '2026-12-31' };
+    const requests: unknown[] = [];
     const { result: output, taskDir } = await run(
       'task-future',
-      sequencedToolset([result([{ value: null }]), result([{ value: 760_567 }])]),
-      { ...UNDERSTANDING, timeRange: { start: '2026-01-01', end: '2026-12-31' } },
+      {
+        ...sequencedToolset([]),
+        async queryMetric(request) {
+          requests.push(request);
+          const timeRange = (request as { timeRange: typeof requested }).timeRange;
+          return {
+            ...result([{ value: timeRange.start === requested.start ? null : 760_567 }]),
+            evidence: { ...metricEvidence('count'), timeRange },
+          };
+        },
+      },
+      { ...UNDERSTANDING, timeRange: requested },
+      '2026年洗衣凝珠销量是多少',
     );
 
-    expect(output.state).toBe('DONE');
-    expect(output.status).toBe('ok');
-    expect(output.selfCorrection?.rounds).toBe(1);
-    expect(output.selfCorrection?.issues[0]?.code).toBe('empty_result');
-    expect(selfCorrectEvents(taskDir)).toBe(1);
-
+    expect(requests).toEqual([expect.objectContaining({ timeRange: requested })]);
+    expect(output).toMatchObject({ state: 'DONE', status: 'degraded', requestedTimeRange: requested, dataThrough: '2025-12-31' });
+    expect(output.rows).toEqual([{ value: null }]);
+    expect(output.selfCorrection).toBeUndefined();
+    expect(selfCorrectEvents(taskDir)).toBe(0);
     const answer = fs.readFileSync(path.join(taskDir, 'answer/answer.md'), 'utf8');
-    expect(answer).toContain('自纠错记录');
-    expect(answer).toContain('2025-01-01 ~ 2025-12-31');
+    expect(answer).toContain('2026-01-01 ~ 2026-12-31');
+    expect(answer).not.toContain('760,567');
+  });
+
+  it('请求未来年份且超出角色范围：仍按原过滤条件拒绝', async () => {
+    const requested = { start: '2026-01-01', end: '2026-12-31' };
+    const filters = [{ dimension: 'region', values: ['西南'] }];
+    const { result: output, taskDir } = await run(
+      'task-future-denied',
+      {
+        ...sequencedToolset([]),
+        async queryMetric(request) {
+          expect(request).toMatchObject({ timeRange: requested, filters });
+          throw new ChatbiToolError('governance_scope', '角色无权查询西南');
+        },
+      },
+      { ...UNDERSTANDING, timeRange: requested, filters },
+      '2026年西南销量是多少',
+    );
+
+    expect(output).toMatchObject({ state: 'DENIED', status: 'denied', denied: { code: 'governance_scope' } });
+    expect(output.rows).toBeUndefined();
+    expect(selfCorrectEvents(taskDir)).toBe(0);
   });
 
   it('连续 3 轮仍不过：达上限后降级作答，轮次不越界', async () => {

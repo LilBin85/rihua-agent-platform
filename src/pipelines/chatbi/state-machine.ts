@@ -6,6 +6,7 @@ import {
   CHATBI_MAX_SELF_CORRECT_ROUNDS,
   CHATBI_MIN_CONFIDENCE,
   CHATBI_NODE_BUDGETS,
+  DATA_MAX_DATE,
   VALIDATION_FILE,
 } from './constants.js';
 import { candidateMetrics } from './arbitrate.js';
@@ -264,9 +265,26 @@ export async function runChatbi(options: ChatbiRunOptions): Promise<ChatbiResult
       return answer;
     };
 
+    // 日期取自理解结果，取数和重查都不能改题；超出数据覆盖时按原意图检查权限。
+    const toolset: ChatbiToolset = {
+      ...options.toolset,
+      queryMetric: (request) => {
+        if (effective.timeRange.start > DATA_MAX_DATE) {
+          return options.toolset.queryMetric({
+            metric: effective.metric,
+            dimensions: effective.dimensions,
+            granularity: effective.granularity,
+            filters: effective.filters,
+            comparison: effective.comparison,
+            timeRange: effective.timeRange,
+          });
+        }
+        return options.toolset.queryMetric({ ...request as Record<string, unknown>, timeRange: effective.timeRange });
+      },
+    };
     const first = await runQueryAgent({
       provider: options.provider,
-      toolset: options.toolset,
+      toolset,
       ledger,
       clock,
       question: options.question,
@@ -324,7 +342,7 @@ export async function runChatbi(options: ChatbiRunOptions): Promise<ChatbiResult
       transition('QUERYING', 'SELF_CORRECT', `按校验问题重查（第 ${rounds} 轮）`);
       const retry = await runQueryAgent({
         provider: options.provider,
-        toolset: options.toolset,
+        toolset,
         ledger,
         clock,
         question: options.question,
