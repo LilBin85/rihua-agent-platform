@@ -87,4 +87,26 @@ describe('引用覆盖率：代码计算（R-NOD-07）', () => {
 
     expect(coverage).toMatchObject({ totalClaims: 0, coveredClaims: 0, ratio: 0, unverified: [] });
   });
+
+  it('支持模型生成的任意洞察 id（如 ins-01、neg-pour）', () => {
+    const markdown = [
+      '# 洞察报告',
+      '',
+      '- **ins-01**（P1） 文本 —— 引用：jd-2024-0004、jd-2024-0038',
+      '- **neg-pour** 文本 —— 引用：jd-1',
+    ].join('\n');
+
+    const citations = parseInsightCitations(markdown);
+    expect(citations.get('ins-01')).toEqual(['jd-2024-0004', 'jd-2024-0038']);
+    expect(citations.get('neg-pour')).toEqual(['jd-1']);
+
+    const coverage = computeCitationCoverage({
+      features: [feature('F-1', ['ins-01']), feature('F-2', ['neg-pour'])],
+      insightsMarkdown: markdown,
+      reviewSourceIds: new Set(['jd-2024-0004', 'jd-2024-0038', 'jd-1']),
+    });
+    expect(coverage.ratio).toBe(1);
+    expect(coverage.coveredClaims).toBe(2);
+    expect(coverage.unverified).toEqual([]);
+  });
 });

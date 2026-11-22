@@ -5,7 +5,7 @@ import type { CitationCoverage, Feature } from './types.js';
  *
  * 规则（R-NOD-07）：覆盖率只由代码计算，模型不参与，也不许在报告里自报。
  * 溯源链路：
- *   features.json 的 `insightIds`（如 I-1）
+ *   features.json 的 `insightIds`（任意 id，如 I-1、ins-01）
  *     → analysis/insights.md 里该洞察的「引用：sourceId」列表
  *       → 与 raw/reviews.jsonl 的 sourceId 集合比对。
  * 判定：一条需求只要有一条引用能落到真实评论上，就算「已溯源」；
@@ -15,7 +15,7 @@ import type { CitationCoverage, Feature } from './types.js';
 /** 从 insights.md 解析洞察 id → 引用 sourceId 列表（渲染格式见 nodes/analyst.ts）。 */
 export function parseInsightCitations(markdown: string): Map<string, string[]> {
   const citations = new Map<string, string[]>();
-  const pattern = /\*\*(I-\d+)\*\*.*?引用：([^\n]+)/g;
+  const pattern = /^-\s+\*\*([^*\s]+)\*\*.*?引用：([^\n]+)/gm;
   for (const match of markdown.matchAll(pattern)) {
     const insightId = match[1];
     const raw = match[2];
