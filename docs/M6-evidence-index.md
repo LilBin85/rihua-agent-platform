@@ -10,7 +10,7 @@
 | 任务面板能展示执行状态与事件 | 可写本地 demo 范围 | [Panel server](../src/panel/server.ts)、[React UI](../src/panel/ui/App.tsx) | [M5 报告](M5-gate-report.md)、[Panel server 测试](../tests/panel-server.test.ts) | 本地工作台展示任务状态、事件、证据及用量；不是已部署生产服务 |
 | route 真实模型 canary 3/3 | 谨慎写；只为定向 smoke | [route runner](../evals/real-smoke.ts)、[route cases](../evals/route/real-smoke.json) | [版本化 canary 证据](evidence/route-canary-20261121.md)、原始隔离报告（运行期） | 固定项目边界中的 3 道 route 样例均符合预先标签；非总体准确率、无置信区间 |
 | ChatBI 50/50 | 仅确定性回归证据 | [ChatBI 题集](../evals/chatbi/questions.json)、[dry-run provider](../src/pipelines/chatbi/dry-run.ts) | [dry-run 结果](../evals/results/chatbi-dry-run.md)、[M4 报告](M4-gate-report.md) | 50 道确定性 dry-run 回归样例通过；不是 GLM 真实模型准确率 |
-| PRD 自动生成可追溯 | 当前仅支持结构与链路主张 | [PRD 节点](../src/pipelines/rihua/nodes/designer.ts)、[引用校验](../src/pipelines/rihua/citations.ts) | [dry-run PRD 示例](examples/prd-dry-run.md)、[M3 评测](M3-eval-report.md) | 有 PRD 生成和引用覆盖校验机制；当前版本化样例是 5 条模拟评论的 dry-run 模板，不能据此主张高质量市场成果 |
+| PRD 自动生成可追溯 | 可写工程链路与真实模型非降级样例（输入为模拟数据） | [PRD 节点](../src/pipelines/rihua/nodes/designer.ts)、[引用校验](../src/pipelines/rihua/citations.ts) | [真实模型 PRD 样例](examples/prd-real-glm53flash-20261123.md)、[引用校验测试](../tests/citations.test.ts)、[dry-run PRD 示例](examples/prd-dry-run.md) | 实现 PRD 生成与代码级引用覆盖校验；`glm-5.3-flash` 在 120 条模拟评论输入下一次通过评审（4.5/5）且覆盖率 6/6（100%），不主张真实市场成果 |
 
 ## 明确不能据当前证据声称
 
@@ -21,4 +21,4 @@
 
 ## 后续升级
 
-获得新的真实模型执行授权后，先跑固定 route/ChatBI canary，再按评测计划决定是否扩样。要形成可展示的正向 PRD，应另开任务包：真实执行完整 dry-run 或真实模型调研、确认无降级、核对 sourceId 引用与不少于 80% 的机器计算覆盖率，并把模拟数据属性显式写入样例。
+获得新的真实模型执行授权后，可按评测计划运行 ChatBI canary 或扩样，并在明确接入真实业务脱敏数据后重新验证产品洞察效果（现有 PRD 代表性样例基于模拟数据生成）。
