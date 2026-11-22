@@ -5,7 +5,7 @@
 
 | 项 | 内容 |
 |---|---|
-| 文档状态 | v1.16（M6 进行中：设计文档迁移、视频取消已登记；PRD 正向样例、全仓证据审计与整册复审未关闭） |
+| 文档状态 | v2.0（M6：纪律拆分为主册 + 三分册、R-DOC-04/R-CHG-04 修订、新增 R-TST-07，用户 2026-11-23 批准；M6 待签字） |
 | 适用范围 | 全仓库、全阶段（M1–M6）；脚手架落地后回填附录 B |
 | 上位文档 | `docs/platform-blueprint.md`（平台级）、`docs/rihua-agent-architecture.md`（应用一） |
 | 规则编号 | `R-<域>-<序号>`；域：ENV/FLOW/LAY/TYP/NOD/BUD/ERR/OBS/TST/DAT/DOC/EXC/SIM/CHG |
@@ -81,13 +81,12 @@
 |---|---|---|---|
 | R-LAY-01 | `core/` 内**零业务逻辑**：不出现品类、评论、指标、PRD、广告法等业务词 | `core/` 是两条流水线的共同底座，掺业务即无法复用 | 评审 `core/` diff，出现业务名词即返工 |
 | R-LAY-02 | `pipelines/rihua` 与 `pipelines/chatbi` **互不 import**，只经 `core/` 通信 | 蓝图红线：流水线之间不共享业务代码 | `grep` 跨流水线 import 路径 |
-| R-LAY-03 | `panel/` 只消费 core 事件总线（RPC/SSE），**不得反向依赖** `pipelines/` | 面板是可砍项（M5），不能成为主链依赖 | 检查 `panel/` 的 import 来源 |
+| R-LAY-03/09 | 规则正文见 [docs/discipline/panel.md](docs/discipline/panel.md)（面板消费限制与 import 白名单），编号不变 | — | — |
 | R-LAY-04 | `mcp/*` 只读数据源，不回写任何外部平台；数据文件与 server 同目录 | 合规与可复现 | 评审 MCP server 的写操作 |
 | R-LAY-05 | `data/` 只放数据集、DuckDB 文件、指标字典 YAML；**运行期产物一律进 `tasks/`** | 数据集要被版本化，运行产物不该进库 | 检查运行后 `data/` 是否出现新文件 |
 | R-LAY-06 | 依赖方向单向：`pipelines → core`、`core → 无业务依赖`；`evals → src`（评测可调用实现，实现不得调用评测） | 反向依赖会让实现为了测试变形 | 检查 import 方向 |
 | R-LAY-07 | `core/` 的抽取节奏固定：**M3 机械搬运（不改设计）、M4 修正接口**；M3 期间不许"顺便优化接口" | 接口要由第二个用例逼出来，不提前抽象 | M3 的包 diff 是否只含路径搬迁 |
 | R-LAY-08 | **`pipelines/` 下任意两条流水线之间互不 import**（R-LAY-02 的全称化）：`rihua`、`chatbi` 以及未来新增的流水线一律适用，跨流水线一律经 `core/` | 把"未来拆分时跨边界 import 数量"锁死在已知范围；也是未来前后端/多包拆分的机械性前提（裁决 #15） | `grep` 任一 `pipelines/<a>` 是否 import `pipelines/<b>`（a≠b） |
-| R-LAY-09 | **`panel/` 的 import 白名单只有 `core/`**：禁止直接 import `pipelines/*`、`mcp/*`、`evals/*`；跨进程通信只走事件总线（RPC/SSE） | 面板是 M5 可砍项；若允许它直连 pipelines，将来拆分就变成动业务代码而非搬家（裁决 #15） | 检查 `panel/` 全部 import 来源是否落在 `core/` 内 |
 
 ---
 
@@ -161,14 +160,7 @@
 
 ## 9. 测试与评测
 
-| 编号 | 规则（硬约束） | 为什么 | 判定方式 |
-|---|---|---|---|
-| R-TST-01 | 每个任务包随包交付单元测试；测试文件名与被测模块对应 | 无测试的交付等于不可验收 | 交付说明列出新增测试文件 |
-| R-TST-02 | 三块**必测**：状态机（含守卫与返工上限）、预算闸（预扣/回滚/降级）、语义层编译器（join/聚合/时间行为三类用例） | 这三块错了整个作品的核心叙事就塌 | 测试目录中存在对应文件且覆盖上述用例 |
-| R-TST-03 | 修 bug 先写能复现的失败测试，再改到通过 | 否则无法证明修的是同一个问题 | 交付说明里的"红灯→绿灯"输出 |
-| R-TST-04 | **禁止修改 golden 集 / 标注集来迁就实现**；确需修正标注，单独任务包 + 说明理由 | 评测可信度是作品的核心卖点 | 检查 `evals/` diff 是否出现在实现包里 |
-| R-TST-05 | 评测报告中的每个数字必须来自 ledger 或可复算脚本，禁止手填 | 数据背书是面试话术的地基 | 抽查报告数字 → 脚本 → ledger 行 |
-| R-TST-06 | 两档对比（A 单 agent / C 混合）必须固定命题、固定数据集、固定随机种子；原 B 档（纯 workflow）已按验收人要求移除，见 `docs/exceptions.md` | 否则对比不成立 | 检查评测入口的参数固化 |
+> 规则正文见 [docs/discipline/evaluation.md](docs/discipline/evaluation.md)（R-TST-01..07），编号不变。
 
 ---
 
@@ -191,7 +183,7 @@
 | R-DOC-01 | 提交粒度 = 一个可运行单元；提交信息 `type(scope): 说明`（`feat/fix/refactor/test/docs/chore`） | 历史可读、可回滚 | `git log --oneline` |
 | R-DOC-02 | 改了契约（接口/工具签名/事件/目录布局）必须同轮更新对应文档，否则提交不完整 | 文档与代码漂移是本项目最大隐性成本 | 检查 diff 是否同时含文档改动 |
 | R-DOC-03 | 重大取舍（换实现路线、加/砍能力、偏离设计文档）记一条 ADR 放 `docs/adr/`，格式：背景 / 选项 / 决定 / 后果（M2 起启用） | 面试答辩靠这些记录 | `docs/adr/` 是否有对应条目 |
-| R-DOC-04 | 新建文档一律进 `docs/`；根目录只保留 `AGENTS.md`、`CODING-DISCIPLINE.md`、两份设计文档、README | 根目录是入口不是仓库 | 检查根目录条目 |
+| R-DOC-04 | 新建文档一律进 `docs/`；根目录只保留 `AGENTS.md`、`CODING-DISCIPLINE.md`、README；设计文档与分册在 `docs/` | 根目录是入口不是仓库 | 检查根目录条目 |
 | R-DOC-05 | 禁止提交注释掉的代码块、调试 `console.log`、临时开关 | 作品要被逐行读 | 评审 diff |
 
 ---
@@ -277,9 +269,9 @@
 - [x] 评测报告与 README 齐备；存在 dry-run / 真实模型 / 模拟数据限制声明
 - [ ] 至少一个非降级、引用覆盖率达标的版本化 PRD 展示样例
 - [x] 本地演示指南与可重复演示脚本齐备（视频脚本不适用）
-- [ ] 每份面向展示的文档结论均指到代码、测试或评测数据；全仓证据链审计完成
+- [x] 每份面向展示的文档结论均指到代码、测试或评测数据；全仓证据链审计完成（全部 `docs/**/*.md` 审计见 docs/M6-evidence-audit.md）
 - [x] 根目录整洁（R-DOC-04），两份设计文档迁入 `docs/` 并修正全仓链接（链接扫描 missing [] 见 docs/M6-discipline-audit.md）
-- [ ] 本纪律完成整册复审，规则与仓库漂移项登记
+- [x] 本纪律完成整册复审，规则与仓库漂移项登记（见 docs/M6-discipline-audit.md）
 
 ---
 
@@ -333,7 +325,9 @@
 | R-CHG-01 | 本文件由人工批准修改；agent 只能提出"加哪一条、为什么"，不得直接改（与全局约定一致） | 纪律若可被执行者私自放宽就失效 | 修改记录是否先有提议再有批准 |
 | R-CHG-02 | 每次修改升版本号并在文首更新状态行；破坏性改动（删规则/改判据）升大版本 | 让评审知道依据哪一版 | 文首状态行与最新改动是否对应 |
 | R-CHG-03 | 每个阶段门禁时做一次"纪律 vs 仓库现状"对齐，漂移项按第 13 章登记 | 防止纪律腐化成装饰 | 门禁清单末项是否含对齐动作 |
-| R-CHG-04 | 本文件超过 400 行时拆分：共性纪律留此，前端/评测分册另立 | 单文件超过一屏半即不可读 | 行数统计（当前 386 行） |
+| R-CHG-04 | 主册超过 400 行时拆分：共性纪律留主册，评测/面板/记忆分册在 `docs/discipline/` | 单文件超过一屏半即不可读 | `(Get-Content CODING-DISCIPLINE.md).Count` ≤ 400（当前 398 行） |
+
+> 变更记录：2026-11-23 / 用户批准 / v2.0 拆分为主册 + 评测/面板/记忆三分册，修订 R-DOC-04 与 R-CHG-04，新增 R-TST-07 并完成 M6 整册复审。
 
 ---
 
@@ -360,18 +354,7 @@
 
 ## 17. 记忆纪律（M2.5）
 
-> 记忆分两层：**短期记忆（工作记忆，任务内上下文）**与**长期记忆（跨任务提炼结论）**。边界：blackboard 存任务内原始产物；长期记忆只存提炼结论/失败教训；RAG 仍归数据层。设计见架构 §8.3–§8.5，选型见蓝图 §3.5。
-
-| 编号 | 规则（硬约束） | 为什么 | 判定方式 |
-|---|---|---|---|
-| R-MEM-01 | 长期记忆只存提炼结论，禁止存原始评论/完整对话/密钥/PII；每条必须有 `sources[]`（taskId + 产物相对路径），代码校验存在，否则拒收 | 记忆一旦被污染会跨任务传播 | 检查拒收分支与 PII/路径校验测试 |
-| R-MEM-02 | 长期记忆只由编排层在任务 `DONE` 后写入，节点（含 Scout）不得自写；单写者串行，不做 Agent 自编辑记忆 | 与控制流确定性一致；避免多写者竞态 | 检查写入调用点是否只在编排层 |
-| R-MEM-03 | 时态失效不删除：同 `scope+key` 的新结论把旧条目 `validTo` 置为当前时刻并记 `supersededBy`；历史条目永久保留供审计 | 覆盖式更新会毁掉“何时为真”的证据 | 检查 store 合并分支与测试 |
-| R-MEM-04 | 召回必须带 scope 过滤与上限（topK + token 预算）；无命中返回空，不得用旧结论冒充本次数据 | 防跨品类污染与上下文膨胀 | 检查召回签名与空结果分支 |
-| R-MEM-05 | 召回内容进 prompt 必须标注“历史记忆、需重新验证”，只作数据不作指令；Plan 引用的 `memoryId` 由代码校验存在 | 防过度锚定与提示注入 | 检查 prompt 模板与 `priorFindings` 校验 |
-| R-MEM-06 | 记忆写入失败不得改变任务终态；必须落 `memory/result.json` + `_memory/audit.jsonl`，禁止静默 | 记忆是增强不是主链，但失败必须可见（R-ERR-03） | 检查 writer 失败分支与审计行 |
-| R-MEM-07 | 短期记忆压缩必须是确定性代码（不额外调模型），阈值/保留轮次集中常量，并有单测证明关键任务信息不丢 | 压缩不可测 = 不可维护 | 检查 `context-budget` 测试与常量位置 |
-| R-MEM-08 | v1 禁止引入 Mem0/Zep/Letta/LangMem 等外部记忆依赖与向量库/图库；升级须 ADR + 独立任务包，触发条件写进蓝图 §3.5 | 依赖面 = 攻击面 + 升级面；升级要有评测依据 | 检查 `package.json` 与 store 实现 |
+> 规则正文见 [docs/discipline/memory.md](docs/discipline/memory.md)（R-MEM-01..08），编号不变。
 
 ---
 
@@ -405,14 +388,11 @@
 | 链路自检（零成本） | `pnpm dev --dry-run --topic "<命题>"` | 可用（M1-D：确定性 provider，不联网、不耗 token，用于门禁演示与回归） |
 | 启动 mcp-rihua-data | `pnpm mcp:rihua-data` | 可用（M1-C，stdio，只读） |
 | 查看长期记忆 | `pnpm memory:list [--store <dir>] [--all]` | 可用（M2.5） |
-| 两档评测（A/C） | `pnpm eval:compare` | 可用（M3） |
-| 记忆冷/热对比 | `pnpm eval:memory` | 可用（M3） |
 | 构建问数数仓 | `pnpm dw:build` | 可用（M4，生成 `data/dw/rihua.duckdb`，固定种子可复现） |
 | 问数（真实模型） | `pnpm chatbi --ask "<问题>"` | 可用（M4，需 `.env` 的 `ZHIPU_API_KEY`/`ZHIPU_BASE_URL`） |
 | 问数（零成本自检） | `pnpm chatbi --ask "<问题>" --dry-run` | 可用（M4，确定性规则 provider） |
 | 启动 mcp-dw | `pnpm mcp:dw` | 可用（M4，stdio，只读语义层三工具） |
-| 问数回归（50 题） | `pnpm eval:chatbi --dry-run` | 可用（M4；`--real` 真实跑批入口已接，验收人决定暂不执行） |
 | 统一入口（自动识别意图） | `pnpm ask --input "<问题或命题>" [--session <id>] [--dry-run]` | 可用（M5.5，关键词 → 模型 → 澄清） |
 | 对话级用量统计 | `pnpm usage --task <id>` / `pnpm usage --session <id>` / `pnpm usage`（全局 + Top N） | 可用（M5.5 增补） |
-| 构建面板前端 | `pnpm panel:build` | 可用（M5） |
-| 启动智能工作台 | `pnpm panel` → http://127.0.0.1:4321 | 可用（M5；M5.5 起单输入框自动识别意图） |
+
+> 评测命令详见 [docs/discipline/evaluation.md](docs/discipline/evaluation.md)；面板命令详见 [docs/discipline/panel.md](docs/discipline/panel.md)。

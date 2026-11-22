@@ -1,6 +1,6 @@
 # 项目约定：rihua-agent-platform
 
-**纪律正文 → [CODING-DISCIPLINE.md](CODING-DISCIPLINE.md)。开工前必读第 1 章（任务包四段式）与第 12 章（阶段门禁），本文件只是指针。**
+**纪律正文 → [CODING-DISCIPLINE.md](CODING-DISCIPLINE.md)（评测、面板、记忆分册位于 `docs/discipline/`）。开工前必读第 1 章（任务包四段式）与第 12 章（阶段门禁），本文件只是指针。**
 
 三条红线（违反即返工）：
 
