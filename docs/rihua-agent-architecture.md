@@ -465,7 +465,7 @@ interface MemoryEntry {
 ## 10. 评测方案（三档对比）
 
 > **M3 实施偏差（2026-11-18，验收人确认）**：B 档（纯 workflow 固定脚本采集）已从评测中移除，
-> 实际运行 A/C 两档。移除理由与影响范围见 [docs/exceptions.md](docs/exceptions.md) 破例登记；
+> 实际运行 A/C 两档。移除理由与影响范围见 [exceptions.md](exceptions.md) 破例登记；
 > B 档原始数据存档于 `evals/results/compare-glm53-low.md`。本节三档定义保留作设计依据。
 
 **同一份任务**（固定命题 + 固定数据集 + 固定随机种子）跑三档：

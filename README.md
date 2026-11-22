@@ -33,7 +33,7 @@ core：状态 / blackboard / ledger / 预算 / 事件 / 只读观测模型
 tasks/<task-id>/：state、events、ledger、节点产物
 ```
 
-项目依赖与模块边界见 [platform-blueprint.md](platform-blueprint.md)、[rihua-agent-architecture.md](rihua-agent-architecture.md)；关键设计决策见 [docs/adr/](docs/adr/)。
+项目依赖与模块边界见 [platform-blueprint.md](docs/platform-blueprint.md)、[rihua-agent-architecture.md](docs/rihua-agent-architecture.md)；关键设计决策见 [docs/adr/](docs/adr/)。
 
 ## 快速开始
 
@@ -77,6 +77,8 @@ pnpm panel
 
 `--dry-run` 走确定性规则剧本，不代表真实模型的自然语言理解能力。问数结果带 query id、指标口径、统计区间和数据范围；无权访问的范围应返回拒绝，不应通过换时间窗或过滤条件绕过权限。
 
+M6 阶段收尾状态与证据索引见 [M6-project-showcase](docs/M6-project-showcase.md) 与 [M6-evidence-index](docs/M6-evidence-index.md)。
+
 ## 技术栈与工程验证
 
 - TypeScript / Node.js / pnpm；pi agent / AI SDK；Zod schema 校验。
@@ -95,7 +97,7 @@ pnpm panel
 - ChatBI 的 `50/50` 是 **dry-run 确定性回归题集**结果，不是模型准确率。真实模型 50 题跑批尚未执行。
 - M3 A/C 数字来自固定模拟数据、单一命题和单次跑批；报告明确人工评分只做一轮，不能当作稳定统计结论。
 - 评论数据是 200 条原创手写模拟文本；销售 / 数仓数据也由固定种子生成。不得描述为真实电商采集、真实销售或生产效果。
-- 路由标注评测集尚未建立；真实模型 smoke 评测的待复核初稿见 [ChatBI / 路由小样本评测计划](docs/real-model-evaluation-plan.md)，题集位于 `evals/chatbi/real-smoke.json` 与 `evals/route/real-smoke.json`。可用 `pnpm eval:real-smoke -- --dry-run` 检查评测管线；标签仍需人工复核，计划预算不是 API 执行授权，当前未跑真实模型。
+- 小样本题集与真实模型边界见 [评测计划](docs/real-model-evaluation-plan.md)：route 固定 3 题 canary 已运行并记录为 3/3（定向 smoke，不是总体准确率）；ChatBI canary 尚未运行。完整固定题集为计划初稿，需人工复核标签后再扩测。
 
 ## 运行配置
 

@@ -1,13 +1,13 @@
 # rihua-agent-platform 全流程编码纪律
 
-> 本文件是**开发期唯一编码纪律**：把 [platform-blueprint.md](platform-blueprint.md) 与 [rihua-agent-architecture.md](rihua-agent-architecture.md) 里的红线、预算、降级、溯源、阶段门禁，固化为可执行、可评审、可引用的规则。
+> 本文件是**开发期唯一编码纪律**：把 [platform-blueprint.md](docs/platform-blueprint.md) 与 [rihua-agent-architecture.md](docs/rihua-agent-architecture.md) 里的红线、预算、降级、溯源、阶段门禁，固化为可执行、可评审、可引用的规则。
 > 读者：编码 agent（执行者）与人工门禁验收者（唯一批准人）。**开工前必读第 1、12 章。**
 
 | 项 | 内容 |
 |---|---|
-| 文档状态 | v1.15（M5 与 M5.5 门禁通过：用户会话内确认签字，M5 五项 + M5.5 四项均已勾选） |
+| 文档状态 | v1.16（M6 进行中：设计文档迁移、视频取消已登记；PRD 正向样例、全仓证据审计与整册复审未关闭） |
 | 适用范围 | 全仓库、全阶段（M1–M6）；脚手架落地后回填附录 B |
-| 上位文档 | `platform-blueprint.md`（平台级）、`rihua-agent-architecture.md`（应用一） |
+| 上位文档 | `docs/platform-blueprint.md`（平台级）、`docs/rihua-agent-architecture.md`（应用一） |
 | 规则编号 | `R-<域>-<序号>`；域：ENV/FLOW/LAY/TYP/NOD/BUD/ERR/OBS/TST/DAT/DOC/EXC/SIM/CHG |
 
 ---
@@ -21,7 +21,7 @@
 | A1 | 用户当轮明确指令 | 可以覆盖本文件任一条，但必须走第 13 章登记 |
 | A2 | **本文件（编码纪律）** | 开发期唯一纪律来源；与实现冲突时回改实现 |
 | A3 | 根 `AGENTS.md` | 只放指针与三条红线，不得与本文件矛盾 |
-| A4 | `platform-blueprint.md` / `rihua-agent-architecture.md` | 设计与选型依据；口径冲突见第 14 章裁决表 |
+| A4 | `docs/platform-blueprint.md` / `docs/rihua-agent-architecture.md` | 设计与选型依据；口径冲突见第 14 章裁决表 |
 | A5 | 模型默认行为与个人偏好 | 一律不成立 |
 
 **A-1**：本文件与两份设计文档之间若有未列出的新冲突，**先停下来提问**，不许自行选一个解释继续写代码。
@@ -271,11 +271,15 @@
 - [x] 单会话短期记忆：`_sessions/<id>/turns.jsonl` + 确定性摘要注入（最近 3 轮 / ≤1200 字），写入失败不改变任务终态
 - [x] 增补（2026-11-20 同轮验收）：对话级用量统计（`pnpm usage`）、多轮会话面板、追问带上文判断与跨轮品类继承
 
-### M6 — 交付物
-- [ ] 评测报告、PRD、README、演示视频脚本齐备
-- [ ] 每份文档的结论都能指到代码/数据证据
-- [ ] 根目录整洁（R-DOC-04），两份设计文档按需迁入 `docs/` 并修正本文件与 `AGENTS.md` 中的链接
-- [ ] 本纪律做一次整册复审，漂移项登记
+### M6 — 求职项目展示与文档收口
+
+> 视频演示计划已按用户 2026-11-22 明确决定取消；以可复现本地演示指南/脚本替代，不作为门禁项。当前状态与证据逐项见 [M6 展示与证据清单](docs/M6-project-showcase.md)。
+- [x] 评测报告与 README 齐备；存在 dry-run / 真实模型 / 模拟数据限制声明
+- [ ] 至少一个非降级、引用覆盖率达标的版本化 PRD 展示样例
+- [x] 本地演示指南与可重复演示脚本齐备（视频脚本不适用）
+- [ ] 每份面向展示的文档结论均指到代码、测试或评测数据；全仓证据链审计完成
+- [x] 根目录整洁（R-DOC-04），两份设计文档迁入 `docs/` 并修正全仓链接（链接扫描 missing [] 见 docs/M6-discipline-audit.md）
+- [ ] 本纪律完成整册复审，规则与仓库漂移项登记
 
 ---
 
@@ -304,9 +308,9 @@
 | 4 | 面板技术栈（蓝图 React 19；架构旧稿 Vue3） | **React 19 + Vite + TS**，SSE 消费 core 事件总线；属 M5 可砍项 | 蓝图 v2.1 已定案 |
 | 5 | `core/routing.ts` 是否违反"core 零业务逻辑" | **不违反**：路由只依赖关键词表（数据）+ LLM 分类器接口；业务语义理解留在各流水线节点内 | 蓝图 §4.1 的两层划分 |
 | 6 | 运行期产物位置 | **`tasks/` 在仓库根并 gitignore**；`data/` 只存数据集、DuckDB、指标字典 | 架构 §8 目录树 + R-LAY-05 |
-| 7 | 模型档位的具体 provider（架构写 DeepSeek-V3 级 / lite） | 纪律层只约束"档位抽象 + 集中表"。**M1 已回填：provider = 智谱 GLM（按量计费、OpenAI 兼容端点）；strong = `glm-5.3`（思考 high），cheap = `glm-5.3-flash`（思考 low）**；映射与人民币价目表只在 `src/pipelines/rihua/models.ts` | 用户选定智谱；两档对应架构 §2 的成本分层。个人开发期如需降本可只改该表一处 |
+| 7 | 模型档位的具体 provider（架构写 DeepSeek-V3 级 / lite） | 纪律层只约束"档位抽象 + 集中表"。**M1 已回填：provider = 智谱 GLM（按量计费、OpenAI 兼容端点）；当前 strong / cheap 均映射 `glm-5.3-flash`（思考 low）**；映射与人民币价目表集中在 `src/core/llm-provider.ts` | 用户选定智谱；两档对应架构 §2 的成本分层。个人开发期如需降本可只改该表一处 |
 | 8 | 包管理器 | **pnpm**（M1 开工时可一次性改定，之后不许混用） | 避免双 lockfile；见 R-ENV-05 |
-| 9 | 文档落点（蓝图要求文档进 `docs/`；现有两份在根目录） | 新增文档进 `docs/`；现有两份**暂留根目录**，M6 统一迁移并修正链接 | 外科式改动：本次不动已批准的设计文档 |
+| 9 | 文档落点（蓝图要求文档进 `docs/`；现有两份在根目录） | 新增文档进 `docs/`；两份设计文档已在 M6 迁移到 `docs/` 并修正链接 | 原批准口径已在 M6 收口时执行，迁移证据见 `git diff --summary` 与文档链接审计 |
 | 10 | 事件写哪里（架构 §8.1 目录布局无事件文件；蓝图 §2 说 `ledger.ts` = 成本账本 + 事件日志；但 M1 验收要求 `ledger.jsonl` 行数 == 调用次数） | **新增 `tasks/{id}/events.jsonl`**，与账本分文件。状态转移事件写 events，LLM/tool 调用写 ledger，两者严格分离 | 混写会让账本行数 ≠ 调用次数，直接破坏 R-BUD-01/02 的判据；架构 §8.1 已同步补该文件 |
 | 11 | 守卫"节点预算超限"在无降级阶梯阶段的行为（架构 §4.4 要求超限触发降级阶梯并二次超限转 FAILED，但降级阶梯排期在 M2） | **M1 实现为直接 `FAILED` 并在 `gaps` 声明"降级阶梯 M2 启用"**；M2 落地阶梯时只替换该分支，守卫位置与判据不变 | 守卫必须存在（任务包要求四条守卫）；阶梯是 M2 交付物，提前实现违反 R-SIM-04 |
 | 12 | `PLANNING` 节点的预算档（架构 §9.2 预算表只列 Scout/Analyst/Designer/Critic + 全局，无 PLANNING 行） | **暂借 Analyst 档**（100k tokens / 10 tool calls / 3 次 LLM / 3 min），并在 `constants.ts` 的 `NODE_BUDGETS` 注释与本表同时标注"M2 预算表定稿时回填"。不自造新数字 | 该档能覆盖 R-NOD-01「单次调用 + 至多一次纠错重试」的实际上限；自造数字会在 M2 定稿时被推翻，制造一次无意义变更；不设限则守卫 2 对 plan 节点失效 |

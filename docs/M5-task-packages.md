@@ -1,6 +1,6 @@
 # M5 阶段任务包清单（澄清 / 自纠错 / 口径裁决 + panel）
 
-> 依据：CODING-DISCIPLINE.md §12「M5」门禁清单、platform-blueprint.md §1 / §4.1 / §5、rihua-agent-architecture.md §8.1。
+> 依据：CODING-DISCIPLINE.md §12「M5」门禁清单、docs/platform-blueprint.md §1 / §4.1 / §5、docs/rihua-agent-architecture.md §8.1。
 > 每包四段式（纪律 §1.1：目标 / 涉及目录 / 验收命令 / 禁止项），缺段不开工；一包一验收（R-FLOW-01）。
 > 本阶段的核心叙事：**候选、校验、轮次都由代码算；模型只在候选内选并给理由；面板只读事件流、零反向依赖。**
 

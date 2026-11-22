@@ -13,5 +13,5 @@
 - 任务包必须含「目标 / 涉及目录 / 验收命令 / 禁止项」，缺一段先问，不许自行补全。
 - 只改白名单内文件；发现白名单外的问题**只报告不修**。
 - **默认最笨的直接实现**：无真实触发路径的防御、不满 3 个用例的抽象、蓝图二期能力的提前实现，一律不做（详见 CODING-DISCIPLINE.md 第 16 章简洁纪律；交付说明须含「已改 / 发现未改 / 砍过什么」三栏）。
-- 设计依据是 [platform-blueprint.md](platform-blueprint.md) 与 [rihua-agent-architecture.md](rihua-agent-architecture.md)；口径冲突以 CODING-DISCIPLINE.md 第 14 章裁决表为准。
+- 设计依据是 [docs/platform-blueprint.md](docs/platform-blueprint.md) 与 [docs/rihua-agent-architecture.md](docs/rihua-agent-architecture.md)；口径冲突以 CODING-DISCIPLINE.md 第 14 章裁决表为准。
 - 当前仓库已具备脚手架（M1-A 起）：`pnpm install/typecheck/test/lint` 四条命令可用，命令口径见 CODING-DISCIPLINE.md 附录 B；**M1 已通过（2026-11-18）**；**M2 已通过（2026-11-18 签字）**；**M2.5 记忆层已通过（2026-11-18）**；**M3 已通过（2026-11-19 签字，A/C 两档评测 + core 机械搬运）**；**M4 已通过（2026-11-19 签字，chatbi + 语义层 + 50 题 dry-run 首跑；真实模型跑批按验收人决定暂不执行）**；**M5 已通过（2026-11-20 签字：澄清/自纠错/口径裁决 + 观测面板）**，证据见 [docs/M5-gate-report.md](docs/M5-gate-report.md)、任务包见 [docs/M5-task-packages.md](docs/M5-task-packages.md)；**M5.5 已通过（2026-11-20 签字：调研接数据中台 / 统一入口意图路由 / 单会话短期记忆）**，证据见 [docs/M5.5-gate-report.md](docs/M5.5-gate-report.md)；**M5.5 增补（2026-11-20，同报告 §7，同轮验收）：对话级用量统计（`pnpm usage`）/ 多轮会话面板 / 意图路由带上文与跨轮品类继承**。

@@ -3,7 +3,7 @@
 - 状态：已采纳（2026-11-18）
 - 编号说明：0001 预留给 M2-9 的 blackboard 自写 ADR（见 `docs/M2-kickoff-prompt.md` 包 M2-9）；本 ADR 记录 M2.5 记忆层决策
 - 决策者：人工门禁验收者；执行：编码 agent
-- 相关文档：[platform-blueprint.md](../../platform-blueprint.md) §3.5、[rihua-agent-architecture.md](../../rihua-agent-architecture.md) §8.3–§8.5、[CODING-DISCIPLINE.md](../../CODING-DISCIPLINE.md) 第 17 章
+- 相关文档：[platform-blueprint.md](../platform-blueprint.md) §3.5、[rihua-agent-architecture.md](../rihua-agent-architecture.md) §8.3–§8.5、[CODING-DISCIPLINE.md](../../CODING-DISCIPLINE.md) 第 17 章
 
 ## 背景
 

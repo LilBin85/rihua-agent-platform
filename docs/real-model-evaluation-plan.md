@@ -2,7 +2,7 @@
 
 ## 状态
 
-这是评测设计与样本标注初稿，**没有运行真实模型，也没有产生 API 费用**。两个 JSON 文件中的标注是待人工复核的初始期望，不视为已验收 golden 集；执行前必须完成本报告 §4 的人工标注确认。
+这是评测设计与样本标注初稿。route 3 题 canary 已于 2026-11-21 执行，运行 ID 为 `20261121131614-789w55`，输入 767 tokens、输出 357 tokens、0 缓存，平台价目估算 ¥0.001613；初次评分差异由评测器置信度规则错误造成，修正后离线重判为 3/3，未再次调用模型。ChatBI canary 尚未执行。两个 JSON 的标签仍需人工逐题复核，不视为已验收 golden 集。
 
 ## 目标
 
@@ -13,7 +13,7 @@
 - `evals/chatbi/real-smoke.json`：16 道 ChatBI 端到端用例。
 - `evals/route/real-smoke.json`：12 道路由模型分支用例。
 - `docs/real-model-evaluation-plan.md`：任务包、人工复核表、执行前条件及费用估算。
-- 执行报告建议写入 `evals/results/real-smoke-<run-id>.md`，运行产物写入 `tasks/evals/real-smoke/<run-id>/`；实际执行前还需要单独实现隔离运行器，**不要直接复用会写固定报告名的 `pnpm eval:chatbi --real`**。
+- 独立 runner 位于 `evals/real-smoke.ts`，报告写入 `tasks/evals/real-smoke/<run-id>/`，不会覆盖固定 50 题报告；真实模式只接受单套件 3 题 canary，并有显式确认和用量停止保护。
 
 ## 验收命令与判据
 
@@ -98,18 +98,18 @@ pnpm lint
 
 - 初拟 ChatBI 16 题，覆盖口语别名、维度分组、时间粒度、比率、歧义、越权、未来日期、未支持聚合、相对时间与答案证据。
 - 初拟 route 12 题，全部以不命中当前路由词表/归因硬规则为约束，目标是触发真实模型分类器。
-- 明确一次性 canary、token/费用采集字段、预算上限和硬停条件；未运行真实模型。
+- 明确一次性 canary、token/费用采集字段、预算上限和硬停条件；route 3 题 canary 已执行并有隔离报告，ChatBI canary 尚未执行。
 
 ### 发现未改
 
-- `evals/chatbi/run.ts` 的 `--real` 会运行完整固定 50 题并写固定文件 `evals/results/chatbi-real.md`；未为本 smoke 集增加隔离运行器，避免覆盖原始结果或意外跑完整 50 题。
-- route 目前没有独立 eval runner，也没有能验证“一定进入 llm 分支”的录制报告。
+- 独立 runner 已落在 `evals/real-smoke.ts`；dry-run 报告进入 `tasks/evals/real-smoke/<run-id>/`，不覆盖现有 50 题结果。真实模式有显式 `--real --confirm-real-api`、单 suite 三题限制和用量停止保护；没有用户明确指令不得运行。
+- route smoke runner 已通过规则预检确保题目不命中关键词/归因分支；当前唯一真实记录是 route 3 题 canary，仍属小样本，不构成总体准确率。
 - ChatBI 现有独立 known-answer SQL 仅覆盖可加型指标；比率指标与查询分组仍需要加强独立数值复算。
 - 初标还需人工复核，尤其是线上渠道取值、未支持双事实聚合的处理契约与混合意图主诉求。
 
 ### 砍过什么
 
 - 不执行 `pnpm eval:chatbi --real`，因为该命令会跑完整 50 题并写固定报告；本轮目标是先设计低成本 smoke。
-- 不直接运行真实模型 canary；¥2 只作为提案硬上限，待用户明确授权后再执行。
+- route canary 已按用户明确授权执行；ChatBI canary 不在该授权范围内，仍需用户另行明确授权。¥2 只是原方案上限，不构成后续调用授权。
 - 不把 dry-run 题数或本小样本 smoke 通过率包装为模型准确率或生产质量指标。
 - 不加入模型基准竞赛、重复多轮统计和复杂指标；当前先拿到可审计的第一批真实错误样例。

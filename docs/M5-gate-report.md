@@ -1,7 +1,7 @@
 # M5 阶段门禁报告（澄清 / 自纠错 / 口径裁决 + panel）
 
 > 状态：**已通过（2026-11-20，用户会话内确认签字）**。门禁 checkbox 已同步 `CODING-DISCIPLINE.md` v1.15（M5 五项）。
-> 依据：CODING-DISCIPLINE.md §12「M5」、platform-blueprint.md §1 / §4.1 / §5、rihua-agent-architecture.md §8.1。
+> 依据：CODING-DISCIPLINE.md §12「M5」、docs/platform-blueprint.md §1 / §4.1 / §5、docs/rihua-agent-architecture.md §8.1。
 > 任务包四段式与执行结果见 [M5-task-packages.md](M5-task-packages.md)；面板架构取舍见 [ADR 0003](adr/0003-panel-read-only-sse.md)。
 
 ## 0. 一句话结论

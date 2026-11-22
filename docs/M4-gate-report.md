@@ -1,7 +1,7 @@
 # M4 阶段门禁报告（chatbi：DuckDB + 语义层 + mcp-dw + 问数 Agent）
 
 > 状态：**已通过（2026-11-19 用户会话内确认签字）**。勾选与签字已完成；50 题首跑采用 dry-run，验收人决定暂不补真实模型跑批。
-> 依据：CODING-DISCIPLINE.md §12「M4」、platform-blueprint.md §3.3 / §5、rihua-agent-architecture.md §2 / §6 / §9。
+> 依据：CODING-DISCIPLINE.md §12「M4」、docs/platform-blueprint.md §3.3 / §5、docs/rihua-agent-architecture.md §2 / §6 / §9。
 > 任务包清单与四段式定义见 [M4-task-packages.md](M4-task-packages.md)。
 
 ## 0. 一句话结论

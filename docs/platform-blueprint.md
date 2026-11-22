@@ -132,7 +132,7 @@ rihua-agent-platform/
 **M5.5 补充：单会话短期记忆（已实现待签字）**：同一 `--session` 的追问由 `tasks/_sessions/<id>/turns.jsonl` 承载，
 每轮只存"一句话结论 + 结构化要点"，注入时取最近 3 轮、总字符 ≤1200 并标注"仅作参考数据、需重新验证"；
 不调模型做摘要、不引向量库（R-MEM-08），严格区分于本节长期记忆（跨任务）与 blackboard（任务内原始产物）。
-取舍见 [docs/adr/0005-session-short-term-memory.md](docs/adr/0005-session-short-term-memory.md)。
+取舍见 [adr/0005-session-short-term-memory.md](adr/0005-session-short-term-memory.md)。
 
 ---
 
@@ -199,7 +199,7 @@ INPUT → ROUTING ─┬─ research → rihua 流水线
 仍不确定则落独立澄清任务并给两个可点选项。路由决策写 `state.route`、`route/decision.json`、`route.decided`
 事件与一行账本（node `route`），面板可见"为什么分发到这里"。**混合命题的数据事实由调研流程自行从数据中台取**
 （Analyst 固定 4 个认证指标），不再需要原计划的"二期跨流水线引用"。30 题标注集的准确率仍为缺口，
-当前由 `tests/routing.test.ts` 覆盖同一批语义；取舍见 [docs/adr/0004-unified-intent-routing.md](docs/adr/0004-unified-intent-routing.md)。
+当前由 `tests/routing.test.ts` 覆盖同一批语义；取舍见 [adr/0004-unified-intent-routing.md](adr/0004-unified-intent-routing.md)。
 
 ## 5. 应用二（chatbi）流水线状态机
 
@@ -228,7 +228,7 @@ QUERYING ↔ SELF_CORRECT（结果合理性检查不过：量纲/空值/环比�
 | M3 | A/C 两档评测（原三档，B 档已移除见 docs/exceptions.md）+ **core 机械搬运**（原样搬进 core 目录，不改接口；接口修正留给 M4 chatbi 接入时） | 评测表成型（含记忆冷/热附页，不改 golden 集） |
 | M4 | chatbi：DuckDB 建模 + 语义层 YAML→SQL 编译 + mcp-dw + 问数 Agent（顺带修正 core 接口） | 50 题首跑 |
 | M5 | 澄清/自纠错/口径裁决 + panel（React 19, SSE） | 双应用面板可跑 |
-| M6 | 评测报告 + PRD/文档 + 演示视频 + 简历话术 | 求职交付物齐 |
+| M6 | 评测报告 + 达标 PRD 样例 + README / 本地演示 + 文档证据链与纪律复审（视频按用户决定取消） | 求职项目材料可复现、边界可信；逐项状态见 `docs/M6-project-showcase.md` |
 
 **M2.5 依赖**：M2 门禁通过（M2-6 产出 `DONE`、M2-7 有上下文截断路径）后才开工；M2.5 复用 M2-7 的截断函数，不并行改 `types.ts`/`constants.ts`。
 

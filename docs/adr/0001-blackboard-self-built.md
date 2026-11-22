@@ -2,7 +2,7 @@
 
 - 状态：已采纳（2026-11-18，M2-9 归档；依据纪律 §14 裁决 #1）
 - 决策者：人工门禁验收者；执行：编码 agent
-- 相关文档：[platform-blueprint.md](../../platform-blueprint.md) §2、[rihua-agent-architecture.md](../../rihua-agent-architecture.md) §8、[CODING-DISCIPLINE.md](../../CODING-DISCIPLINE.md) 第 14 章裁决 #1
+- 相关文档：[platform-blueprint.md](../platform-blueprint.md) §2、[rihua-agent-architecture.md](../rihua-agent-architecture.md) §8、[CODING-DISCIPLINE.md](../../CODING-DISCIPLINE.md) 第 14 章裁决 #1
 
 ## 背景
 

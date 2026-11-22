@@ -1,6 +1,6 @@
 # M4 阶段任务包清单（chatbi：DuckDB + 语义层 + mcp-dw + 问数 Agent）
 
-> 依据：CODING-DISCIPLINE.md §12「M4」门禁清单、platform-blueprint.md §3.3 / §5、rihua-agent-architecture.md §2 / §6 / §9。
+> 依据：CODING-DISCIPLINE.md §12「M4」门禁清单、docs/platform-blueprint.md §3.3 / §5、docs/rihua-agent-architecture.md §2 / §6 / §9。
 > 每包四段式（纪律 §1.1：目标 / 涉及目录 / 验收命令 / 禁止项），缺段不开工；一包一验收（R-FLOW-01）。
 > 本阶段的核心叙事：**问数 Agent 只选指标、不写 SQL；口径与治理在编译期完成；答案必须带证据链**。
 
