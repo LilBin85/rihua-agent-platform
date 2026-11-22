@@ -10,10 +10,10 @@
 
 - 设计文档已从根目录迁移到 `docs/platform-blueprint.md` 与 `docs/rihua-agent-architecture.md`；根入口、纪律、README、ADR、门禁报告链接已更新，根目录 `.md` 仅余 `AGENTS.md`、`CODING-DISCIPLINE.md`、`README.md`。
 - 纪律文件已完成 v2.0 拆分（经用户 2026-11-23 批准）：`CODING-DISCIPLINE.md` 收敛至 **398 行**（≤ 400），评测（`R-TST-01..07` 与评测命令）、面板（`R-LAY-03/09` 与面板命令）、记忆（`R-MEM-01..08`）迁入 `docs/discipline/`，并修订 `R-DOC-04` 与 `R-CHG-04`、新增 `R-TST-07`。
-- 版本化 Markdown 共 48 个文件，113 条本地相对链接全部解析成功；检查命令为自建 Node 链接扫描脚本，输出 `missing: []`。
+- 版本化 Markdown 全仓相对链接扫描通过（共 50 个文件，154 条本地相对链接全部解析成功），输出 `missing: []`。
 - 全部 `docs/**/*.md`（30 份版本化文档）事实结论与证据链审计已完成（只读、未改历史报告原文），汇总与勘误归档见 [M6 全量证据审计](M6-evidence-audit.md)：579 条事实结论中 363 已指证、63 属运行期证据、153 为历史演进/局部笔误/未落地项勘误，全部已签字门禁报告的核心数字与通过判定均未被推翻。
 - `pnpm typecheck` 与 `pnpm lint` 通过。
-- M6 展示与设置相关回归实跑通过：`tests/agent-settings.test.ts`、`tests/real-smoke.test.ts`、`tests/mcp-runtime.test.ts`、`tests/panel-server.test.ts` 共 **41 tests passed**（另全库 49 个测试文件 / 344 个用例通过，`--pool=threads`）。
+- 引用覆盖率解析修复（commit `467ed7d`）与 `glm-5.3-flash` 真实调研 PRD 归档（`m6-prd-real-20261123` / commit `029065c`）已完成：`tests/citations.test.ts` 7/7 通过，全库 `pnpm test` **49 个测试文件 / 345 个用例**全部通过（含 stdio 集成测试，无 `spawn EPERM`），`m6-prd-real-20261123` 终态 `DONE / ok`、覆盖率 `6/6 = 100.0%`、评审 `4.5/5 pass`、费用 `¥0.109631`（归档见 [真实模型 PRD 样例](examples/prd-real-glm53flash-20261123.md)）。
 - 本地演示入口 `docs/demo.md` + `scripts/demo.ps1` 已于 2026-11-23 复跑通过（`--dry-run` 模式，零 API 费用，生成会话 ID `demo-08a72b8bde33`，未改动已跟踪文件）；面板端到端路径未做浏览器复跑。route 真实 canary 的证据与边界见 [M6-evidence-index](M6-evidence-index.md)。
 - 视频演示计划取消已按用户决定登记到 `docs/exceptions.md`，并在 M6 清单中改为“不适用”。
 
@@ -39,13 +39,13 @@
 | R-TYP-02 / 03 / 04 / 06 | 人工/代码抽查契约与常量模块 | 仅人工可判（PASS） | Zod + `z.infer`、`NodeOutput<T>`、`core/constants.ts` 与各流水线常量模块集中维护 |
 | R-TYP-05 | `git grep -nE "glm-5\.3" -- src` | 漂移（注释） | 模型 ID 仅出现在 `src/core/llm-provider.ts`（符合集中表要求）；但 `:16` 注释仍写 `strong = glm-5.3（思考 high）`，与 `:42-43` 全映射 `glm-5.3-flash` 不一致（白名单外，已登记不改） |
 | R-NOD-01 / 02 / 05 / 06 | `git grep -n "MAX_REWORK_ROUNDS\|MAX_SELF_CORRECT\|GLOBAL_BUDGET" -- src` | PASS | 上限与超时均走常量表；返工 `issues[]` 结构化；Scout 四闸落于 extension 拦截点 |
-| R-NOD-03 / 07 | `git grep -n "Date\.now(" -- src/pipelines/rihua/citations.ts src/pipelines/rihua/nodes/{analyst,finalize}.ts`；查 `computeCitationCoverage` | 漂移（正则待修） | 纯函数无 `Date.now()`；覆盖率由 `computeCitationCoverage` 计算；但当前 `citations.ts:18` 正则只匹配 `I-\d+` 导致模型生成的 `ins-*` 无法计入覆盖率（将在下一代码包修复） |
+| R-NOD-03 / 07 | `git grep -n "Date\.now(" -- src/pipelines/rihua/citations.ts src/pipelines/rihua/nodes/{analyst,finalize}.ts`；查 `computeCitationCoverage` | PASS（`467ed7d` 已修） | 纯函数无 `Date.now()`；`src/pipelines/rihua/citations.ts:18` 正则已改为支持任意洞察 ID（`/^-\s+\*\*([^*\s]+)\*\*.*?引用：([^\n]+)/gm`），`tests/citations.test.ts` 7/7 通过，历史降级产物离线回放由 0/5 恢复至 5/5 |
 | R-NOD-04 | `git grep -nE "process\.env\|fetch\(\|from 'node:fs'" -- src/pipelines/rihua/nodes src/pipelines/chatbi/nodes` | PASS | 两流水线 `nodes/` 目录均 **0 命中** |
 | R-BUD-01..06 | 代码审查与单测 `tests/{ledger,budget-guard}.test.ts` | PASS | `ledger.jsonl` 预扣/提交/回滚与 `GLOBAL_BUDGET` 硬钳位有单测覆盖；降级四阶梯走代码分支 |
 | R-ERR-01 / 03 / 04 / 05 / 06 | 代码审查与 `tests/fault-injection.test.ts` | PASS | 三分类、重试退避常量与断网/空数据/超时降级声明测试通过 |
 | R-ERR-02 | `git grep -nE "catch\s*(\([^)]*\))?\s*\{\s*\}" -- src` | PASS | 空 `catch` 块 **0 命中** |
 | R-OBS-01..04 | 代码审查 `src/core/{types,blackboard,inspect}.ts` | PASS | 事件带 `v` 版本号；转移发事件；不落密钥或完整 PII |
-| R-TST-01..06（评测分册） | 查 `tests/` 目录与 `evals/` | PASS | 49 个测试文件（覆盖 `state-machine` / `budget-guard` / `semantic-compiler` 必测项）；`evals/golden/` 保持原始基线；A/C 固定参数 |
+| R-TST-01..06（评测分册） | 查 `tests/` 目录与 `evals/` | PASS | 49 个测试文件 / 345 个用例全绿（覆盖 `state-machine` / `budget-guard` / `semantic-compiler` 必测项）；`evals/golden/` 保持原始基线；A/C 固定参数 |
 | R-TST-07（评测分册，新增） | 查 `evals/real-smoke.ts` 与报告隔离 | PASS | 真实 API 必须由用户当轮明确授权并走 `--confirm-real-api` 与独立 `run-id` 目录；route 3 题 canary 已按此隔离归档 |
 | R-DAT-01..05 | 查 `data/dataset-manifest.json` 与 `src/pipelines/rihua/` | PASS | PII 脱敏；`isSynthetic: true` 在 manifest 与 README 声明；功效宣称边界与广告法 rubric 固定注入 |
 | R-DOC-01 / 02 / 03 | 查 `git log --oneline` 与 `docs/adr/` | 漂移（历史同步） | 提交规范与 ADR 0001–0008 齐备；`docs/platform-blueprint.md` 与 `docs/rihua-agent-architecture.md` 的历史演进滞后已于 `docs/M6-evidence-audit.md` 逐条勘误登记 |
@@ -58,17 +58,15 @@
 
 ---
 
-## 未关闭项与登记漂移
+## 观察项与登记漂移（非阻塞，不擅改白名单外文件）
 
 | 项 | 规则/依据 | 当前状态 | 下一步 |
 |---|---|---|---|
-| 代表性 PRD | M6 第二项 / R-NOD-07 | 已归档 `docs/examples/prd-dry-run.md`（结构样例）；`src/pipelines/rihua/citations.ts:18` 正则只认 `I-\d+` 导致模型生成的 `ins-*` 覆盖率落为 0% | 后续代码包先修 `citations.ts` 并做离线回放，再以用户批准的唯一一次真实调研生成非降级达标 PRD |
-| `llm-provider.ts` 注释与实际映射不一致（只登记，需人工批准） | R-TYP-05 / R-DOC-02 | `src/core/llm-provider.ts:16` 注释仍写 `strong = glm-5.3（思考 high）`，而 `:42-43` 实际将 `strong` / `cheap` 均映射为 `glm-5.3-flash`（思考 low）；该文件不在本轮白名单内，未修改 | 后续代码清理包中修正注释或按需恢复档位映射 |
+| `llm-provider.ts` 注释与实际映射不一致（只登记，需人工批准） | R-TYP-05 / R-DOC-02 | `src/core/llm-provider.ts:16` 注释仍写 `strong = glm-5.3（思考 high）`，而 `:42-43` 实际将 `strong` / `cheap` 均映射为 `glm-5.3-flash`（思考 low）；该文件不在 M6 白名单内，未修改 | 后续代码清理包中修正注释或按需恢复档位映射 |
 | `workbench.ts` 删除白名单目录硬编码（只登记不改） | R-LAY-09 / R-SIM-03 | `src/panel/workbench.ts:95` `deleteTask` 仍硬编码拦截 `_memory`，未复用同一文件第 7 行已导入的 `RESERVED_DIRS`（白名单外，未修改） | 后续面板清理包可顺手改为 `RESERVED_DIRS.has(taskId)` |
 | `core/routing.ts` 路由交互文案（登记观察） | R-LAY-01 / 裁决 #5 | `src/core/routing.ts:60,202,204-205` 与 `src/core/clarify.ts:29` 含「调研/查数据/口径」中文引导词，依 §14 裁决 #5 豁免，业务词表 `ROUTE_LEXICON` 仍在 `src/ask.ts` | 维持裁决 #5 豁免；如后续增加第三条流水线再将文案模板外提为参数 |
 | 历史文件名纯文本提及与旧报告路径保留 | R-DOC-02 / 历史保真 | `src/pipelines/rihua/types.ts:7` 与 `docs/M2.5-gate-report.md:64` 仅以纯文本提及 `rihua-agent-architecture.md`；历史签字报告正文保留原样，全量勘误已记入 [M6 全量证据审计](M6-evidence-audit.md) | 保留历史文字不改，不覆盖签字记录 |
 
 ## M6 当前判定
 
-M6 **已关闭项**：设计文档迁移与全仓相对链接（第 5 项）、全部 `docs/**/*.md` 证据链审计（第 4 项）、纪律 v2.0 拆分与整册复审（第 6 项）、本地演示与评测/README 收口（第 1、3 项；视频项不适用）。
-M6 **仍未关闭项**：**代表性非降级达标 PRD 样例**（第 2 项，待后续包修复引用正则与唯一一次真实调研）及最终 **M6 门禁报告待签字**。
+M6 门禁清单 **6 项均已具备版本化证据并完成自验**（视频演示不适用，见 `docs/exceptions.md`），当前进入**待用户签字**状态（见 [M6 门禁报告](M6-gate-report.md)）。上述登记漂移均属非阻塞观察项或历史保留项，不在无人工批准/扩包授权下越界改写白名单外代码。
