@@ -16,6 +16,7 @@ import {
   SKILL_NAMES,
   SKILL_TEXTS,
   SkillInjectionError,
+  type CustomSkillInjection,
 } from '../src/pipelines/rihua/skills.js';
 import { RiHuaNodeNameSchema, type Review } from '../src/pipelines/rihua/types.js';
 import { fakeClock } from './helpers/clock.js';
@@ -60,6 +61,15 @@ describe('skills：显式注入关系表（架构 §7）', () => {
     const prompt = applySkills('analyst', '基础提示词');
     expect(prompt).toContain('review-analysis-method');
     expect(prompt).not.toContain('ad-law-compliance');
+  });
+
+  it('自定义 Skill 只注入明确选择的模型节点', () => {
+    const custom: CustomSkillInjection[] = [{ id: 'custom-check', name: 'Evidence check', content: 'Check every claim against a source.', nodes: ['analyst'] }];
+    const analystPrompt = applySkills('analyst', 'base', undefined, custom);
+    const designerPrompt = applySkills('designer', 'base', undefined, custom);
+    expect(analystPrompt).toContain('Evidence check');
+    expect(analystPrompt).toContain('Check every claim against a source.');
+    expect(designerPrompt).not.toContain('custom-check');
   });
 
   it('skill 只作判断依据，不承担输出格式（format 由 Zod 契约生成）', () => {

@@ -5,7 +5,7 @@ import { TOOL_TIMEOUT_MS } from '../constants.js';
 import { compactMessages } from '../../../core/context-budget.js';
 import { type ScoutProvider, type ModelTier } from '../models.js';
 import { callToolWithTimeout } from '../../../core/retry.js';
-import { applySkills } from '../skills.js';
+import { applySkills, type CustomSkillInjection } from '../skills.js';
 import type { NodeContext, NodeDefinition } from '../state-machine.js';
 import {
   ResearchPlanSchema,
@@ -35,6 +35,11 @@ export const SCOUT_DEFAULT_PAGE_SIZE = 20;
 const SCOUT_TIER: ModelTier = 'cheap';
 
 /** Scout 可用的数据源（注入，节点内不碰 fs/env/fetch，R-NOD-04）。 */
+export interface ScoutExternalToolResult {
+  text: string;
+  isError: boolean;
+}
+
 export interface ScoutToolset {
   listReviews(input: {
     category: string;
@@ -42,6 +47,9 @@ export interface ScoutToolset {
     limit: number;
     offset: number;
   }): { items: Review[]; total: number } | Promise<{ items: Review[]; total: number }>;
+  externalTools?: Tool[];
+  initialGaps?: string[];
+  callExternalTool?(name: string, args: unknown): Promise<ScoutExternalToolResult>;
 }
 
 const ListReviewsArgsSchema = z.object({
@@ -85,15 +93,18 @@ export const SCOUT_TOOLS: Tool[] = [
   },
 ];
 
-const SCOUT_SYSTEM_PROMPT = [
-  '你是产品调研流水线里的采集 agent（Scout）。',
-  '目标：按 plan 的品类与目标条数，用 list_reviews 分页读取评论，用 save_batch 把有价值的评论落库。',
-  '规则：',
-  '1. 只用 list_reviews 与 save_batch 两个工具，不要臆造数据。',
-  '2. 优先覆盖差评（rating ≤ 2）与中评，它们是后续归因的主要材料。',
-  '3. 每次 save_batch 只提交本轮新增的 sourceId，避免重复。',
-  '4. 达到目标条数或认为已无新信息时，直接停止调用工具并简述你采集到了什么。',
-].join('\n');
+function scoutSystemPrompt(externalTools: readonly Tool[]): string {
+  return [
+    '你是产品调研流水线里的采集 agent（Scout）。',
+    '目标：按 plan 的品类与目标条数，用 list_reviews 分页读取评论，用 save_batch 把有价值的评论落库。',
+    '规则：',
+    '1. 只使用 list_reviews、save_batch 和以下明确标注的只读外部工具，不要臆造数据。',
+    '2. 优先覆盖差评（rating ≤ 2）与中评，它们是后续归因的主要材料。',
+    '3. 每次 save_batch 只提交本轮新增的 sourceId，避免重复。',
+    '4. 达到目标条数或认为已无新信息时，直接停止调用工具并简述你采集到了什么。',
+    ...(externalTools.length === 0 ? [] : ['', '可用的只读 MCP 工具：', ...externalTools.map((tool) => `- ${tool.name}: ${tool.description ?? ''}`)]),
+  ].join('\n');
+}
 
 function toolCallsOf(message: AssistantMessage): ToolCall[] {
   return message.content.filter((block): block is ToolCall => block.type === 'toolCall');
@@ -197,12 +208,14 @@ function executeSaveBatch(
 export interface ScoutNodeOptions {
   provider: ScoutProvider;
   toolset: ScoutToolset;
+  customSkills?: readonly CustomSkillInjection[];
 }
 
 export function createScoutNode(options: ScoutNodeOptions): NodeDefinition {
   const { provider, toolset } = options;
-  // 判断依据在装配期解析（架构 §7：编排层显式注入，不做自动发现）
-  const systemPrompt = applySkills('scout', SCOUT_SYSTEM_PROMPT);
+  const externalTools = toolset.externalTools ?? [];
+  const systemPrompt = applySkills('scout', scoutSystemPrompt(externalTools), undefined, options.customSkills);
+  const scoutTools = [...SCOUT_TOOLS, ...externalTools];
 
   return {
     name: 'scout',
@@ -213,7 +226,7 @@ export function createScoutNode(options: ScoutNodeOptions): NodeDefinition {
 
       const seen = new Map<string, Review>();
       const collected = new Map<string, Review>();
-      const gaps: string[] = [];
+      const gaps: string[] = [...(toolset.initialGaps ?? [])];
 
       // 断点续采（架构 §8.2）：上次中断时已落库的批次先读回内存，
       // 否则重跑会从空集合开始，把上一轮已写入的 raw/reviews.jsonl 覆盖掉。
@@ -270,7 +283,7 @@ export function createScoutNode(options: ScoutNodeOptions): NodeDefinition {
             tier: SCOUT_TIER,
             system: systemPrompt,
             messages,
-            tools: SCOUT_TOOLS,
+            tools: scoutTools,
           });
         } catch (error) {
           ctx.ledger.rollback(reservation);
@@ -314,7 +327,14 @@ export function createScoutNode(options: ScoutNodeOptions): NodeDefinition {
               ? await executeListReviews(toolset, call.arguments, seen, gaps)
               : call.name === 'save_batch'
                 ? executeSaveBatch(call.arguments, seen, collected)
-                : { text: `未知工具：${call.name}`, isError: true, newSaved: 0, summary: `未知工具 ${call.name}` };
+                : toolset.callExternalTool !== undefined && externalTools.some((tool) => tool.name === call.name)
+                  ? await toolset.callExternalTool(call.name, call.arguments).then((result) => ({
+                      ...result,
+                      newSaved: 0,
+                      summary: `MCP ${call.name} ${result.isError ? '调用失败' : '调用完成'}`,
+                    }))
+                  : { text: `未知工具：${call.name}`, isError: true, newSaved: 0, summary: `未知工具 ${call.name}` };
+          if (outcome.isError) gaps.push(`工具 ${call.name} 失败：${outcome.text}`);
           recordToolCall(call.name);
           savedThisRound += outcome.newSaved;
           summaries.set(call.id, outcome.summary);

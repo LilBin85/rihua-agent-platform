@@ -22,6 +22,7 @@ vi.mock('node:child_process', async (importOriginal) => {
 describe('panel 后端（M5-5）', () => {
   let rootDir: string;
   let distDir: string;
+  let settingsFile: string;
   let server: http.Server;
   let baseUrl: string;
   let blackboard: Blackboard;
@@ -29,6 +30,7 @@ describe('panel 后端（M5-5）', () => {
   beforeEach(async () => {
     rootDir = fs.mkdtempSync(path.join(os.tmpdir(), 'rihua-panel-'));
     distDir = path.join(rootDir, 'no-dist');
+    settingsFile = path.join(rootDir, 'settings', 'agent-settings.json');
     blackboard = Blackboard.open(rootDir, 'task-1', RIHUA_LAYOUT, fakeClock());
     blackboard.initState('task-1', { pipeline: 'rihua' });
     blackboard.saveBudgets(NODE_BUDGETS);
@@ -44,7 +46,7 @@ describe('panel 后端（M5-5）', () => {
       reason: '开始规划',
     });
 
-    server = createPanelServer({ rootDir, distDir, pollIntervalMs: 20 });
+    server = createPanelServer({ rootDir, distDir, pollIntervalMs: 20, settingsFile });
     await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
     const address = server.address() as AddressInfo;
     baseUrl = `http://127.0.0.1:${address.port}`;
@@ -314,6 +316,81 @@ describe('panel 后端（M5-5）', () => {
     );
     expect(decision.status).toBe(200);
     expect(await decision.text()).toContain('"research"');
+  });
+
+  it('MCP 与自定义 Skill 管理 API：新增、读取、删除并校验敏感字段', async () => {
+    const initial = await fetch(`${baseUrl}/api/agent-settings`);
+    expect(await initial.json()).toEqual({ mcpServers: [], skills: [] });
+
+    const mcp = await fetch(`${baseUrl}/api/mcp`, {
+      method: 'POST',
+      headers: { origin: baseUrl, 'content-type': 'application/json' },
+      body: JSON.stringify({ name: 'docs', type: 'http', url: 'https://localhost/mcp', headers: { Authorization: 'Bearer ${DOCS_TOKEN}' }, enabled: true }),
+    });
+    expect(mcp.status).toBe(201);
+    expect(await mcp.text()).toContain('${DOCS_TOKEN}');
+
+    const skill = await fetch(`${baseUrl}/api/skills`, {
+      method: 'POST',
+      headers: { origin: baseUrl, 'content-type': 'application/json' },
+      body: JSON.stringify({ id: 'citation-check', name: 'Citation check', content: 'Verify every claim.', nodes: ['analyst'] }),
+    });
+    expect(skill.status).toBe(201);
+    expect(await skill.text()).toContain('citation-check');
+
+    expect((await fetch(`${baseUrl}/api/mcp/docs`, { method: 'DELETE', headers: { origin: baseUrl } })).status).toBe(200);
+    expect((await fetch(`${baseUrl}/api/skills/citation-check`, { method: 'DELETE', headers: { origin: baseUrl } })).status).toBe(200);
+    expect((await fetch(`${baseUrl}/api/skills/ad-law-compliance`, { method: 'DELETE', headers: { origin: baseUrl } })).status).toBe(400);
+    expect((await fetch(`${baseUrl}/api/mcp/../settings`, { method: 'DELETE' })).status).toBe(404);
+  });
+
+  it('管理 API 拒绝缺失 Origin 的非浏览器写请求', async () => {
+    const response = await fetch(`${baseUrl}/api/mcp`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ name: 'no-origin', type: 'stdio', command: 'node', enabled: true }),
+    });
+    expect(response.status).toBe(403);
+  });
+
+  it('管理 API 拒绝跨站 Origin 发起的配置写入', async () => {
+    const response = await fetch(`${baseUrl}/api/mcp`, {
+      method: 'POST',
+      headers: { origin: 'http://attacker.example', 'content-type': 'application/json' },
+      body: JSON.stringify({ name: 'hostile', type: 'stdio', command: 'node', enabled: true }),
+    });
+    expect(response.status).toBe(403);
+    expect(await response.json()).toMatchObject({ error: '拒绝跨站管理请求' });
+  });
+
+  it('配置 API 拒绝不安全凭证与非法节点', async () => {
+    const unsafeCredential = await fetch(`${baseUrl}/api/mcp`, {
+      method: 'POST',
+      headers: { origin: baseUrl, 'content-type': 'application/json' },
+      body: JSON.stringify({ name: 'bad', type: 'stdio', command: 'node', env: { API_KEY: 'plain-text-secret' }, enabled: true }),
+    });
+    expect(unsafeCredential.status).toBe(400);
+
+    const passwordValue = await fetch(`${baseUrl}/api/mcp`, {
+      method: 'POST',
+      headers: { origin: baseUrl, 'content-type': 'application/json' },
+      body: JSON.stringify({ name: 'bad-password', type: 'stdio', command: 'node', env: { PASSWORD: 'plain-value' }, enabled: true }),
+    });
+    expect(passwordValue.status).toBe(400);
+
+    const embeddedUrlSecret = await fetch(`${baseUrl}/api/mcp`, {
+      method: 'POST',
+      headers: { origin: baseUrl, 'content-type': 'application/json' },
+      body: JSON.stringify({ name: 'bad-url-secret', type: 'http', url: 'https://user:pass@example.test/mcp?api_key=plain-value', enabled: true }),
+    });
+    expect(embeddedUrlSecret.status).toBe(400);
+
+    const invalidSkill = await fetch(`${baseUrl}/api/skills`, {
+      method: 'POST',
+      headers: { origin: baseUrl, 'content-type': 'application/json' },
+      body: JSON.stringify({ id: 'bad-node', name: 'Bad', content: 'test', nodes: ['memory'] }),
+    });
+    expect(invalidSkill.status).toBe(400);
   });
 
   it('数据中台：返回语义层文档与数仓统计（本地仓库真实数据）', async () => {

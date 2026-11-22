@@ -65,6 +65,53 @@ export async function deleteSession(conversationId: string): Promise<void> {
   }
 }
 
+export type ManagedSkillNode = 'plan' | 'scout' | 'analyst' | 'designer' | 'critic';
+
+export interface ManagedMcpServer {
+  name: string;
+  type: 'stdio' | 'http';
+  command?: string;
+  args?: string[];
+  cwd?: string;
+  env?: Record<string, string>;
+  url?: string;
+  headers?: Record<string, string>;
+  enabled: boolean;
+  description?: string;
+}
+
+export interface ManagedSkill {
+  id: string;
+  name: string;
+  content: string;
+  nodes: ManagedSkillNode[];
+}
+
+export interface AgentSettings {
+  mcpServers: ManagedMcpServer[];
+  skills: ManagedSkill[];
+}
+
+export function fetchAgentSettings(): Promise<AgentSettings> {
+  return fetchJson('/api/agent-settings');
+}
+
+export function addManagedMcp(server: ManagedMcpServer): Promise<AgentSettings> {
+  return fetchJson('/api/mcp', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(server) });
+}
+
+export function deleteManagedMcp(name: string): Promise<AgentSettings> {
+  return fetchJson(`/api/mcp/${encodeURIComponent(name)}`, { method: 'DELETE' });
+}
+
+export function addManagedSkill(skill: ManagedSkill): Promise<AgentSettings> {
+  return fetchJson('/api/skills', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(skill) });
+}
+
+export function deleteManagedSkill(id: string): Promise<AgentSettings> {
+  return fetchJson(`/api/skills/${encodeURIComponent(id)}`, { method: 'DELETE' });
+}
+
 export interface SemanticDoc {
   synthetic: boolean;
   source: string;

@@ -8,7 +8,7 @@ import {
 } from '../constants.js';
 import { runLlmNode } from '../../../core/llm-node.js';
 import type { LlmProvider, ModelTier } from '../models.js';
-import { applySkills } from '../skills.js';
+import { applySkills, type CustomSkillInjection } from '../skills.js';
 import type { NodeContext, NodeDefinition } from '../state-machine.js';
 import {
   PrdSchema,
@@ -170,11 +170,12 @@ function renderPrototypeBrief(prd: Prd, round: number): string {
 
 export interface DesignerNodeOptions {
   provider: LlmProvider;
+  customSkills?: readonly CustomSkillInjection[];
 }
 
 export function createDesignerNode(options: DesignerNodeOptions): NodeDefinition {
   // 判断依据在装配期解析（架构 §7）
-  const system = applySkills('designer', DESIGNER_SYSTEM_PROMPT);
+  const system = applySkills('designer', DESIGNER_SYSTEM_PROMPT, undefined, options.customSkills);
 
   return {
     name: 'designer',

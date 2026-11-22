@@ -1,6 +1,6 @@
 import { PLAN_FILE, MEMORY_PRIOR_FINDINGS_MAX } from '../constants.js';
 import { runLlmNode } from '../../../core/llm-node.js';
-import { applySkills } from '../skills.js';
+import { applySkills, type CustomSkillInjection } from '../skills.js';
 import { detectTopicAmbiguity } from '../clarify.js';
 import { recallMemories, type RecallResult } from '../memory/recall.js';
 import { MemoryStore } from '../memory/store.js';
@@ -43,6 +43,7 @@ export interface PlanNodeOptions {
   memoryStore?: MemoryStore;
   /** M5.5-3：本会话已确定的品类（跨轮推断，有它就不重复澄清，Plan 直接用）。 */
   priorCategory?: string;
+  customSkills?: readonly CustomSkillInjection[];
 }
 
 /** priorFindings 校验（R-MEM-05）：memoryId 必须在本次召回集合内，text 是条目 text 的子串。 */
@@ -68,7 +69,7 @@ function validatePriorFindings(
 
 export function createPlanNode(options: PlanNodeOptions): NodeDefinition {
   // plan 当前在注入表里是空列表（架构 §7 只给 Scout/Analyst 配品类知识），这里仍走统一入口
-  const system = applySkills('plan', PLAN_SYSTEM_PROMPT);
+  const system = applySkills('plan', PLAN_SYSTEM_PROMPT, undefined, options.customSkills);
 
   return {
     name: 'plan',

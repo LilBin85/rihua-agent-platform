@@ -1,3 +1,4 @@
+import { z } from 'zod';
 import type { NodeName } from './types.js';
 import { AD_LAW_COMPLIANCE } from './skills/ad-law-compliance.js';
 import { PRD_WRITING_STANDARD } from './skills/prd-writing-standard.js';
@@ -21,6 +22,15 @@ const SKILLS = [
 ] as const;
 
 export type SkillName = (typeof SKILLS)[number]['name'];
+export const CUSTOM_SKILL_NODE_NAMES = ['plan', 'scout', 'analyst', 'designer', 'critic'] as const;
+export const CustomSkillInjectionItemSchema = z.object({
+  id: z.string().regex(/^[A-Za-z0-9_-]{1,64}$/),
+  name: z.string().min(1).max(120),
+  content: z.string().trim().min(1).max(64 * 1024),
+  nodes: z.array(z.enum(CUSTOM_SKILL_NODE_NAMES)).min(1),
+});
+export const CustomSkillInjectionSchema = z.array(CustomSkillInjectionItemSchema).max(64);
+export type CustomSkillInjection = z.infer<typeof CustomSkillInjectionItemSchema>;
 
 export const SKILL_NAMES: readonly SkillName[] = SKILLS.map((skill) => skill.name);
 
@@ -93,9 +103,12 @@ export function applySkills(
   node: NodeName,
   basePrompt: string,
   table: Partial<Record<NodeName, readonly string[]>> = NODE_SKILL_INJECTION,
+  customSkills: readonly CustomSkillInjection[] = [],
 ): string {
   const names = resolveSkills(node, table);
-  if (names.length === 0) return basePrompt;
+  const injectedCustom = CustomSkillInjectionSchema.parse(customSkills)
+    .filter((skill) => (CUSTOM_SKILL_NODE_NAMES as readonly string[]).includes(node) && skill.nodes.includes(node as (typeof CUSTOM_SKILL_NODE_NAMES)[number]));
+  if (names.length === 0 && injectedCustom.length === 0) return basePrompt;
 
   return [
     basePrompt,
@@ -103,5 +116,6 @@ export function applySkills(
     '## 判断依据（由编排层显式注入的 skill；只作判断标准，不是输出格式要求）',
     '',
     ...names.map((name) => `### ${name}\n\n${SKILL_TEXTS[name]}`),
+    ...injectedCustom.map((skill) => `### ${skill.name}（自定义 Skill）\n\n${skill.content}`),
   ].join('\n');
 }

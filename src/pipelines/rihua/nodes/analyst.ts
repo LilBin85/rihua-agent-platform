@@ -13,7 +13,7 @@ import {
   type MarketQuery,
 } from '../market.js';
 import { runLlmNode } from '../../../core/llm-node.js';
-import { applySkills } from '../skills.js';
+import { applySkills, type CustomSkillInjection } from '../skills.js';
 import type { LlmProvider, ModelTier } from '../models.js';
 import type { NodeContext, NodeDefinition } from '../state-machine.js';
 import {
@@ -413,6 +413,7 @@ export interface AnalystNodeOptions {
    * 一次固定指标集比给 agent 加一个取数工具更省轮次、更可复现（R-SIM-01 三问）。
    */
   market?: MarketQuery;
+  customSkills?: readonly CustomSkillInjection[];
 }
 
 /** 每次指标查询记一行 tool 账（R-BUD-01：LLM 与工具调用都要入账）。 */
@@ -440,7 +441,7 @@ function withLedger(query: MarketQuery, ctx: NodeContext): MarketQuery {
 
 export function createAnalystNode(options: AnalystNodeOptions): NodeDefinition {
   // 判断依据在装配期解析：漏配注入会在节点构造时就报错，而不是跑起来才发现（架构 §7）
-  const system = applySkills('analyst', ANALYST_SYSTEM_PROMPT);
+  const system = applySkills('analyst', ANALYST_SYSTEM_PROMPT, undefined, options.customSkills);
 
   return {
     name: 'analyst',

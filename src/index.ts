@@ -8,9 +8,13 @@
  * 装配层职责：把 mcp 工具/语义层数据源注入流水线，节点本身不 import mcp（架构 §5.1 口径）。
  */
 import fs from 'node:fs';
+import { z } from 'zod';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { Blackboard } from './core/blackboard.js';
+import { DEFAULT_SETTINGS_FILE, readJsonDocument } from './core/agent-settings.js';
+import { createMcpToolManager, McpServerSettingSchema, type McpToolManager } from './mcp/client-manager.js';
+import { CustomSkillInjectionSchema } from './pipelines/rihua/skills.js';
 import { renderClarificationMarkdown, type Clarification } from './core/clarify.js';
 import type { RouteDecision, RouteIntent } from './core/routing.js';
 import {
@@ -135,6 +139,33 @@ function loadLocalEnv(): void {
   }
 }
 
+const RuntimeSettingsSchema = z.object({
+  mcpServers: z.array(McpServerSettingSchema).max(32),
+  skills: CustomSkillInjectionSchema,
+}).superRefine((settings, context) => {
+  const mcpNames = new Set<string>();
+  for (const server of settings.mcpServers) {
+    if (mcpNames.has(server.name)) context.addIssue({ code: 'custom', message: `重复的 MCP 名称：${server.name}` });
+    mcpNames.add(server.name);
+  }
+  const skillIds = new Set<string>();
+  const builtins = new Set(['rihua-category-knowledge', 'review-analysis-method', 'prd-writing-standard', 'ad-law-compliance']);
+  for (const skill of settings.skills) {
+    if (skillIds.has(skill.id)) context.addIssue({ code: 'custom', message: `重复的 Skill 标识：${skill.id}` });
+    if (builtins.has(skill.id) || builtins.has(skill.name)) context.addIssue({ code: 'custom', message: `不能覆盖内置 Skill：${skill.id}` });
+    skillIds.add(skill.id);
+  }
+});
+type RuntimeAgentSettings = z.infer<typeof RuntimeSettingsSchema>;
+
+function readRuntimeAgentSettings(): RuntimeAgentSettings {
+  const raw = readJsonDocument(DEFAULT_SETTINGS_FILE);
+  if (raw !== null && typeof raw === 'object' && !Array.isArray(raw) && Object.keys(raw).length === 0) {
+    return { mcpServers: [], skills: [] };
+  }
+  return RuntimeSettingsSchema.parse(raw);
+}
+
 /**
  * M5.5-3：读本会话上文（`--session <id>`）。没有该参数时返回 undefined，
  * 两条流水线的行为与 M5 完全一致（缺省 = 独立单轮任务）。
@@ -178,20 +209,36 @@ export async function bootstrap(argv: readonly string[]): Promise<TaskState | nu
       ? {}
       : { sessionId: session.sessionId, turn: session.turns.length + 1 };
 
+  const settings = readRuntimeAgentSettings();
   // M2.5：Plan 召回与 DONE 后写入共用同一个 store（tasks/_memory/rihua/，运行期目录，缺省为空）
   const memoryStore = new MemoryStore(TASKS_ROOT, 'rihua');
   // M5.5-1：调研接数据中台（Analyst 取固定指标集；DW 不可用时降级为缺口）
   const market = createMarketQuery();
+  let mcpManager: McpToolManager | undefined;
+  if (!dryRun && settings.mcpServers.some((server) => server.enabled)) {
+    mcpManager = await createMcpToolManager(settings.mcpServers);
+  }
+  const customFor = (node: (typeof settings.skills)[number]['nodes'][number]) => settings.skills.filter((skill) => skill.nodes.includes(node));
+  const datasetToolset = createDatasetToolset();
+  const scoutToolset: ScoutToolset = {
+    ...datasetToolset,
+    ...(mcpManager === undefined ? {} : {
+      externalTools: mcpManager.tools,
+      initialGaps: mcpManager.gaps,
+      callExternalTool: (name, args) => mcpManager!.call(name, args),
+    }),
+  };
   const nodes: NodeDefinition[] = [
     createPlanNode({
       provider,
       memoryStore,
+      customSkills: customFor('plan'),
       ...(priorCategory === undefined ? {} : { priorCategory }),
     }),
-    createScoutNode({ provider, toolset: createDatasetToolset() }),
-    createAnalystNode({ provider, market: market.query }),
-    createDesignerNode({ provider }),
-    createCriticNode({ provider }),
+    createScoutNode({ provider, toolset: scoutToolset, customSkills: customFor('scout') }),
+    createAnalystNode({ provider, market: market.query, customSkills: customFor('analyst') }),
+    createDesignerNode({ provider, customSkills: customFor('designer') }),
+    createCriticNode({ provider, customSkills: customFor('critic') }),
   ];
 
   const taskId = readFlag(argv, '--task-id') ?? deriveTaskId(topic, session?.sessionId);
@@ -220,6 +267,7 @@ export async function bootstrap(argv: readonly string[]): Promise<TaskState | nu
     return state;
   } finally {
     market.close();
+    await mcpManager?.close();
   }
 }
 

@@ -9,7 +9,7 @@ import {
 import { computeCitationCoverage } from '../citations.js';
 import { runLlmNode } from '../../../core/llm-node.js';
 import type { LlmProvider, ModelTier } from '../models.js';
-import { applySkills } from '../skills.js';
+import { applySkills, type CustomSkillInjection } from '../skills.js';
 import type { NodeContext, NodeDefinition } from '../state-machine.js';
 import {
   CriticOutputSchema,
@@ -182,10 +182,11 @@ function renderReview(
 
 export interface CriticNodeOptions {
   provider: LlmProvider;
+  customSkills?: readonly CustomSkillInjection[];
 }
 
 export function createCriticNode(options: CriticNodeOptions): NodeDefinition {
-  const system = applySkills('critic', CRITIC_SYSTEM_PROMPT);
+  const system = applySkills('critic', CRITIC_SYSTEM_PROMPT, undefined, options.customSkills);
 
   return {
     name: 'critic',

@@ -4,6 +4,8 @@ import http from 'node:http';
 import path from 'node:path';
 import { ArtifactPathError, listTasks, readArtifact, readTaskSnapshot, type TaskSummary } from '../core/inspect.js';
 import { isValidSessionId, SESSIONS_DIR, SESSION_TURNS_FILE } from '../core/session.js';
+import { DEFAULT_SETTINGS_FILE, readJsonDocument, writeJsonDocument } from '../core/agent-settings.js';
+import { z } from 'zod';
 import {
   deleteTask,
   dispatchTask,
@@ -35,6 +37,69 @@ const DEFAULT_POLL_INTERVAL_MS = 1_000;
 
 /** 已发起但任务目录迟迟不出现（CLI 起不来）时，SSE 最多等这么久再明确报错并断开。 */
 const TASK_APPEAR_TIMEOUT_MS = 30_000;
+const BUILTIN_SKILL_NAMES = ['rihua-category-knowledge', 'review-analysis-method', 'prd-writing-standard', 'ad-law-compliance'];
+const CUSTOM_SKILL_NODES = ['plan', 'scout', 'analyst', 'designer', 'critic'] as const;
+const safeName = z.string().regex(/^[A-Za-z0-9_-]{1,64}$/);
+const mcpServerSchema = z.discriminatedUnion('type', [
+  z.object({
+    name: safeName,
+    type: z.literal('stdio'),
+    command: z.string().min(1).max(512),
+    args: z.array(z.string().max(2048)).max(32).optional(),
+    cwd: z.string().min(1).max(1024).optional(),
+    env: z.record(z.string().regex(/^[A-Za-z_][A-Za-z0-9_]*$/), z.string().max(2048)).optional(),
+    enabled: z.boolean().default(true),
+    description: z.string().max(500).optional(),
+  }),
+  z.object({
+    name: safeName,
+    type: z.literal('http'),
+    url: z.string().url().refine((value) => /^https?:\/\//i.test(value)),
+    headers: z.record(z.string().min(1).max(128), z.string().min(1).max(2048)).optional(),
+    enabled: z.boolean().default(true),
+    description: z.string().max(500).optional(),
+  }),
+]);
+const customSkillSchema = z.object({
+  id: safeName,
+  name: z.string().min(1).max(120),
+  content: z.string().trim().min(1).max(64 * 1024),
+  nodes: z.array(z.enum(CUSTOM_SKILL_NODES)).min(1).max(CUSTOM_SKILL_NODES.length),
+});
+const settingsSchema = z.object({ mcpServers: z.array(mcpServerSchema).max(32), skills: z.array(customSkillSchema).max(64) }).superRefine((settings, context) => {
+  const mcpNames = new Set<string>();
+  for (const server of settings.mcpServers) {
+    const credentials = server.type === 'stdio' ? Object.entries(server.env ?? {}) : Object.entries(server.headers ?? {});
+    for (const [key, value] of credentials) {
+      const validReference = server.type === 'http' && /^authorization$/i.test(key)
+        ? /^(?:Bearer )?\$\{[A-Za-z_][A-Za-z0-9_]*\}$/i.test(value)
+        : /^\$\{[A-Za-z_][A-Za-z0-9_]*\}$/.test(value);
+      if (!validReference) context.addIssue({ code: 'custom', message: `MCP 环境变量/请求头 ${key} 必须使用环境变量引用` });
+    }
+    if (server.type === 'http') {
+      const target = new URL(server.url);
+      if (target.username || target.password) context.addIssue({ code: 'custom', message: 'MCP URL 不得嵌入用户名或密码' });
+      for (const [key, value] of target.searchParams) {
+        if (!/^\$\{[A-Za-z_][A-Za-z0-9_]*\}$/.test(value)) {
+          context.addIssue({ code: 'custom', message: `MCP URL query 参数 ${key} 必须使用环境变量引用` });
+        }
+      }
+    }
+  }
+  for (const server of settings.mcpServers) {
+    if (mcpNames.has(server.name)) context.addIssue({ code: 'custom', message: `重复的 MCP 名称：${server.name}` });
+    mcpNames.add(server.name);
+  }
+  const skillIds = new Set<string>();
+  for (const skill of settings.skills) {
+    if (skillIds.has(skill.id)) context.addIssue({ code: 'custom', message: `重复的 Skill 标识：${skill.id}` });
+    if (BUILTIN_SKILL_NAMES.includes(skill.id as (typeof BUILTIN_SKILL_NAMES)[number]) || BUILTIN_SKILL_NAMES.includes(skill.name as (typeof BUILTIN_SKILL_NAMES)[number])) {
+      context.addIssue({ code: 'custom', message: `不能覆盖内置 Skill：${skill.id}` });
+    }
+    skillIds.add(skill.id);
+  }
+});
+type PanelAgentSettings = z.infer<typeof settingsSchema>;
 
 const CONTENT_TYPES: Record<string, string> = {
   '.html': 'text/html; charset=utf-8',
@@ -51,6 +116,7 @@ export interface PanelServerOptions {
   distDir?: string;
   port?: number;
   pollIntervalMs?: number;
+  settingsFile?: string;
 }
 
 function sendJson(res: http.ServerResponse, status: number, body: unknown): void {
@@ -61,6 +127,19 @@ function sendJson(res: http.ServerResponse, status: number, body: unknown): void
 function sendText(res: http.ServerResponse, status: number, text: string): void {
   res.writeHead(status, { 'content-type': 'text/plain; charset=utf-8' });
   res.end(text);
+}
+
+function isSameLocalOrigin(req: http.IncomingMessage): boolean {
+  const origin = req.headers.origin;
+  if (origin === undefined) return false;
+  try {
+    const parsed = new URL(origin);
+    const host = req.headers.host?.toLowerCase();
+    return parsed.protocol === 'http:' && parsed.origin.toLowerCase() === `http://${host}` &&
+      ['127.0.0.1', 'localhost', '::1'].includes(parsed.hostname.toLowerCase());
+  } catch {
+    return false;
+  }
 }
 
 /** 读取 JSON 请求体（发起任务用）；大小与解析失败都显式报错（R-ERR-03）。 */
@@ -185,11 +264,84 @@ export function createPanelServer(options: PanelServerOptions = {}): http.Server
   const rootDir = options.rootDir ?? path.resolve(process.cwd(), 'tasks');
   const distDir = options.distDir ?? PANEL_DIST_DIR;
   const pollIntervalMs = options.pollIntervalMs ?? DEFAULT_POLL_INTERVAL_MS;
+  const settingsFile = options.settingsFile ?? DEFAULT_SETTINGS_FILE;
   const taskRoute = /^\/api\/tasks\/([^/]+)(\/(?:stream|artifact))?\/?$/;
 
   return http.createServer((req, res) => {
     const url = new URL(req.url ?? '/', 'http://127.0.0.1');
     const pathname = decodeURIComponent(url.pathname);
+    if (req.method !== 'GET' && (pathname === '/api/mcp' || pathname === '/api/skills' || /^\/api\/(?:mcp|skills)\//.test(pathname)) && !isSameLocalOrigin(req)) {
+      sendJson(res, 403, { error: '拒绝跨站管理请求' });
+      return;
+    }
+
+    const readSettings = (): PanelAgentSettings => {
+      const raw = readJsonDocument(settingsFile);
+      if (raw !== null && typeof raw === 'object' && !Array.isArray(raw) && Object.keys(raw).length === 0) {
+        return { mcpServers: [], skills: [] };
+      }
+      return settingsSchema.parse(raw);
+    };
+    const saveSettings = (settings: PanelAgentSettings): void => writeJsonDocument(settingsFile, settingsSchema.parse(settings));
+
+    if (pathname === '/api/agent-settings' && req.method === 'GET') {
+      try {
+        sendJson(res, 200, readSettings());
+      } catch (error) {
+        sendJson(res, 500, { error: error instanceof Error ? error.message : String(error) });
+      }
+      return;
+    }
+
+    if ((pathname === '/api/mcp' || pathname === '/api/skills') && req.method === 'POST') {
+      const maxBytes = pathname === '/api/skills' ? 96 * 1024 : 64 * 1024;
+      void readBody(req, maxBytes)
+        .then((body) => {
+          const settings = readSettings();
+          if (pathname === '/api/mcp') {
+            const server = mcpServerSchema.parse(body);
+            settingsSchema.parse({ mcpServers: [server], skills: [] });
+            if (settings.mcpServers.some((item) => item.name === server.name)) throw new Error(`MCP 已存在：${server.name}`);
+            settings.mcpServers.push(server);
+          } else {
+            const skill = customSkillSchema.parse(body);
+            if (BUILTIN_SKILL_NAMES.includes(skill.id as (typeof BUILTIN_SKILL_NAMES)[number]) || BUILTIN_SKILL_NAMES.includes(skill.name as (typeof BUILTIN_SKILL_NAMES)[number])) {
+              throw new Error(`不能覆盖内置 Skill：${skill.id}`);
+            }
+            if (settings.skills.some((item) => item.id === skill.id)) throw new Error(`Skill 已存在：${skill.id}`);
+            settings.skills.push(skill);
+          }
+          saveSettings(settings);
+          sendJson(res, 201, settings);
+        })
+        .catch((error: unknown) => {
+          sendJson(res, 400, { error: error instanceof Error ? error.message : String(error) });
+        });
+      return;
+    }
+
+    const managementRoute = /^\/api\/(mcp|skills)\/([^/]+)\/?$/.exec(pathname);
+    if (req.method === 'DELETE' && managementRoute !== null) {
+      const [, kind, id] = managementRoute;
+      try {
+        const settings = readSettings();
+        if (kind === 'mcp') {
+          const next = settings.mcpServers.filter((item) => item.name !== id);
+          if (next.length === settings.mcpServers.length) throw new Error(`MCP 不存在：${id}`);
+          settings.mcpServers = next;
+        } else {
+          if (BUILTIN_SKILL_NAMES.includes(id as (typeof BUILTIN_SKILL_NAMES)[number])) throw new Error(`不能删除内置 Skill：${id}`);
+          const next = settings.skills.filter((item) => item.id !== id);
+          if (next.length === settings.skills.length) throw new Error(`Skill 不存在：${id}`);
+          settings.skills = next;
+        }
+        saveSettings(settings);
+        sendJson(res, 200, settings);
+      } catch (error) {
+        sendJson(res, 400, { error: error instanceof Error ? error.message : String(error) });
+      }
+      return;
+    }
 
     if (pathname === '/api/tasks') {
       const tasks = listTasks(rootDir).map((task) => ({
