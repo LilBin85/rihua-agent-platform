@@ -5,7 +5,7 @@
 
 | 项 | 内容 |
 |---|---|
-| 文档状态 | v2.0（M6：纪律拆分为主册 + 三分册、R-DOC-04/R-CHG-04 修订、新增 R-TST-07，用户 2026-11-23 批准；M6 待签字） |
+| 文档状态 | v2.0（M6 已通过：2026-11-23 用户会话内确认签字，主册 + 三分册、R-DOC-04/R-CHG-04 修订、R-TST-07 与 M6 六项已归档） |
 | 适用范围 | 全仓库、全阶段（M1–M6）；脚手架落地后回填附录 B |
 | 上位文档 | `docs/platform-blueprint.md`（平台级）、`docs/rihua-agent-architecture.md`（应用一） |
 | 规则编号 | `R-<域>-<序号>`；域：ENV/FLOW/LAY/TYP/NOD/BUD/ERR/OBS/TST/DAT/DOC/EXC/SIM/CHG |
@@ -265,7 +265,7 @@
 
 ### M6 — 求职项目展示与文档收口
 
-> 视频演示计划已按用户 2026-11-22 明确决定取消；以可复现本地演示指南/脚本替代，不作为门禁项。当前状态与证据逐项见 [M6 展示与证据清单](docs/M6-project-showcase.md)。
+> **状态：已通过（2026-11-23，用户会话内确认签字）**。证据见 [docs/M6-gate-report.md](docs/M6-gate-report.md) 与 [docs/M6-project-showcase.md](docs/M6-project-showcase.md)；视频演示计划按用户 2026-11-22 决定取消（不适用）。
 - [x] 评测报告与 README 齐备；存在 dry-run / 真实模型 / 模拟数据限制声明
 - [x] 至少一个非降级、引用覆盖率达标的版本化 PRD 展示样例（见 docs/examples/prd-real-glm53flash-20261123.md）
 - [x] 本地演示指南与可重复演示脚本齐备（视频脚本不适用）

@@ -1,6 +1,6 @@
 # M6 阶段门禁报告（求职项目展示与文档收口）
 
-> 状态：**待用户签字**。`CODING-DISCIPLINE.md` v2.0 §12「M6」六项均已具备版本化证据并完成本轮验证，待人工验收签字；`AGENTS.md` 将在用户签字后再补记 M6 通过结论。
+> 状态：**已通过（2026-11-23，用户会话内确认签字）**。`CODING-DISCIPLINE.md` v2.0 §12「M6」六项均已通过验收并归档，`AGENTS.md` 已同步更新为 M6 通过状态。
 > 依据：[CODING-DISCIPLINE.md](../CODING-DISCIPLINE.md) v2.0 §12「M6」、[evaluation.md](discipline/evaluation.md)、[panel.md](discipline/panel.md)、[memory.md](discipline/memory.md)、[M6 展示与证据清单](M6-project-showcase.md)。
 
 ## 0. 一句话结论
@@ -13,12 +13,12 @@
 
 | # | 门禁条款 | 状态 | 版本化证据与实测关键输出 |
 |---|---|---|---|
-| 1 | 评测报告与 README 齐备；存在 dry-run / 真实模型 / 模拟数据限制声明 | 已就绪（待签字） | [README.md](../README.md)、[M3-eval-report.md](M3-eval-report.md)、[M4-gate-report.md](M4-gate-report.md)、[M5-gate-report.md](M5-gate-report.md)、[M5.5-gate-report.md](M5.5-gate-report.md)、[real-model-evaluation-plan.md](real-model-evaluation-plan.md)、[data/dataset-manifest.json](../data/dataset-manifest.json)（`isSynthetic: true`）；`README.md` 已明示模拟数据、50 题 dry-run 回归及小样本 canary 边界 |
-| 2 | 至少一个非降级、引用覆盖率达标的版本化 PRD 展示样例 | 已就绪（待签字） | 包 3（`467ed7d`）修复 `src/pipelines/rihua/citations.ts:18` 正则，使 `tests/citations.test.ts` 7/7 通过且离线回放两份历史产物由 `0/5` 恢复至 `5/5`；包 4（`029065c`）按授权执行 `pnpm dev --topic "洗衣凝珠在年轻家庭市场的产品机会" --task-id m6-prd-real-20261123`：终态 `DONE` / 状态 `ok`（非 `degraded`，缺口无）、覆盖率 `6/6 = 100.0%`、评审 `4.5/5 pass`、14 次调用 / `60,599` tokens（入 `30,023` / 出 `30,576`）/ `¥0.109631`、召回 4 条长期记忆，原样归档于 [prd-real-glm53flash-20261123.md](examples/prd-real-glm53flash-20261123.md)（另保留结构样例 [prd-dry-run.md](examples/prd-dry-run.md)） |
-| 3 | 本地演示指南与可重复演示脚本齐备（视频脚本不适用） | 已就绪（待签字） | [demo.md](demo.md) + [scripts/demo.ps1](../scripts/demo.ps1) 于 2026-11-23 复跑退出码 0（`--dry-run`、零 API 费用、输出 `演示完成。会话 ID：demo-08a72b8bde33`）；视频演示取消已登记于 [exceptions.md](exceptions.md)（2026-11-22 条目，状态为不适用） |
-| 4 | 每份面向展示的文档结论均指到代码、测试或评测数据；全仓证据链审计完成 | 已就绪（待签字） | 包 1（`aa9a125`）完成全部 30 份 `docs/**/*.md` 只读核验（`579 = 363 已指证 + 63 运行期证据 + 153 演进/勘误`），归档 [M6-evidence-audit.md](M6-evidence-audit.md) 与展示索引 [M6-evidence-index.md](M6-evidence-index.md)；全部已签字历史门禁报告的核心数字与通过判定均未被推翻 |
-| 5 | 根目录整洁（R-DOC-04），两份设计文档迁入 `docs/` 并修正全仓链接 | 已就绪（待签字） | 提交 `1740cfe` 完成 `platform-blueprint.md` 与 `rihua-agent-architecture.md` 迁入 `docs/`；根目录 `.md` 仅余 `AGENTS.md`、`CODING-DISCIPLINE.md`、`README.md`；全仓 Markdown 相对链接扫描输出 `missing: []` |
-| 6 | 本纪律完成整册复审，规则与仓库漂移项登记 | 已就绪（待签字） | 包 2（`4943da2`）经用户批准升 `CODING-DISCIPLINE.md` 至 `v2.0`（主册实测 **398 行 ≤ 400**，拆出 [evaluation.md](discipline/evaluation.md)、[panel.md](discipline/panel.md)、[memory.md](discipline/memory.md)，修订 `R-DOC-04` 与 `R-CHG-04`，新增 `R-TST-07`），逐条复审表与代码漂移登记见 [M6-discipline-audit.md](M6-discipline-audit.md)（其中 `R-NOD-03/07` 漂移已由 `467ed7d` 关闭） |
+| 1 | 评测报告与 README 齐备；存在 dry-run / 真实模型 / 模拟数据限制声明 | 已通过（2026-11-23 签字） | [README.md](../README.md)、[M3-eval-report.md](M3-eval-report.md)、[M4-gate-report.md](M4-gate-report.md)、[M5-gate-report.md](M5-gate-report.md)、[M5.5-gate-report.md](M5.5-gate-report.md)、[real-model-evaluation-plan.md](real-model-evaluation-plan.md)、[data/dataset-manifest.json](../data/dataset-manifest.json)（`isSynthetic: true`）；`README.md` 已明示模拟数据、50 题 dry-run 回归及小样本 canary 边界 |
+| 2 | 至少一个非降级、引用覆盖率达标的版本化 PRD 展示样例 | 已通过（2026-11-23 签字） | 包 3（`467ed7d`）修复 `src/pipelines/rihua/citations.ts:18` 正则，使 `tests/citations.test.ts` 7/7 通过且离线回放两份历史产物由 `0/5` 恢复至 `5/5`；包 4（`029065c`）按授权执行 `pnpm dev --topic "洗衣凝珠在年轻家庭市场的产品机会" --task-id m6-prd-real-20261123`：终态 `DONE` / 状态 `ok`（非 `degraded`，缺口无）、覆盖率 `6/6 = 100.0%`、评审 `4.5/5 pass`、14 次调用 / `60,599` tokens（入 `30,023` / 出 `30,576`）/ `¥0.109631`、召回 4 条长期记忆，原样归档于 [prd-real-glm53flash-20261123.md](examples/prd-real-glm53flash-20261123.md)（另保留结构样例 [prd-dry-run.md](examples/prd-dry-run.md)） |
+| 3 | 本地演示指南与可重复演示脚本齐备（视频脚本不适用） | 已通过（2026-11-23 签字） | [demo.md](demo.md) + [scripts/demo.ps1](../scripts/demo.ps1) 于 2026-11-23 复跑退出码 0（`--dry-run`、零 API 费用、输出 `演示完成。会话 ID：demo-08a72b8bde33`）；视频演示取消已登记于 [exceptions.md](exceptions.md)（2026-11-22 条目，状态为不适用） |
+| 4 | 每份面向展示的文档结论均指到代码、测试或评测数据；全仓证据链审计完成 | 已通过（2026-11-23 签字） | 包 1（`aa9a125`）完成全部 30 份 `docs/**/*.md` 只读核验（`579 = 363 已指证 + 63 运行期证据 + 153 演进/勘误`），归档 [M6-evidence-audit.md](M6-evidence-audit.md) 与展示索引 [M6-evidence-index.md](M6-evidence-index.md)；全部已签字历史门禁报告的核心数字与通过判定均未被推翻 |
+| 5 | 根目录整洁（R-DOC-04），两份设计文档迁入 `docs/` 并修正全仓链接 | 已通过（2026-11-23 签字） | 提交 `1740cfe` 完成 `platform-blueprint.md` 与 `rihua-agent-architecture.md` 迁入 `docs/`；根目录 `.md` 仅余 `AGENTS.md`、`CODING-DISCIPLINE.md`、`README.md`；全仓 Markdown 相对链接扫描输出 `missing: []` |
+| 6 | 本纪律完成整册复审，规则与仓库漂移项登记 | 已通过（2026-11-23 签字） | 包 2（`4943da2`）经用户批准升 `CODING-DISCIPLINE.md` 至 `v2.0`（主册实测 **398 行 ≤ 400**，拆出 [evaluation.md](discipline/evaluation.md)、[panel.md](discipline/panel.md)、[memory.md](discipline/memory.md)，修订 `R-DOC-04` 与 `R-CHG-04`，新增 `R-TST-07`），逐条复审表与代码漂移登记见 [M6-discipline-audit.md](M6-discipline-audit.md)（其中 `R-NOD-03/07` 漂移已由 `467ed7d` 关闭） |
 
 ---
 
@@ -45,13 +45,14 @@
 | 包 3（引用正则修复） | `467ed7d` | `fix(rihua): 引用覆盖率解析支持模型生成的任意洞察 id` | 先红（1 failed）→ 后绿（7/7）；离线回放 `0/5 → 5/5`；`pnpm typecheck/lint/test` 49 文件 / 345 用例通过；`dry-run` `DONE` |
 | 包 4（真实调研与 PRD 归档） | `029065c` | `docs(m6): 归档真实模型 PRD 样例` | `m6-prd-real-20261123` `DONE / ok`、6/6 (100.0%)、`4.5/5 pass`、`¥0.109631`；49 md / 119 链 `missing: []` |
 | 包 5（门禁报告初始归档） | `0ddfe52` | `docs(m6): 门禁报告（待签字）` | 50 md / 154 链 `missing: []`；`git diff --check` 空；`pnpm typecheck/lint` 通过 |
-| 收尾清理包 | 本提交 | `fix(m6): 拦截 _sessions 任务删除并同步设计文档与审计记录` | `panel-server.test.ts` 先红（`200 != 400`）→ 后绿 `23/23`；非历史文档笔误修正；全仓链接扫描、`git diff --check`、`typecheck/lint` 通过 |
+| 收尾清理包 | `7bf511d` | `fix(m6): 拦截 _sessions 任务删除并同步设计文档与审计记录` | `panel-server.test.ts` 先红（`200 != 400`）→ 后绿 `23/23`；非历史文档笔误修正；全仓链接扫描、`git diff --check`、`typecheck/lint` 通过 |
+| 签字归档 | 本提交 | `docs(m6): 门禁签字归档——M6 六项通过、AGENTS 同步` | 2026-11-23 用户会话内确认签字通过；链接扫描、`git diff --check`、`pnpm lint` 通过 |
 
 ---
 
-## 4. 签字（人工门禁验收，当前留空）
+## 4. 签字（人工门禁验收）
 
-- [ ] 人工确认：M6 六项门禁条款证据均已核实（视频不适用）
-- [ ] 人工批准：准予将 `AGENTS.md` 同步更新为 M6 通过状态
+- [x] 人工确认：M6 六项门禁条款证据均已核实（视频不适用）
+- [x] 人工批准：准予将 `AGENTS.md` 同步更新为 M6 通过状态
 
-验收人签字：________ ｜ 验收日期：________
+验收人签字：用户（会话内确认） ｜ 验收日期：2026-11-23
