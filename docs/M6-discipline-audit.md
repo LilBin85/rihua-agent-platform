@@ -14,6 +14,7 @@
 - 全部 `docs/**/*.md`（30 份版本化文档）事实结论与证据链审计已完成（只读、未改历史报告原文），汇总与勘误归档见 [M6 全量证据审计](M6-evidence-audit.md)：579 条事实结论中 363 已指证、63 属运行期证据、153 为历史演进/局部笔误/未落地项勘误，全部已签字门禁报告的核心数字与通过判定均未被推翻。
 - `pnpm typecheck` 与 `pnpm lint` 通过。
 - 引用覆盖率解析修复（commit `467ed7d`）与 `glm-5.3-flash` 真实调研 PRD 归档（`m6-prd-real-20261123` / commit `029065c`）已完成：`tests/citations.test.ts` 7/7 通过，全库 `pnpm test` **49 个测试文件 / 345 个用例**全部通过（含 stdio 集成测试，无 `spawn EPERM`），`m6-prd-real-20261123` 终态 `DONE / ok`、覆盖率 `6/6 = 100.0%`、评审 `4.5/5 pass`、费用 `¥0.109631`（归档见 [真实模型 PRD 样例](examples/prd-real-glm53flash-20261123.md)）。
+- `src/panel/workbench.ts:95` `deleteTask` 保留目录漏洞已按 `R-TST-03` 先红后绿修复（改用 `RESERVED_DIRS.has(taskId)` 同时拦截 `_memory` 与 `_sessions`，`tests/panel-server.test.ts` 23/23 通过）；非历史文档笔误（`real-model-evaluation-plan.md:49`、`adr/0007:13`、两份设计文档的模型映射路径/M5.5 签字状态/`sources.json` 口径/四道闸状态表）已同步更新。
 - 本地演示入口 `docs/demo.md` + `scripts/demo.ps1` 已于 2026-11-23 复跑通过（`--dry-run` 模式，零 API 费用，生成会话 ID `demo-08a72b8bde33`，未改动已跟踪文件）；面板端到端路径未做浏览器复跑。route 真实 canary 的证据与边界见 [M6-evidence-index](M6-evidence-index.md)。
 - 视频演示计划取消已按用户决定登记到 `docs/exceptions.md`，并在 M6 清单中改为“不适用”。
 
@@ -37,7 +38,7 @@
 | R-LAY-06 | `git grep -n "evals" -- src` | PASS | `src/` 不调用任何 `evals/` 模块（仅 `workbench.ts:322` 目录名过滤） |
 | R-TYP-01 | `git grep -nE "\bany\b\|as any" -- src`; `pnpm typecheck` | PASS | `src/` 下 `\bany\b\|as any` **0 命中**，`pnpm typecheck` 零错误通过 |
 | R-TYP-02 / 03 / 04 / 06 | 人工/代码抽查契约与常量模块 | 仅人工可判（PASS） | Zod + `z.infer`、`NodeOutput<T>`、`core/constants.ts` 与各流水线常量模块集中维护 |
-| R-TYP-05 | `git grep -nE "glm-5\.3" -- src` | 漂移（注释） | 模型 ID 仅出现在 `src/core/llm-provider.ts`（符合集中表要求）；但 `:16` 注释仍写 `strong = glm-5.3（思考 high）`，与 `:42-43` 全映射 `glm-5.3-flash` 不一致（白名单外，已登记不改） |
+| R-TYP-05 | `git grep -nE "glm-5\.3" -- src` | PASS（用户确认） | 模型 ID 仅出现在 `src/core/llm-provider.ts`；用户确认 `strong = glm-5.3` 为设计定案、开发期主动暂映射 `glm-5.3-flash` 降本并在全项目完成后换回，故 `:16` 注释保留 |
 | R-NOD-01 / 02 / 05 / 06 | `git grep -n "MAX_REWORK_ROUNDS\|MAX_SELF_CORRECT\|GLOBAL_BUDGET" -- src` | PASS | 上限与超时均走常量表；返工 `issues[]` 结构化；Scout 四闸落于 extension 拦截点 |
 | R-NOD-03 / 07 | `git grep -n "Date\.now(" -- src/pipelines/rihua/citations.ts src/pipelines/rihua/nodes/{analyst,finalize}.ts`；查 `computeCitationCoverage` | PASS（`467ed7d` 已修） | 纯函数无 `Date.now()`；`src/pipelines/rihua/citations.ts:18` 正则已改为支持任意洞察 ID（`/^-\s+\*\*([^*\s]+)\*\*.*?引用：([^\n]+)/gm`），`tests/citations.test.ts` 7/7 通过，历史降级产物离线回放由 0/5 恢复至 5/5 |
 | R-NOD-04 | `git grep -nE "process\.env\|fetch\(\|from 'node:fs'" -- src/pipelines/rihua/nodes src/pipelines/chatbi/nodes` | PASS | 两流水线 `nodes/` 目录均 **0 命中** |
@@ -58,12 +59,11 @@
 
 ---
 
-## 观察项与登记漂移（非阻塞，不擅改白名单外文件）
+## 观察项与登记漂移（非阻塞，不擅改历史正文）
 
 | 项 | 规则/依据 | 当前状态 | 下一步 |
 |---|---|---|---|
-| `llm-provider.ts` 注释与实际映射不一致（只登记，需人工批准） | R-TYP-05 / R-DOC-02 | `src/core/llm-provider.ts:16` 注释仍写 `strong = glm-5.3（思考 high）`，而 `:42-43` 实际将 `strong` / `cheap` 均映射为 `glm-5.3-flash`（思考 low）；该文件不在 M6 白名单内，未修改 | 后续代码清理包中修正注释或按需恢复档位映射 |
-| `workbench.ts` 删除白名单目录硬编码（只登记不改） | R-LAY-09 / R-SIM-03 | `src/panel/workbench.ts:95` `deleteTask` 仍硬编码拦截 `_memory`，未复用同一文件第 7 行已导入的 `RESERVED_DIRS`（白名单外，未修改） | 后续面板清理包可顺手改为 `RESERVED_DIRS.has(taskId)` |
+| `llm-provider.ts` 注释与开发期临时映射 | R-TYP-05 / R-DOC-02 | 用户于 2026-11-23 确认 `strong = glm-5.3` 为设计定案、开发期主动暂以 `glm-5.3-flash` 降本并在项目开发完成后换回 `glm-5.3`；保留 `:16` 注释及设计文档定义不变 | 全项目开发完成后切换回 `glm-5.3` |
 | `core/routing.ts` 路由交互文案（登记观察） | R-LAY-01 / 裁决 #5 | `src/core/routing.ts:60,202,204-205` 与 `src/core/clarify.ts:29` 含「调研/查数据/口径」中文引导词，依 §14 裁决 #5 豁免，业务词表 `ROUTE_LEXICON` 仍在 `src/ask.ts` | 维持裁决 #5 豁免；如后续增加第三条流水线再将文案模板外提为参数 |
 | 历史文件名纯文本提及与旧报告路径保留 | R-DOC-02 / 历史保真 | `src/pipelines/rihua/types.ts:7` 与 `docs/M2.5-gate-report.md:64` 仅以纯文本提及 `rihua-agent-architecture.md`；历史签字报告正文保留原样，全量勘误已记入 [M6 全量证据审计](M6-evidence-audit.md) | 保留历史文字不改，不覆盖签字记录 |
 

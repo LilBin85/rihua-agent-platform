@@ -522,5 +522,16 @@ describe('panel 后端（M5-5）', () => {
     const reserved = await fetch(`${baseUrl}/api/tasks/_memory`, { method: 'DELETE' });
     expect(reserved.status).toBe(400);
     expect(fs.existsSync(path.join(rootDir, '_memory'))).toBe(false);
+
+    appendSessionTurn(rootDir, {
+      taskId: 'turn-keep',
+      sessionId: 'keep-session',
+      pipeline: 'rihua',
+      input: '保留测试',
+      summary: '不能误删 _sessions',
+    });
+    const reservedSessions = await fetch(`${baseUrl}/api/tasks/_sessions`, { method: 'DELETE' });
+    expect(reservedSessions.status).toBe(400);
+    expect(fs.existsSync(path.join(rootDir, '_sessions'))).toBe(true);
   });
 });

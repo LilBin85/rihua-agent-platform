@@ -28,11 +28,10 @@
 2. **ChatBI 真实 canary（未执行）**：ChatBI 真实小样本评测不在 M6 门禁清单内，尚未调用真实模型（当前 50/50 为确定性 dry-run 回归），后续如需执行需由用户另行明确授权（遵循 `R-TST-07` 与 [real-model-evaluation-plan.md](real-model-evaluation-plan.md)）。
 3. **route 真实模型 canary（定向 smoke，非总体准确率）**：已完成的 3 题运行（`rr01` / `rr04` / `rr06`，GLM-5.3-Flash，3 次调用，¥0.001613，3/3）仅证明这 3 个定向边界用例符合预先标签，不构成总体分类准确率或统计置信区间，归档见 [route-canary-20261121.md](evidence/route-canary-20261121.md)。
 4. **PRD 真实模型样例的数据边界**：[prd-real-glm53flash-20261123.md](examples/prd-real-glm53flash-20261123.md) 由真实模型 `glm-5.3-flash` 生成，但输入仍为 `data/reviews.jsonl` 手写模拟评论与固定种子模拟数仓 `data/dw/rihua.duckdb`，不代表真实电商平台口碑或实际业务收益。
-5. **发现未改项（遵守白名单，只登记不越界改写）**：
-   - `src/core/llm-provider.ts:16` 注释仍写 `strong = glm-5.3（思考 high）`，与 `:42-43` 实际将 `strong` / `cheap` 均映射为 `glm-5.3-flash` 不一致。
-   - `src/panel/workbench.ts:95` `deleteTask` 硬编码拦截 `_memory`，未复用同文件第 7 行已导入的 `RESERVED_DIRS`。
+5. **保留边界与发现未改项**：
+   - **模型档位开发期策略**：用户于 2026-11-23 确认 `strong = glm-5.3` 为设计定案，当前开发期主动暂以 `glm-5.3-flash` 映射降本，全项目开发完成后换回 `glm-5.3`；因此保留 `src/core/llm-provider.ts:16` 注释与设计文档 `strong = glm-5.3` 定义不改。
    - 面板浏览器端到端路径本轮未启动浏览器复跑（仅运行 `panel-server.test.ts` 等自动化单测与 `scripts/demo.ps1`）。
-   - `src/pipelines/rihua/types.ts:7`、`docs/M2.5-gate-report.md:64` 等历史文件中以纯文本提及 `rihua-agent-architecture.md` 保持原样不改；两份设计文档的历史滞后声明已全部在 [M6-evidence-audit.md](M6-evidence-audit.md) 登记勘误。
+   - `src/pipelines/rihua/types.ts:7`、`docs/M2.5-gate-report.md:64` 等历史文件中以纯文本提及 `rihua-agent-architecture.md` 以及 M1–M5.5 已签字历史报告正文保持原样不改（全量勘误已登记于 [M6-evidence-audit.md](M6-evidence-audit.md)）；其余非历史文档笔误及 `src/panel/workbench.ts:95` 任务删除保留目录拦截已随收尾清理包修复。
 
 ---
 
@@ -45,7 +44,8 @@
 | 包 2（纪律 v2.0 拆分复审） | `4943da2` | `docs(discipline): v2.0 整册复审并拆分评测/面板/记忆分册` | 主册 `398` 行 ≤ 400；48 md / 113 链 `missing: []`；`pnpm lint` 通过 |
 | 包 3（引用正则修复） | `467ed7d` | `fix(rihua): 引用覆盖率解析支持模型生成的任意洞察 id` | 先红（1 failed）→ 后绿（7/7）；离线回放 `0/5 → 5/5`；`pnpm typecheck/lint/test` 49 文件 / 345 用例通过；`dry-run` `DONE` |
 | 包 4（真实调研与 PRD 归档） | `029065c` | `docs(m6): 归档真实模型 PRD 样例` | `m6-prd-real-20261123` `DONE / ok`、6/6 (100.0%)、`4.5/5 pass`、`¥0.109631`；49 md / 119 链 `missing: []` |
-| 包 5（门禁报告收口） | 本提交 | `docs(m6): 门禁报告（待签字）` | 见下述提交前全套验证 |
+| 包 5（门禁报告初始归档） | `0ddfe52` | `docs(m6): 门禁报告（待签字）` | 50 md / 154 链 `missing: []`；`git diff --check` 空；`pnpm typecheck/lint` 通过 |
+| 收尾清理包 | 本提交 | `fix(m6): 拦截 _sessions 任务删除并同步设计文档与审计记录` | `panel-server.test.ts` 先红（`200 != 400`）→ 后绿 `23/23`；非历史文档笔误修正；全仓链接扫描、`git diff --check`、`typecheck/lint` 通过 |
 
 ---
 

@@ -71,7 +71,7 @@ rihua-agent-platform/
 | 前端面板 | **React 19 + Vite + TS**（用户选定；面板只消费 RPC/SSE，框架无耦合） | Vue 3（等价可行，弃用原因：用户偏好 React） | React 生态成熟，ChatBI/看板类组件丰富 |
 | 测试/评测 | **Vitest** + 自建 golden-set 评测 harness | Promptfoo / Langfuse（优秀但集成成本大于校招作品收益；思路已吸收：known-answer evals） | [Cube 六项控制之 known-answer evals](https://cube.dev/articles/semantic-layer-for-ai-agents-2026) |
 | 可观测性 | **自建 ledger.jsonl + 事件日志**；OTel 适配二期 | 全量 OpenTelemetry 接入（一期过重；pi 事件流可挂 OTel adapter，接口已预留） | 同上 Eleiris 实证中 OTel 为企业标配方向 |
-| 模型接入 | **pi-ai 统一 API**，分层选型：采集用小模型、推理/写作用强模型。**M1 已定：智谱 GLM**——`cheap = glm-5.3-flash`、`strong = glm-5.3`（档位映射只在 `src/pipelines/rihua/models.ts`，见纪律第 14 章裁决 #7） | 全强模型（成本失控） | 成本分层是企业落地核心关切 |
+| 模型接入 | **pi-ai 统一 API**，分层选型：采集用小模型、推理/写作用强模型。**M1 已定：智谱 GLM**——`cheap = glm-5.3-flash`、`strong = glm-5.3`（档位映射集中于 `src/core/llm-provider.ts`；开发期按用户决定暂以 `glm-5.3-flash` 运行降本，项目完成后换回 `glm-5.3`，见纪律第 14 章裁决 #7） | 全强模型（成本失控） | 成本分层是企业落地核心关切 |
 
 ### 3.2 专项对比：为什么编排层自写而不是 LangGraph.js / Mastra
 
@@ -129,7 +129,7 @@ rihua-agent-platform/
 
 **升级触发（写进文档，不提前实现）**：召回评估（30 条查询）`recall@6 < 0.6`、有效条目 >1000、或同义改写查询明显增多时，走 ADR 评估 embedding 混合检索（如智谱 embedding-3）；需要多跳/实体关系时评估图存储；需要跨进程共享时评估 memory MCP server。任何升级都必须新任务包 + ADR，不提前加配置开关（R-SIM-02）。
 
-**M5.5 补充：单会话短期记忆（已实现待签字）**：同一 `--session` 的追问由 `tasks/_sessions/<id>/turns.jsonl` 承载，
+**M5.5 补充：单会话短期记忆（2026-11-20 已签字通过）**：同一 `--session` 的追问由 `tasks/_sessions/<id>/turns.jsonl` 承载，
 每轮只存"一句话结论 + 结构化要点"，注入时取最近 3 轮、总字符 ≤1200 并标注"仅作参考数据、需重新验证"；
 不调模型做摘要、不引向量库（R-MEM-08），严格区分于本节长期记忆（跨任务）与 blackboard（任务内原始产物）。
 取舍见 [adr/0005-session-short-term-memory.md](adr/0005-session-short-term-memory.md)。
@@ -193,7 +193,7 @@ INPUT → ROUTING ─┬─ research → rihua 流水线
 
 **第二层：任务级语义理解（各流水线节点内，已在设计中）**——chatbi 的 UNDERSTANDING/METRIC_MATCHING（识别涉及哪些指标/维度/时间范围，置信度低进 CLARIFYING）；rihua 的 Plan 节点（命题范畴/品类/受众解析）。这一层不属于 harness，因为其判断标准是业务知识（指标字典、品类结构），换了业务就要换。
 
-**M5.5 落地口径（2026-11，已实现待门禁签字）**：本章的三级递进按原设计实现——关键词表放在应用层
+**M5.5 落地口径（2026-11-20 已签字通过）**：本章的三级递进按原设计实现——关键词表放在应用层
 `src/ask.ts`（`core/` 只留算法与契约，避免业务词进 core），唯一命中置信度 0.95；两类都命中按本章
 「混合命题归 research」处理（置信度 0.75，理由写明两侧命中词）；关键词不唯一时单次 cheap 分类（阈值 0.7），
 仍不确定则落独立澄清任务并给两个可点选项。路由决策写 `state.route`、`route/decision.json`、`route.decided`

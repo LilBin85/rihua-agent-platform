@@ -89,10 +89,10 @@ function removeDirRecursive(target: string): void {
 
 /**
  * 删除一个任务目录。校验边界（面板是 HTTP 面，taskId 是外部输入）：
- * 不允许路径分隔符/上溯、不允许保留目录 `_memory`，必须落在任务根目录的直接子级。
+ * 不允许路径分隔符/上溯、不允许保留目录（RESERVED_DIRS：_memory / _sessions），必须落在任务根目录的直接子级。
  */
 export function deleteTask(rootDir: string, taskId: string): void {
-  if (taskId.length === 0 || taskId === '_memory' || /[/\\]/.test(taskId) || taskId.includes('..')) {
+  if (taskId.length === 0 || RESERVED_DIRS.has(taskId) || /[/\\]/.test(taskId) || taskId.includes('..')) {
     throw new Error(`非法的任务标识：${taskId}`);
   }
   const root = path.resolve(rootDir);

@@ -10,6 +10,6 @@
 
 ## 影响与验收
 
-本决策替代 [M5 门禁报告中关于未来时间窗的演示判据](../M5-gate-report.md#L16)。继续保留同一统计区间内的有界重试。
+本决策替代 [M5 门禁报告中关于未来时间窗的演示判据](../M5-gate-report.md#L22)。继续保留同一统计区间内的有界重试。
 
 运行 `pnpm test tests/chatbi.test.ts tests/chatbi-self-correct.test.ts tests/panel-story.test.ts`。2026 全年查询显示无数据。2026 西南查询显示拒绝。点击「改查 2025 年」后才返回 2025 年结果。

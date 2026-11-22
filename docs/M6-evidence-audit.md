@@ -102,15 +102,15 @@
 | `docs/M5.5-gate-report.md:3+,12+,69/118,142,172,177,249,261` | v1.14、旧固定 0.80 口径、`routing.test.ts` 17 用例、`index.ts` 近 300 行、“M5 待签”、286/318 测试及 dist 哈希 | 同文 §7 已改为带上下文分类及 23 用例；`index.ts` 478 行；M5 已签；现 49/344 测试 | 勘误登记：同文未回改段落及跨阶段演进 |
 | `docs/adr/0001-blackboard-self-built.md:9,19,25` | 列出 `pi-codemode`、`blackboard.ts` 约 160 行、仅 M2 六子目录 | `package.json` 为 `pi-coding-agent`（无 `pi-codemode`）；现 193 行、`PipelineLayout` 泛型并含 `memory`/`route` | 勘误登记：包名笔误与后续扩展 |
 | `docs/adr/0002-memory-layer.md:4,33` | 引用已删的 `docs/M2-kickoff-prompt.md`；将节点输入截断归于 `context-budget.ts` | `c2c777b` 已删 kickoff 文档；`truncateContext` 实位于 `src/core/budget-guard.ts:76-79` | 勘误登记：历史引用与职责表述偏差 |
-| `docs/adr/0003-panel-read-only-sse.md:1,19-20,43,45,62,65` | 只读/四视图/不写文件/只两写操作、`deleteTask` 拒 `_memory` | M5.5 §7.2 与 ADR 0008 增删对话与 `.panel-data` 写；`workbench.ts:95` 硬编码 `_memory` 未复用 `RESERVED_DIRS` | 勘误登记：同文/后续 ADR 替代与实现边界 |
+| `docs/adr/0003-panel-read-only-sse.md:1,19-20,43,45,62,65` | 只读/四视图/不写文件/只两写操作、`deleteTask` 拒 `_memory` | M5.5 §7.2 与 ADR 0008 增删对话与 `.panel-data` 写；`workbench.ts:95` 曾仅拒 `_memory` | 勘误登记；`workbench.ts:95` 已于 M6 收尾包改为 `RESERVED_DIRS.has(taskId)` 并补测试 |
 | `docs/adr/0004-unified-intent-routing.md:36,43` | 正文“dry-run 不唯一即澄清”、“17 个用例” | 同文修订段已改为有上一轮即沿用；现 `routing.test.ts` 为 23 用例 | 勘误登记：正文未随同文修订段同步 |
 | `docs/adr/0005-session-short-term-memory.md:36-37` | 正文“无新意图词固定 0.80 沿用” | 已被同文 L55 修订段取代（仅模型不可用或演示模式才 0.80 回退） | 勘误登记：正文未随同文修订段同步 |
-| `docs/adr/0007-chatbi-date-scope.md:13` | 锚点链接 `../M5-gate-report.md#L16` | M5 报告插入勘误后第 16 行为空行，原判据位于 `#L22`、`#L50-L52` | 勘误登记：Markdown 行号锚点偏移 |
+| `docs/adr/0007-chatbi-date-scope.md:13` | 原锚点链接 `../M5-gate-report.md#L16` | M5 报告插入勘误后第 16 行为空行，原判据位于 `#L22`、`#L50-L52` | 已于 M6 收尾清理包修正锚点为 `#L22` |
 | `docs/adr/0008-panel-mcp-skill-management.md:39` | `stdout` 文本脱敏 | `client-manager.ts` 仅对 MCP `callTool` 返回文本与错误消息调用 `redactText()` | 勘误登记：表述措辞微偏 |
-| `docs/exceptions.md:14` | 2026-11-18 条目记当时全绿 `153 tests` | 当前全库 49/344；M3 消化证据属实 | 勘误登记：历史数字快照 |
-| `docs/real-model-evaluation-plan.md:49` | 允许状态字段误写为 `or` | `evals/chatbi/real-smoke.json:72` 与 `real-smoke-core.ts:11,67` 实为 `acceptableStates` | 勘误登记：计划文档字段名笔误 |
-| `docs/platform-blueprint.md:74,132,196-198,217` | M1 模型为 `glm-5.3` 且映射在 `rihua/models.ts`、M5.5“待签字”、三级路由、面板“只消费三文件” | 现全 `glm-5.3-flash` 且在 `core/llm-provider.ts`；M5.5 已签；`ask.ts` 已四级路由且 `core/routing.ts` 含业务词；面板含受控写 | 勘误登记：设计文档未随后续演进同步 |
-| `docs/rihua-agent-architecture.md:70/72/74/77,193,280,386/388/390` | `strong=glm-5.3` 且在 `models.ts`、`clean_text`/`dedupe_reviews` 属 M2、`raw/sources.json` 已落地、§9.1 仍为 M1 表 | 现全 flash 在 `core/llm-provider.ts`；`clean_text`/`dedupe_reviews`/`raw/sources.json` 均未实现；M2 已落地 2 轮返工与超限转 `FINALIZING` | 勘误登记：设计文档历史滞后与未落地声明 |
+| `docs/exceptions.md:14` | 2026-11-18 条目记当时全绿 `153 tests` | 当前全库 49/345；M3 消化证据属实 | 勘误登记：历史数字快照 |
+| `docs/real-model-evaluation-plan.md:49` | 原文允许状态字段误写为 `or` | `evals/chatbi/real-smoke.json:72` 与 `real-smoke-core.ts:11,67` 实为 `acceptableStates` | 已于 M6 收尾清理包修正为 `acceptableStates` |
+| `docs/platform-blueprint.md:74,132,196-198,217` | 原写映射在 `rihua/models.ts`、M5.5“待签字”、三级路由、面板“只消费三文件” | 现全 `glm-5.3-flash`（用户确认完成后换回 `glm-5.3`）且映射在 `core/llm-provider.ts`；M5.5 已签字；`ask.ts` 已四级路由；面板含受控写 | L74 映射路径与 L132/196 M5.5 签字状态已于 M6 收尾清理包更新；L196-198/217 演进细节保留登记 |
+| `docs/rihua-agent-architecture.md:70/72/74/77,193,280/324,383-390` | 原写映射在 `models.ts`、`clean_text`/`dedupe_reviews` 属 M2、`raw/sources.json` 已落地、§9.1 仍为 M1 表 | 用户确认开发期暂切 flash 降本后换回 `glm-5.3`；`clean_text`/`dedupe_reviews`/`raw/sources.json` 未单独实现；M2 已落地 2 轮返工与转 `FINALIZING` | L77 映射路径、L280/324 `sources.json` 一期口径及 L383-390 四道闸实现状态已于 M6 收尾清理包更新 |
 | `docs/M6-project-showcase.md:50` | `git status 显示 R 重命名` | 属于 `1740cfe` 提交前暂存态措辞，现重命名已入库 | 勘误登记：时点措辞 |
 | `docs/evidence/route-canary-20261121.md:20` | `rr04` 题干含 `2025 年`（带空格） | `evals/route/real-smoke.json:27` 为 `2025年`（无空格） | 勘误登记：轻微排版差异 |
 | `docs/examples/prd-dry-run.md:3` | 称 `tasks/m2-6-check/design/prd.md`“原样归档” | 与 `designer.ts:128-129`/`models.ts` 生成格式相比，样例末尾多了几个 `。` 与单行缩进微调（语义/追溯全一致） | 勘误登记：轻微排版差异 |

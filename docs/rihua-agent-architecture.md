@@ -74,7 +74,7 @@
 | Analyst / Designer / Critic | 强 | `glm-5.3`（思考 high） | 需要推理与专业写作 |
 | MemoryWriter（M2.5） | 便宜快 | `glm-5.3-flash`（思考 low） | 只从已有产物抽取结论，不做推理；失败不阻塞任务 |
 
-> provider 为智谱 GLM（按量计费，OpenAI 兼容端点），档位到模型 id 的映射只出现在 `src/pipelines/rihua/models.ts`（R-TYP-05）；人民币价目表同文件集中维护。具体选型依据见纪律第 14 章裁决 #7。
+> provider 为智谱 GLM（按量计费，OpenAI 兼容端点），档位到模型 id 的映射与人民币价目表集中维护于 `src/core/llm-provider.ts`（R-TYP-05；`src/pipelines/rihua/models.ts` 仅保留 dry-run 剧本与 re-export）。开发期按用户决定暂以 `glm-5.3-flash` 运行降本，项目完成后换回 `glm-5.3`；具体选型依据见纪律第 14 章裁决 #7。
 
 ---
 
@@ -277,7 +277,7 @@ tasks/_memory/{pipeline}/   # 跨任务长期记忆（M2.5，运行期、gitigno
 
 > `events.jsonl` 与 `ledger.jsonl` 分文件（纪律第 14 章裁决 #10）：账本行数必须严格等于调用次数，事件若混写会破坏该判据。
 >
-> `raw/sources.json` 保留为独立文件，不并入 `reviews.jsonl` 的 `sourceId`（纪律第 14 章裁决 #14）：它承载**源粒度**的可用性、条数、采集时间与过滤计数，供 R-DAT-02/03 与架构 §9.4 的"MCP 故障标记源 unavailable"使用；`sourceId` 只是单条评论的溯源键。M1-D 随真 Scout 落地。
+> `raw/sources.json` 保留为独立文件，不并入 `reviews.jsonl` 的 `sourceId`（纪律第 14 章裁决 #14）：它承载**源粒度**的可用性、条数、采集时间与过滤计数，供 R-DAT-02/03 与架构 §9.4 的"MCP 故障标记源 unavailable"使用；`sourceId` 只是单条评论的溯源键。（一期工程实现中该独立文件未单独落盘，当前由 `reviews.jsonl` 的 `sourceId` 与报告 `gaps` 承载源可用性说明。）
 >
 > `task_id` 生成规则（纪律第 14 章裁决 #13）：命题 slug（≤40 字）+ `-` + 命题 SHA-1 前 8 位。同一命题恒得同一 id，续跑语义不变；不同命题即使前 40 字相同也不会撞目录。
 
@@ -321,7 +321,7 @@ interface MemoryEntry {
 
 **写入路径（任务 DONE 之后，编排层调用，不是 STEPS 节点）**：
 
-1. 读 `plan.json` 与已完成产物（`insights.md`、`features.json`、评审 issues、`final-report.md`、`sources.json`），按 6k token 预算装配；
+1. 读 `plan.json` 与已完成产物（`insights.md`、`features.json`、评审 issues、`final-report.md`；`sources.json` 一期未单独落盘，实际 `MemoryWriter` 读取清单不含该文件），按 6k token 预算装配；
 2. 一次 cheap 档调用（`node="memory"`，走 §9.3 的校验/重试/换档），输出 `MemoryCandidate[]`（≤6 条）：`kind/key/text/confidence/importance/sourcePath/sourceIds?`；
 3. 代码校验（模型不得自证）：`sourcePath` 必须在白名单内且解析后仍位于任务目录（拒 `..`/绝对路径）；`sourceIds` 必须能在 `raw/reviews.jsonl` 查到；PII 正则命中即拒；`confidence<0.6`、`text>400`、`key` 规范化后为空 → 拒；
 4. 合并：同 `scope+key` 的有效条目全部置 `validTo=now`、`supersededBy=新 id`；新条目 `supersedes=[旧 ids]`；同 id 已存在则跳过（幂等）；
@@ -380,14 +380,14 @@ interface MemoryEntry {
 
 ### 9.1 死循环防护（四道闸）
 
-| # | 闸门 | 参数 | 触发动作 | M1 状态 |
+| # | 闸门 | 参数 | 触发动作 | 实现状态 |
 |---|---|---|---|---|
 | 1 | agent loop 轮次上限 | Scout ≤ 15 轮 | 通知模型汇总收尾，输出已有数据 | ✅ 已实现（+1 个收尾回合） |
-| 2 | 返工循环上限 | Designer↔Critic ≤ 2 轮 | degraded 输出 + 评审意见附录 | ⏳ M2 |
+| 2 | 返工循环上限 | Designer↔Critic ≤ 2 轮 | degraded 输出 + 评审意见附录 | ✅ 已实现（M2 落地 `MAX_REWORK_ROUNDS = 2`，`src/pipelines/rihua/state-machine.ts`） |
 | 3 | 边际收益检测 | 连续 3 轮新增 < 5% | 提前终止采集 | ✅ 已实现 |
-| 4 | 全局 wallclock | ≤ 15 分钟 | 跳过剩余节点，FINALIZING 兜底 | ✅ 已实现（状态机守卫；M1 无 FINALIZING，转 FAILED 并记 gap） |
+| 4 | 全局 wallclock | ≤ 15 分钟 | 跳过剩余节点，FINALIZING 兜底 | ✅ 已实现（M2 起转 `FINALIZING` 降级兜底并记 gap） |
 
-> M1-D 的任务包只要求"四道闸至少 2 道"，实际落了 3 道；闸 2 依赖 Designer/Critic，随 M2 返工循环一起做。闸门阈值集中在 `nodes/scout.ts` 顶部导出（R-NOD-06），预算常量在 `constants.ts`。
+> M1-D 曾先落 3 道，M2 已补齐闸 2 并升级闸 4 兜底；闸门阈值集中在 `nodes/scout.ts` 顶部与 `src/pipelines/rihua/constants.ts`（R-NOD-06），全局预算常量在 `src/core/constants.ts`。
 
 兜底原则：**任何异常路径都必须产出"带降级标注的部分报告"**，绝不静默返回空。报告头声明 `status: degraded` 与缺口清单。
 
