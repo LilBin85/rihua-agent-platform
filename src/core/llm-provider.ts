@@ -1,5 +1,4 @@
 import {
-  calculateCost,
   createAssistantMessageEventStream,
   createModels,
   createProvider,
@@ -9,8 +8,16 @@ import {
   type Model,
 } from '@earendil-works/pi-ai';
 import type { StreamFn } from '@earendil-works/pi-agent-core';
-import { openAICompletionsApi } from '@earendil-works/pi-ai/compat';
-import type { AgentRuntimeBinding, ModelTier, ScoutChatRequest, ScoutCompletion, ScoutProvider } from './types.js';
+import { openAICompletionsApi } from '@earendil-works/pi-ai/api/openai-completions.lazy';
+import { createZhipuHarnessRuntime } from './harness/model-runtime.js';
+import type {
+  AgentRuntimeBinding,
+  HarnessRuntimeBinding,
+  ModelTier,
+  ScoutChatRequest,
+  ScoutCompletion,
+  ScoutProvider,
+} from './types.js';
 
 /**
  * 模型档位与真实 provider 装配（M4-1 从 rihua/models.ts 搬入 core）：
@@ -53,6 +60,52 @@ export const ZHIPU_BASE_URL_ENV = 'ZHIPU_BASE_URL';
 
 const MODEL_CONTEXT_WINDOW = 1_000_000;
 const MODEL_MAX_TOKENS = 131_072;
+const TOKENS_PER_MILLION = 1_000_000;
+
+export interface CnyUsageBreakdown {
+  readonly input: number;
+  readonly output: number;
+  readonly cacheRead?: number;
+  readonly cacheWrite?: number;
+}
+
+export function isKnownModelId(modelId: string): modelId is ModelId {
+  return Object.hasOwn(CNY_PRICE_PER_MILLION_TOKENS, modelId);
+}
+
+/**
+ * 按平台人民币价目表计算已知实际成本（绝不使用 SDK usage.cost.total）。
+ */
+export function calculateCnyCost(modelId: string, usage: CnyUsageBreakdown): number {
+  if (!isKnownModelId(modelId)) return 0;
+  const price = CNY_PRICE_PER_MILLION_TOKENS[modelId];
+  const input = Math.max(0, usage.input);
+  const output = Math.max(0, usage.output);
+  const cacheRead = Math.max(0, usage.cacheRead ?? 0);
+  const cacheWrite = Math.max(0, usage.cacheWrite ?? 0);
+  return (
+    (input * price.input +
+      output * price.output +
+      cacheRead * price.cacheRead +
+      cacheWrite * price.cacheWrite) /
+    TOKENS_PER_MILLION
+  );
+}
+
+/**
+ * 按预估输入与钳制后最大输出估算单次尝试的最高人民币成本。
+ */
+export function estimateMaxCnyCost(
+  modelId: string,
+  estimatedInputTokens: number,
+  maxOutputTokens: number,
+): number {
+  if (!isKnownModelId(modelId)) return 0;
+  const price = CNY_PRICE_PER_MILLION_TOKENS[modelId];
+  const safeInput = Math.max(0, estimatedInputTokens);
+  const safeOutput = Math.max(0, maxOutputTokens);
+  return (safeInput * price.input + safeOutput * price.output) / TOKENS_PER_MILLION;
+}
 
 export class ProviderNotConfiguredError extends Error {
   constructor(readonly missing: readonly string[]) {
@@ -67,6 +120,8 @@ export class ProviderNotConfiguredError extends Error {
 export interface ZhipuConfig {
   readonly apiKey: string;
   readonly baseUrl: string;
+  /** 可选注入自定义 fetch（供本地 loopback HTTP stub 单测使用）。 */
+  readonly fetch?: typeof globalThis.fetch;
 }
 
 /**
@@ -193,19 +248,22 @@ export function createZhipuProvider(config: ZhipuConfig): ScoutProvider {
     agentRuntime(tier: ModelTier): AgentRuntimeBinding {
       return { model: modelOf(tier), streamFn: streamFor(tier) };
     },
+    createHarnessRuntime(): Promise<HarnessRuntimeBinding> {
+      return createZhipuHarnessRuntime(config);
+    },
     async chat(request: ScoutChatRequest): Promise<ScoutCompletion> {
       const tier = TIER_CONFIG[request.tier];
       const model = modelOf(request.tier);
       const message = await models.completeSimple(
         model,
         { systemPrompt: request.system, messages: request.messages, tools: request.tools },
-        { apiKey: config.apiKey, reasoning: tier.reasoning },
+        { apiKey: config.apiKey, reasoning: tier.reasoning, ...(config.fetch ? { fetch: config.fetch } : {}) },
       );
 
       return {
         message,
         tokens: message.usage.totalTokens,
-        costCNY: calculateCost(model, message.usage).total,
+        costCNY: calculateCnyCost(model.id, message.usage),
       };
     },
   };

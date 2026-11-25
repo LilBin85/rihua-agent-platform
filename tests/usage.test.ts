@@ -129,4 +129,80 @@ describe('用量聚合（src/usage）', () => {
     expect(text).toContain('无数据');
     expect(text).not.toContain('0.00%');
   });
+
+  it('M7-1 分栏统计：已知实际成本与保守估算成本/预算占用严格分栏，兼容历史无预扣行', () => {
+    const board = seedTask('task-m7-usage', [
+      // 历史失败行：预算占用为 0
+      line({ status: 'failed', tokens: 0, costCNY: 0, latencyMs: 5 }),
+      // M7-1 已结算正常行
+      line({
+        status: 'ok',
+        tokens: 1_000,
+        inputTokens: 700,
+        outputTokens: 300,
+        costCNY: 0.002,
+        latencyMs: 30,
+        attemptId: 'att-ok',
+        budgetTokens: 800,
+        usageEstimated: false,
+        overrun: true,
+      }),
+      // M7-1 缺用量失败行
+      line({
+        status: 'failed',
+        tokens: 0,
+        costCNY: 0,
+        latencyMs: 15,
+        attemptId: 'att-est',
+        budgetTokens: 2_500,
+        usageEstimated: true,
+        estimatedCostCNY: 0.005,
+      }),
+    ]);
+
+    // 再加一条在途 dispatching 记录
+    board.appendRequestJournal({
+      v: 1,
+      ts: new Date(10).toISOString(),
+      taskId: 'task-m7-usage',
+      node: 'plan',
+      runId: 'run-1',
+      requestId: 'req-live',
+      attemptId: 'att-live',
+      state: 'reserved',
+      modelId: 'glm-5.3-flash',
+      estimatedInputTokens: 400,
+      maxOutputTokens: 600,
+      budgetTokens: 1_000,
+      estimatedCostCNY: 0.003,
+    });
+    board.appendRequestJournal({
+      v: 1,
+      ts: new Date(11).toISOString(),
+      taskId: 'task-m7-usage',
+      node: 'plan',
+      runId: 'run-1',
+      requestId: 'req-live',
+      attemptId: 'att-live',
+      state: 'dispatching',
+    });
+
+    const stats = taskUsage(rootDir, 'task-m7-usage');
+    expect(stats).not.toBeNull();
+    expect(stats?.totalTokens).toBe(1_000);
+    expect(stats?.costCNY).toBeCloseTo(0.002);
+    // 预算占用 = 0(旧失败) + 1000(超额实际) + 2500(新失败预扣) + 1000(在途 dispatching) = 4500
+    expect(stats?.budgetTokens).toBe(4_500);
+    expect(stats?.estimatedCostCNY).toBeCloseTo(0.008);
+    expect(stats?.usageEstimatedCalls).toBe(2);
+    expect(stats?.overrun).toBe(true);
+    expect(stats?.llmCalls).toBe(4);
+
+    const rendered = renderStats('分栏任务', stats!);
+    expect(rendered).toContain('预算占用 tokens');
+    expect(rendered).toContain('4,500');
+    expect(rendered).toContain('估算成本（未确认）');
+    expect(rendered).toContain('¥0.0080');
+    expect(rendered).toContain('预算超额（overrun）');
+  });
 });

@@ -135,4 +135,97 @@ describe('任务观测读模型（core/inspect）', () => {
     expect(snapshot?.globalUsage.inputTokens).toBe(0);
     expect(snapshot?.globalUsage.cacheHitRate).toBeNull();
   });
+
+  it('M7-1 分栏投影：区分实际 tokens/costCNY 与保守预扣 budgetTokens/estimatedCostCNY，兼容历史无预扣行', () => {
+    blackboard.initState('task-1', { pipeline: 'rihua' });
+    blackboard.saveBudgets(NODE_BUDGETS);
+
+    // 1. 历史失败行（无 budgetTokens）：预算占用计 0
+    blackboard.appendLedgerLine({
+      ts: new Date(0).toISOString(),
+      node: 'plan',
+      type: 'llm',
+      name: 'plan.legacy-failed',
+      tokens: 0,
+      costCNY: 0,
+      latencyMs: 4,
+      status: 'failed',
+    });
+    // 2. 新格式已结算估算失败行：实际 0，保守预扣 1800
+    blackboard.appendLedgerLine({
+      ts: new Date(1).toISOString(),
+      node: 'plan',
+      type: 'llm',
+      name: 'plan.est-failed',
+      tokens: 0,
+      costCNY: 0,
+      latencyMs: 12,
+      status: 'failed',
+      attemptId: 'att-settled-fail',
+      budgetTokens: 1_800,
+      usageEstimated: true,
+      estimatedCostCNY: 0.0036,
+    });
+    // 3. 新格式正常超额行：预扣 1000，实际 1200 -> overrun=true
+    blackboard.appendLedgerLine({
+      ts: new Date(2).toISOString(),
+      node: 'plan',
+      type: 'llm',
+      name: 'plan.overrun-ok',
+      tokens: 1_200,
+      costCNY: 0.0024,
+      latencyMs: 20,
+      status: 'ok',
+      inputTokens: 900,
+      outputTokens: 300,
+      attemptId: 'att-settled-ok',
+      budgetTokens: 1_000,
+      usageEstimated: false,
+      overrun: true,
+    });
+    // 4. 在途 dispatching 尚未写账本行 + 一行坏 requests.jsonl
+    blackboard.appendRequestJournal({
+      v: 1,
+      ts: new Date(3).toISOString(),
+      taskId: 'task-1',
+      node: 'plan',
+      runId: 'run-live',
+      requestId: 'req-live',
+      attemptId: 'att-inflight',
+      state: 'reserved',
+      modelId: 'glm-5.3-flash',
+      estimatedInputTokens: 300,
+      maxOutputTokens: 700,
+      budgetTokens: 1_000,
+      estimatedCostCNY: 0.002,
+    });
+    blackboard.appendRequestJournal({
+      v: 1,
+      ts: new Date(4).toISOString(),
+      taskId: 'task-1',
+      node: 'plan',
+      runId: 'run-live',
+      requestId: 'req-live',
+      attemptId: 'att-inflight',
+      state: 'dispatching',
+    });
+    fs.appendFileSync(blackboard.requestsPath, '{"broken-request":\n', 'utf8');
+
+    const snapshot = readTaskSnapshot(rootDir, 'task-1');
+    expect(snapshot).not.toBeNull();
+    expect(snapshot?.skippedLines).toBe(1);
+    // 实际用量仅含第 3 条已知值，绝不混入估算
+    expect(snapshot?.globalUsage.tokens).toBe(1_200);
+    expect(snapshot?.globalUsage.costCNY).toBeCloseTo(0.0024);
+    // 预算占用 = 1800(新失败) + 1200(实际) + 1000(在途 dispatching) = 4000
+    expect(snapshot?.globalUsage.budgetTokens).toBe(4_000);
+    expect(snapshot?.globalUsage.estimatedCostCNY).toBeCloseTo(0.0056);
+    expect(snapshot?.globalUsage.usageEstimatedCalls).toBe(2);
+    expect(snapshot?.globalUsage.overrun).toBe(true);
+    expect(snapshot?.globalUsage.llmCalls).toBe(4);
+
+    const plan = snapshot?.usage.find((item) => item.node === 'plan');
+    expect(plan?.budgetTokens).toBe(4_000);
+    expect(plan?.overrun).toBe(true);
+  });
 });

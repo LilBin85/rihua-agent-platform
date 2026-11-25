@@ -1,12 +1,22 @@
+import { randomUUID } from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
-import { EVENTS_FILE, LEDGER_FILE, STATE_FILE, type Budget } from './constants.js';
+import {
+  EVENTS_FILE,
+  LEDGER_FILE,
+  REQUESTS_FILE,
+  SESSIONS_DIR,
+  STATE_FILE,
+  type Budget,
+} from './constants.js';
 import type { PipelineLayout } from './pipeline.js';
 import {
   type LedgerLine,
   LedgerLineSchema,
   type NodeName,
   type PlatformEvent,
+  type RequestJournalEntry,
+  RequestJournalEntrySchema,
   type TaskState,
   TaskStateSchema,
   EventSchema,
@@ -127,12 +137,49 @@ export class Blackboard {
     return path.join(this.taskDir, EVENTS_FILE);
   }
 
+  get requestsPath(): string {
+    return path.join(this.taskDir, REQUESTS_FILE);
+  }
+
   appendLedgerLine(line: LedgerLine): void {
     this.appendLine(this.ledgerPath, LedgerLineSchema.parse(line));
   }
 
   readLedgerLines(): LedgerLine[] {
     return this.readLines(this.ledgerPath).map((line) => LedgerLineSchema.parse(JSON.parse(line)));
+  }
+
+  /** M7-1：追加一条请求预扣/派发/结算/释放状态记录。 */
+  appendRequestJournal(entry: RequestJournalEntry): void {
+    this.appendLine(this.requestsPath, RequestJournalEntrySchema.parse(entry));
+  }
+
+  /** M7-1：读取当前任务的全部请求状态日志行。 */
+  readRequestJournalEntries(): RequestJournalEntry[] {
+    return this.readLines(this.requestsPath).map((line) =>
+      RequestJournalEntrySchema.parse(JSON.parse(line)),
+    );
+  }
+
+  /** M7-1：返回并准备任务内节点级会话记录路径（`tasks/<id>/sessions/<node>/r<round>-<runId>.jsonl`）。 */
+  sessionFileFor(
+    node: NodeName,
+    round: number,
+    runId: string,
+  ): { sessionDir: string; sessionFile: string } {
+    if (node.length === 0 || /[/\\]/.test(node) || node.includes('..')) {
+      throw new Error(`非法的节点名称：${node}`);
+    }
+    if (!Number.isInteger(round) || round <= 0) {
+      throw new Error(`非法的轮次编号：${round}`);
+    }
+    if (runId.length === 0 || /[/\\]/.test(runId) || runId.includes('..')) {
+      throw new Error(`非法的运行标识：${runId}`);
+    }
+    const sessionDir = path.join(this.taskDir, SESSIONS_DIR, node);
+    fs.mkdirSync(sessionDir, { recursive: true });
+    const sessionFile = path.join(sessionDir, `r${round}-${runId}.jsonl`);
+    return { sessionDir, sessionFile };
   }
 
   /** R-OBS-01：每次状态转移必发事件；schema 带 v 版本号（R-OBS-02）。 */
@@ -181,12 +228,35 @@ export class Blackboard {
     this.saveState({ ...current, budgets, updatedAt: new Date(this.clock.now()).toISOString() });
   }
 
+  /** M7-1：原子持久化有效预算表与策略版本号（v2）。 */
+  saveBudgetPolicy(budgets: Readonly<Record<NodeName, Budget>>, version: 2 = 2): TaskState {
+    const current = this.loadState();
+    if (current === null) throw new Error('state.json 缺失：预算策略必须在 initState 之后落盘');
+    const next: TaskState = {
+      ...current,
+      budgets,
+      budgetPolicyVersion: version,
+      updatedAt: new Date(this.clock.now()).toISOString(),
+    };
+    this.saveState(next);
+    return next;
+  }
+
   saveState(state: TaskState): void {
-    fs.writeFileSync(
-      path.join(this.taskDir, STATE_FILE),
-      `${JSON.stringify(TaskStateSchema.parse(state), null, 2)}\n`,
-      'utf8',
-    );
+    const target = path.join(this.taskDir, STATE_FILE);
+    const content = `${JSON.stringify(TaskStateSchema.parse(state), null, 2)}\n`;
+    const temporary = `${target}.tmp-${process.pid}-${randomUUID()}`;
+    fs.writeFileSync(temporary, content, 'utf8');
+    try {
+      fs.renameSync(temporary, target);
+    } catch (error) {
+      try {
+        fs.unlinkSync(temporary);
+      } catch {
+        // 忽略临时文件清理异常，保留原始重命名错误
+      }
+      throw error;
+    }
   }
 }
 

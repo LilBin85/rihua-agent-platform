@@ -1,5 +1,11 @@
 import type { AssistantMessage, Message } from '@earendil-works/pi-ai';
-import type { ScoutChatRequest, ScoutCompletion, ScoutProvider } from '../../core/types.js';
+import { createDeterministicHarnessRuntime } from '../../core/harness/model-runtime.js';
+import type {
+  HarnessRuntimeBinding,
+  ScoutChatRequest,
+  ScoutCompletion,
+  ScoutProvider,
+} from '../../core/types.js';
 
 /**
  * rihua 的 dry-run provider 与 provider 公开 API 的兼容出口。
@@ -16,14 +22,18 @@ export {
   ZHIPU_API_KEY_ENV,
   ZHIPU_BASE_URL_ENV,
   ZHIPU_PROVIDER_ID,
+  calculateCnyCost,
   createZhipuProvider,
+  estimateMaxCnyCost,
   loadZhipuConfig,
+  type CnyUsageBreakdown,
   type ModelId,
   type ReasoningEffort,
   type TierConfig,
   type ZhipuConfig,
 } from '../../core/llm-provider.js';
 export type {
+  HarnessRuntimeBinding,
   ModelTier,
   ScoutCompletion,
   ScoutChatRequest,
@@ -213,6 +223,27 @@ export function createDryRunProvider(): ScoutProvider {
 
   return {
     name: 'dry-run',
+    createHarnessRuntime(context): Promise<HarnessRuntimeBinding> {
+      const targetNode = context?.node ?? 'plan';
+      return createDeterministicHarnessRuntime({
+        providerId: 'dry-run',
+        zeroCostModels: true,
+        responder: ({ prompt }) => {
+          if (targetNode === 'plan') return dryRunPlanText([...prompt.messages]);
+          if (targetNode === 'analyst') return dryRunInsightsText([...prompt.messages]);
+          if (targetNode === 'designer') return dryRunPrdText([...prompt.messages]);
+          if (targetNode === 'critic') {
+            return JSON.stringify({
+              score: 4.2,
+              summary: '[dry-run] 确定性评审：rubric 固定项与追溯性均满足。',
+              issues: [],
+            });
+          }
+          if (targetNode === 'memory') return dryRunMemoryText([...prompt.messages]);
+          return '[dry-run] 采集完成，本次未调用任何真实模型。';
+        },
+      });
+    },
     async chat({ messages, node }: ScoutChatRequest): Promise<ScoutCompletion> {
       // plan 与 analyst 不调用工具，靠 node 标识与 Scout 的采集剧本区分（真 provider 忽略该字段）
       if (node === 'plan') {

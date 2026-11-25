@@ -1,5 +1,6 @@
-import type { StreamFn } from '@earendil-works/pi-agent-core';
+import type { StreamFn, ThinkingLevel } from '@earendil-works/pi-agent-core';
 import type { Api, AssistantMessage, Message, Model, Tool } from '@earendil-works/pi-ai';
+import type { ModelRuntime } from '@earendil-works/pi-coding-agent';
 import { z } from 'zod';
 
 /**
@@ -75,8 +76,54 @@ export const LedgerLineSchema = z.object({
    */
   inputTokens: z.number().int().nonnegative().optional(),
   outputTokens: z.number().int().nonnegative().optional(),
+  /** M7-1 新增（只增不改）：关联 requests.jsonl 的唯一单次请求尝试标识。 */
+  attemptId: z.string().min(1).optional(),
+  /** M7-1 新增（只增不改）：本次尝试保守预扣的预算 token 上限。 */
+  budgetTokens: z.number().int().nonnegative().optional(),
+  /** M7-1 新增（只增不改）：缺少可靠实际用量时按保守预算估算结算。 */
+  usageEstimated: z.boolean().optional(),
+  /** M7-1 新增（只增不改）：未知实际用量时的保守估算成本，与实际 costCNY 分栏存放。 */
+  estimatedCostCNY: z.number().nonnegative().optional(),
+  /** M7-1 新增（只增不改）：实际耗用 token 是否超出本次预扣 budgetTokens。 */
+  overrun: z.boolean().optional(),
 });
 export type LedgerLine = z.infer<typeof LedgerLineSchema>;
+
+/** M7-1：requests.jsonl 预扣与结算日志公共基类（v=1）。 */
+export const RequestJournalBaseSchema = z.object({
+  v: z.literal(1),
+  ts: z.string().min(1),
+  taskId: z.string().min(1),
+  node: NodeNameSchema,
+  runId: z.string().min(1),
+  requestId: z.string().min(1),
+  attemptId: z.string().min(1),
+});
+export type RequestJournalBase = z.infer<typeof RequestJournalBaseSchema>;
+
+/** M7-1：requests.jsonl 四态日志条目（reserved -> dispatching -> settled 或 reserved -> released）。 */
+export const RequestJournalEntrySchema = z.discriminatedUnion('state', [
+  RequestJournalBaseSchema.extend({
+    state: z.literal('reserved'),
+    modelId: z.string().min(1),
+    estimatedInputTokens: z.number().int().nonnegative(),
+    maxOutputTokens: z.number().int().positive(),
+    budgetTokens: z.number().int().positive(),
+    estimatedCostCNY: z.number().nonnegative(),
+  }),
+  RequestJournalBaseSchema.extend({
+    state: z.literal('dispatching'),
+  }),
+  RequestJournalBaseSchema.extend({
+    state: z.literal('settled'),
+    ledgerStatus: z.enum(['ok', 'failed']),
+  }),
+  RequestJournalBaseSchema.extend({
+    state: z.literal('released'),
+    reason: z.string().min(1),
+  }),
+]);
+export type RequestJournalEntry = z.infer<typeof RequestJournalEntrySchema>;
 
 /** 模型档位抽象（R-TYP-05）：业务代码只引用 strong / cheap，具体模型 id 只在 models 表里。 */
 export type ModelTier = 'strong' | 'cheap';
@@ -103,10 +150,21 @@ export interface AgentRuntimeBinding {
   readonly streamFn: StreamFn;
 }
 
+export interface HarnessRuntimeBinding {
+  readonly modelRuntime: ModelRuntime;
+  readonly getModelForTier: (tier: ModelTier) => {
+    readonly model: Model<Api>;
+    readonly thinkingLevel: ThinkingLevel;
+  };
+}
+
 export interface ScoutProvider {
   readonly name: string;
   chat(request: ScoutChatRequest): Promise<ScoutCompletion>;
   agentRuntime?(tier: ModelTier): AgentRuntimeBinding;
+  createHarnessRuntime?(context?: {
+    readonly node?: NodeName;
+  }): Promise<HarnessRuntimeBinding> | HarnessRuntimeBinding;
 }
 
 export type LlmProvider = ScoutProvider;
@@ -187,6 +245,8 @@ export const TaskStateSchema = z.object({
   /** M5.5-3 新增：会话 id 与轮次（单会话短期记忆；缺省视为独立单轮任务）。 */
   sessionId: z.string().min(1).optional(),
   turn: z.number().int().positive().optional(),
+  /** M7-1 新增：预算策略版本（2 = 仅信任持久化预算表，禁止模型输出覆盖；缺省按历史规则迁移）。 */
+  budgetPolicyVersion: z.literal(2).optional(),
 });
 export type TaskState = z.infer<typeof TaskStateSchema>;
 

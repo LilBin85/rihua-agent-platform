@@ -4,7 +4,18 @@ import os from 'node:os';
 import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { Blackboard } from '../src/core/blackboard.js';
-import { BudgetExceededError, Ledger } from '../src/core/ledger.js';
+import { TASK_LOCK_FILE } from '../src/core/constants.js';
+import {
+  TaskLockError,
+  acquireTaskLockSync,
+} from '../src/core/harness/task-lock.js';
+import {
+  BudgetExceededError,
+  Ledger,
+  RequestJournalTransitionError,
+  projectTaskAccounting,
+  recoverRequestJournal,
+} from '../src/core/ledger.js';
 import { fakeClock } from './helpers/clock.js';
 
 describe('ledger 预扣式核算（R-BUD-03）', () => {
@@ -138,5 +149,356 @@ describe('ledger 预扣式核算（R-BUD-03）', () => {
     const lines = blackboard.readLedgerLines();
     expect(lines[0]).not.toHaveProperty('inputTokens');
     expect(lines[0]).not.toHaveProperty('outputTokens');
+  });
+});
+
+describe('M7-1 请求预扣日志、四态流转、三点崩溃恢复与分栏投影', () => {
+  let rootDir: string;
+  let blackboard: Blackboard;
+  let ledger: Ledger;
+
+  beforeEach(() => {
+    rootDir = fs.mkdtempSync(path.join(os.tmpdir(), 'rihua-ledger-m7-'));
+    blackboard = Blackboard.open(rootDir, 'task-m7', RIHUA_LAYOUT, fakeClock());
+    blackboard.initState('task-m7', { pipeline: 'rihua' });
+    ledger = new Ledger(blackboard, fakeClock(), NODE_BUDGETS);
+  });
+
+  afterEach(() => {
+    fs.rmSync(rootDir, { recursive: true, force: true });
+  });
+
+  it('正常流转：reserved -> dispatching -> settled，幂等结算不双写账本', async () => {
+    const res = await ledger.reserveAttempt({
+      node: 'plan',
+      runId: 'run-1',
+      requestId: 'req-1',
+      attemptId: 'att-1',
+      modelId: 'glm-5.3-flash',
+      estimatedInputTokens: 1_000,
+      requestedMaxOutputTokens: 2_000,
+      modelMaxOutputTokens: 8_000,
+      estimatedCostCNY: 0.0064,
+    });
+
+    expect(res.maxOutputTokens).toBe(2_000);
+    expect(res.budgetTokens).toBe(3_000);
+    // 在途 reserved 期间即占用预算水位
+    expect(ledger.usedOf('plan')).toEqual({ tokens: 3_000, toolCalls: 0, llmCalls: 1 });
+
+    await ledger.markAttemptDispatching(res);
+    const line1 = await ledger.settleAttempt(res, {
+      status: 'ok',
+      actualUsage: {
+        tokens: 1_250,
+        costCNY: 0.0015,
+        inputTokens: 950,
+        outputTokens: 300,
+        cacheRead: 100,
+      },
+    });
+    // 重复结算同一 attemptId 必须幂等
+    const line2 = await ledger.settleAttempt(res, {
+      status: 'ok',
+      actualUsage: { tokens: 9_999, costCNY: 9.9 },
+    });
+
+    expect(line2).toEqual(line1);
+    expect(blackboard.readLedgerLines()).toHaveLength(1);
+    expect(blackboard.readRequestJournalEntries().map((e) => e.state)).toEqual([
+      'reserved',
+      'dispatching',
+      'settled',
+    ]);
+    // 结算后按真实 tokens 计预算占用，不残留保守预扣
+    expect(ledger.usedOf('plan')).toEqual({ tokens: 1_250, toolCalls: 0, llmCalls: 1 });
+    expect(ledger.usageOf('plan', 15)).toEqual({
+      tokens: 1_250,
+      toolCalls: 0,
+      costCNY: 0.0015,
+      wallclockMs: 15,
+    });
+  });
+
+  it('未进入 dispatching 可释放预扣；进入 dispatching 后严禁转为 released', async () => {
+    const r1 = await ledger.reserveAttempt({
+      node: 'plan',
+      runId: 'run-1',
+      requestId: 'req-1',
+      attemptId: 'att-release-ok',
+      modelId: 'glm-5.3-flash',
+      estimatedInputTokens: 500,
+      requestedMaxOutputTokens: 500,
+      modelMaxOutputTokens: 4_000,
+      estimatedCostCNY: 0.002,
+    });
+    await ledger.releaseAttempt(r1, 'cancelled before stream');
+    expect(ledger.usedOf('plan')).toEqual({ tokens: 0, toolCalls: 0, llmCalls: 0 });
+    expect(blackboard.readLedgerLines()).toHaveLength(0);
+
+    const r2 = await ledger.reserveAttempt({
+      node: 'plan',
+      runId: 'run-1',
+      requestId: 'req-2',
+      attemptId: 'att-dispatched',
+      modelId: 'glm-5.3-flash',
+      estimatedInputTokens: 500,
+      requestedMaxOutputTokens: 500,
+      modelMaxOutputTokens: 4_000,
+      estimatedCostCNY: 0.002,
+    });
+    await ledger.markAttemptDispatching(r2);
+
+    await expect(ledger.releaseAttempt(r2, 'illegal release')).rejects.toThrow(
+      RequestJournalTransitionError,
+    );
+  });
+
+  it('三点崩溃恢复：A(reserved后释放) / B(dispatching后保守结算) / C(已写账本仅补settled)', async () => {
+    // 崩溃点 A：仅 reserved
+    await ledger.reserveAttempt({
+      node: 'plan',
+      runId: 'run-a',
+      requestId: 'req-a',
+      attemptId: 'att-crash-a',
+      modelId: 'glm-5.3-flash',
+      estimatedInputTokens: 400,
+      requestedMaxOutputTokens: 600,
+      modelMaxOutputTokens: 4_000,
+      estimatedCostCNY: 0.002,
+    });
+
+    // 崩溃点 B：已 dispatching，未写 ledger
+    const resB = await ledger.reserveAttempt({
+      node: 'plan',
+      runId: 'run-b',
+      requestId: 'req-b',
+      attemptId: 'att-crash-b',
+      modelId: 'glm-5.3-flash',
+      estimatedInputTokens: 1_000,
+      requestedMaxOutputTokens: 1_500,
+      modelMaxOutputTokens: 4_000,
+      estimatedCostCNY: 0.005,
+    });
+    await ledger.markAttemptDispatching(resB);
+
+    // 崩溃点 C：已写 ledger，但短锁 3b 写 settled 前中断
+    const resC = await ledger.reserveAttempt({
+      node: 'plan',
+      runId: 'run-c',
+      requestId: 'req-c',
+      attemptId: 'att-crash-c',
+      modelId: 'glm-5.3-flash',
+      estimatedInputTokens: 800,
+      requestedMaxOutputTokens: 1_200,
+      modelMaxOutputTokens: 4_000,
+      estimatedCostCNY: 0.004,
+    });
+    await ledger.markAttemptDispatching(resC);
+    await expect(
+      ledger.settleAttempt(resC, {
+        status: 'ok',
+        actualUsage: { tokens: 900, costCNY: 0.0012 },
+        afterLedgerAppend: () => {
+          throw new Error('simulated process crash before settled marker');
+        },
+      }),
+    ).rejects.toThrow('simulated process crash before settled marker');
+
+    // 模拟重启恢复
+    const summary = recoverRequestJournal(blackboard, fakeClock());
+    expect(summary).toEqual({
+      releasedAttemptIds: ['att-crash-a'],
+      recoveredFailedAttemptIds: ['att-crash-b'],
+      completedSettledAttemptIds: ['att-crash-c'],
+    });
+
+    // 二次重启恢复必须完全幂等（无任何新增动作、不双计）
+    const reopened = new Ledger(blackboard, fakeClock(), NODE_BUDGETS);
+    expect(recoverRequestJournal(blackboard, fakeClock())).toEqual({
+      releasedAttemptIds: [],
+      recoveredFailedAttemptIds: [],
+      completedSettledAttemptIds: [],
+    });
+
+    const lines = blackboard.readLedgerLines();
+    expect(lines).toHaveLength(2); // B 的保守恢复行 + C 的原账本行（未重复写！）
+    // 预算占用 = B 的保守预扣 (2500) + C 的实际用量 (900) = 3400，调用数 = 2（A 已释放不计）
+    expect(reopened.usedOf('plan')).toEqual({ tokens: 3_400, toolCalls: 0, llmCalls: 2 });
+    // 实际用量信封只计 C 的已知真实值 (900 / 0.0012)，B 的估算不混入实际 tokens/costCNY
+    expect(reopened.usageOf('plan', 0)).toEqual({
+      tokens: 900,
+      toolCalls: 0,
+      costCNY: 0.0012,
+      wallclockMs: 0,
+    });
+    const proj = reopened.accountingProjection().perNode.get('plan');
+    expect(proj?.estimatedCostCNY).toBeCloseTo(0.005);
+    expect(proj?.usageEstimatedCalls).toBe(1);
+  });
+
+  it('实际耗用超出预扣时标记 overrun 并阻断该节点后续新调用', async () => {
+    const res = await ledger.reserveAttempt({
+      node: 'plan',
+      runId: 'run-1',
+      requestId: 'req-1',
+      attemptId: 'att-overrun',
+      modelId: 'glm-5.3-flash',
+      estimatedInputTokens: 500,
+      requestedMaxOutputTokens: 500,
+      modelMaxOutputTokens: 4_000,
+      estimatedCostCNY: 0.002,
+    });
+    await ledger.markAttemptDispatching(res);
+    const settled = await ledger.settleAttempt(res, {
+      status: 'ok',
+      actualUsage: { tokens: 1_500, costCNY: 0.003 },
+    });
+
+    expect(settled.overrun).toBe(true);
+    expect(ledger.hasNodeOverrun('plan')).toBe(true);
+    expect(ledger.isExhausted('plan')).toBe(true);
+
+    await expect(
+      ledger.reserveAttempt({
+        node: 'plan',
+        runId: 'run-1',
+        requestId: 'req-2',
+        attemptId: 'att-blocked',
+        modelId: 'glm-5.3-flash',
+        estimatedInputTokens: 100,
+        requestedMaxOutputTokens: 100,
+        modelMaxOutputTokens: 4_000,
+      }),
+    ).rejects.toThrow(BudgetExceededError);
+  });
+
+  it('并发争抢最后一个额度：短锁串行化后仅放行 1 个请求', async () => {
+    ledger.updateBudgets({
+      ...NODE_BUDGETS,
+      plan: { tokens: 1_500, toolCalls: 1, llmCalls: 3, wallclockMs: 60_000 },
+    });
+
+    const Outcomes = await Promise.allSettled([
+      ledger.reserveAttempt({
+        node: 'plan',
+        runId: 'run-1',
+        requestId: 'req-c1',
+        attemptId: 'att-c1',
+        modelId: 'glm-5.3-flash',
+        estimatedInputTokens: 500,
+        requestedMaxOutputTokens: 500,
+        modelMaxOutputTokens: 1_000,
+      }),
+      ledger.reserveAttempt({
+        node: 'plan',
+        runId: 'run-1',
+        requestId: 'req-c2',
+        attemptId: 'att-c2',
+        modelId: 'glm-5.3-flash',
+        estimatedInputTokens: 500,
+        requestedMaxOutputTokens: 500,
+        modelMaxOutputTokens: 1_000,
+      }),
+    ]);
+
+    const fulfilled = Outcomes.filter((item) => item.status === 'fulfilled');
+    const rejected = Outcomes.filter((item) => item.status === 'rejected');
+    expect(fulfilled).toHaveLength(1);
+    expect(rejected).toHaveLength(1);
+    expect((rejected[0] as PromiseRejectedResult).reason).toBeInstanceOf(BudgetExceededError);
+    expect(blackboard.readRequestJournalEntries()).toHaveLength(1);
+  });
+
+  it('任务短锁边界：仅已退出同机进程可回收过期锁，跨机/损坏/未知状态一律 fail closed', () => {
+    const lockPath = path.join(blackboard.taskDir, TASK_LOCK_FILE);
+
+    // 1. 已退出进程（dead）可自动清理并获取新锁
+    fs.writeFileSync(
+      lockPath,
+      JSON.stringify({ pid: 999999, hostname: os.hostname(), createdAtMs: 1, token: 'dead-tok' }),
+      'utf8',
+    );
+    const acquired = acquireTaskLockSync(blackboard.taskDir, {
+      isProcessAlive: () => 'dead',
+      timeoutMs: 100,
+    });
+    acquired.release();
+    expect(fs.existsSync(lockPath)).toBe(false);
+
+    // 2. 跨主机锁 fail closed
+    fs.writeFileSync(
+      lockPath,
+      JSON.stringify({ pid: 1234, hostname: 'other-host', createdAtMs: 1, token: 'foreign' }),
+      'utf8',
+    );
+    expect(() =>
+      acquireTaskLockSync(blackboard.taskDir, { hostname: 'local-host', timeoutMs: 50 }),
+    ).toThrowError(TaskLockError);
+    fs.unlinkSync(lockPath);
+
+    // 3. 持有进程状态未知（unknown）fail closed
+    fs.writeFileSync(
+      lockPath,
+      JSON.stringify({ pid: 1234, hostname: os.hostname(), createdAtMs: 1, token: 'unk' }),
+      'utf8',
+    );
+    expect(() =>
+      acquireTaskLockSync(blackboard.taskDir, {
+        isProcessAlive: () => 'unknown',
+        timeoutMs: 50,
+      }),
+    ).toThrowError(TaskLockError);
+    fs.unlinkSync(lockPath);
+
+    // 4. 超过写入宽限期仍损坏的锁文件 fail closed
+    fs.writeFileSync(lockPath, '{corrupted', 'utf8');
+    const futureNow = Date.now() + 10_000;
+    expect(() =>
+      acquireTaskLockSync(blackboard.taskDir, {
+        now: () => futureNow,
+        writeGraceMs: 50,
+        timeoutMs: 50,
+      }),
+    ).toThrowError(TaskLockError);
+    fs.unlinkSync(lockPath);
+  });
+
+  it('projectTaskAccounting：历史无 budgetTokens 的 failed 行计 0，新格式 failed 行按保守预扣计入', () => {
+    const proj = projectTaskAccounting([
+      {
+        ts: new Date(0).toISOString(),
+        node: 'plan',
+        type: 'llm',
+        name: 'legacy.failed',
+        tokens: 0,
+        costCNY: 0,
+        latencyMs: 5,
+        status: 'failed',
+      },
+      {
+        ts: new Date(0).toISOString(),
+        node: 'plan',
+        type: 'llm',
+        name: 'm7.failed',
+        tokens: 0,
+        costCNY: 0,
+        latencyMs: 10,
+        status: 'failed',
+        attemptId: 'att-f1',
+        budgetTokens: 2_000,
+        usageEstimated: true,
+        estimatedCostCNY: 0.004,
+      },
+    ]);
+
+    const plan = proj.perNode.get('plan');
+    expect(plan?.tokens).toBe(0);
+    expect(plan?.costCNY).toBe(0);
+    expect(plan?.budgetTokens).toBe(2_000);
+    expect(plan?.budgetLlmCalls).toBe(1);
+    expect(plan?.llmCalls).toBe(2);
+    expect(plan?.estimatedCostCNY).toBeCloseTo(0.004);
+    expect(plan?.usageEstimatedCalls).toBe(1);
   });
 });

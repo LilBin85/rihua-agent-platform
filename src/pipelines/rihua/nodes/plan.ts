@@ -1,5 +1,9 @@
 import { PLAN_FILE, MEMORY_PRIOR_FINDINGS_MAX } from '../constants.js';
-import { runLlmNode } from '../../../core/llm-node.js';
+import type { RequestBudgetAttemptRecord } from '../../../core/harness/request-budget.js';
+import {
+  runHarnessStructuredTurn,
+  type HarnessRetrySettingsOverride,
+} from '../../../core/harness/structured-turn.js';
 import { applySkills, type CustomSkillInjection } from '../skills.js';
 import { detectTopicAmbiguity } from '../clarify.js';
 import { recallMemories, type RecallResult } from '../memory/recall.js';
@@ -7,18 +11,21 @@ import { MemoryStore } from '../memory/store.js';
 import type { LlmProvider, ModelTier } from '../models.js';
 import type { NodeContext, NodeDefinition } from '../state-machine.js';
 import {
+  PlanModelOutputSchema,
   PlanNodeOutputSchema,
   ResearchPlanSchema,
+  isClarification,
   type NodeOutput,
+  type PlanModelOutput,
   type PlanNodeOutput,
   type ResearchPlan,
 } from '../types.js';
 
 /**
- * PLANNING 节点（架构 §4.2 的 LLM 节点，架构 §2：Plan 用强档）。
+ * PLANNING 节点（架构 §4.2 的 LLM 节点，架构 §2：Plan 用强档；M7-1 切换至 Pi AgentSession）。
  *
- * 真实模型调用 + Zod 校验重试全部交给 llm-node（架构 §9.3）；
- * 本节点只负责：召回历史记忆（M2.5）、给 system prompt（判断依据）、给命题、把通过的 plan 落盘。
+ * 真实 Pi AgentSession 调用 + 请求预算预扣 + 至多 3 次显式 Schema 纠错由 `runHarnessStructuredTurn` 托管；
+ * 本节点负责：前置澄清拦截、召回历史记忆（M2.5）、装配判断依据、剥离伪造预算并校验 `priorFindings` 后落盘 `plan.json`。
  */
 
 /** Plan 决定全局拆解质量，用强档（架构 §2）。 */
@@ -44,6 +51,9 @@ export interface PlanNodeOptions {
   /** M5.5-3：本会话已确定的品类（跨轮推断，有它就不重复澄清，Plan 直接用）。 */
   priorCategory?: string;
   customSkills?: readonly CustomSkillInjection[];
+  /** 测试专用注入点：覆盖重试退避或观测单次尝试结算记录。 */
+  retrySettings?: HarnessRetrySettingsOverride;
+  onAttemptComplete?: (record: RequestBudgetAttemptRecord) => void;
 }
 
 /** priorFindings 校验（R-MEM-05）：memoryId 必须在本次召回集合内，text 是条目 text 的子串。 */
@@ -117,44 +127,73 @@ export function createPlanNode(options: PlanNodeOptions): NodeDefinition {
       const categoryHint =
         options.priorCategory === undefined ? '' : `\n品类线索：${options.priorCategory}`;
 
-      const output = await runLlmNode({
+      const output = await runHarnessStructuredTurn<PlanModelOutput>({
         node: 'plan',
         provider: options.provider,
+        blackboard: ctx.blackboard,
         ledger: ctx.ledger,
         clock: ctx.clock,
+        round: ctx.round,
         tier: PLAN_TIER,
         system,
         prompt: `调研命题：${ctx.topic}${categoryHint}${memoryBlock}${sessionBlock}`,
-        schema: ResearchPlanSchema,
+        schema: PlanModelOutputSchema,
+        ...(options.retrySettings === undefined ? {} : { retrySettings: options.retrySettings }),
+        ...(options.onAttemptComplete === undefined
+          ? {}
+          : { onAttemptComplete: options.onAttemptComplete }),
       });
 
       // 失败时不落盘：避免下游把一份半成品 plan.json 当成有效输入（第一性原理 #3）
-      if (output.status !== 'failed' && output.data !== undefined) {
-        const { kept, dropped } =
-          recall === null
-            ? { kept: output.data, dropped: (output.data.priorFindings ?? []).length }
-            : validatePriorFindings(output.data, recall);
-        if (dropped > 0) {
-          options.memoryStore?.appendAudit({
-            ts: new Date(ctx.clock.now()).toISOString(),
-            op: 'reject',
-            taskId: ctx.taskId,
-            count: dropped,
-            reason: 'priorFindings 校验未通过（R-MEM-05）',
-          });
-        }
-        const gaps =
-          dropped > 0
-            ? [
-                ...(output.gaps ?? []),
-                `priorFindings 校验丢弃 ${dropped} 条：memoryId 不在本次召回集合或 text 不是条目原文子串（R-MEM-05）`,
-              ]
-            : output.gaps;
-        ctx.blackboard.writeJson('plan', PLAN_FILE, kept);
-        return { ...output, data: kept, ...(gaps === undefined ? {} : { gaps }) };
+      if (output.status === 'failed' || output.data === undefined) {
+        return {
+          node: 'plan',
+          status: 'failed',
+          usage: output.usage,
+          ...(output.gaps === undefined ? {} : { gaps: output.gaps }),
+        };
       }
 
-      return output;
+      if (isClarification(output.data)) {
+        ctx.blackboard.writeJson('plan', PLAN_FILE, output.data);
+        return {
+          node: 'plan',
+          status: output.status,
+          usage: output.usage,
+          data: output.data,
+          ...(output.gaps === undefined ? {} : { gaps: output.gaps }),
+        };
+      }
+
+      const persistedPlan = ResearchPlanSchema.parse(output.data);
+      const { kept, dropped } =
+        recall === null
+          ? { kept: persistedPlan, dropped: (persistedPlan.priorFindings ?? []).length }
+          : validatePriorFindings(persistedPlan, recall);
+      if (dropped > 0) {
+        options.memoryStore?.appendAudit({
+          ts: new Date(ctx.clock.now()).toISOString(),
+          op: 'reject',
+          taskId: ctx.taskId,
+          count: dropped,
+          reason: 'priorFindings 校验未通过（R-MEM-05）',
+        });
+      }
+      const gaps =
+        dropped > 0
+          ? [
+              ...(output.gaps ?? []),
+              `priorFindings 校验丢弃 ${dropped} 条：memoryId 不在本次召回集合或 text 不是条目原文子串（R-MEM-05）`,
+            ]
+          : output.gaps;
+      ctx.blackboard.writeJson('plan', PLAN_FILE, kept);
+      return {
+        node: 'plan',
+        status: output.status,
+        usage: output.usage,
+        data: kept,
+        ...(gaps === undefined ? {} : { gaps }),
+      };
     },
   };
 }

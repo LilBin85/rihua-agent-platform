@@ -40,6 +40,19 @@ export const STATE_FILE = 'state.json';
 export const LEDGER_FILE = 'ledger.jsonl';
 /** 事件日志（纪律 §14 裁决 #10）：与账本分文件，保证 ledger 行数 == 调用次数。 */
 export const EVENTS_FILE = 'events.jsonl';
+/** 请求预扣与结算状态日志（M7-1）：持久化在途额度占用与崩溃恢复凭据。 */
+export const REQUESTS_FILE = 'requests.jsonl';
+/** 单任务跨进程排他短锁文件名（M7-1）：仅包裹毫秒级检查与单行追加，不跨网络持有。 */
+export const TASK_LOCK_FILE = '.task.lock';
+/** 任务内节点级会话记录子目录名（M7-1）。 */
+export const SESSIONS_DIR = 'sessions';
+
+export const TASK_LOCK_TIMEOUT_MS = 5_000;
+export const TASK_LOCK_RETRY_MS = 20;
+export const TASK_LOCK_WRITE_GRACE_MS = 100;
+
+/** 单次模型调用准入所需的最小可用输出 token 下限（M7-1）。 */
+export const MIN_OUTPUT_TOKENS = 64;
 
 export const FIRST_ROUND = 1;
 

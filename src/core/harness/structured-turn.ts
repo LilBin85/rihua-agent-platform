@@ -1,0 +1,409 @@
+import { randomUUID } from 'node:crypto';
+import type { AssistantMessage } from '@earendil-works/pi-ai';
+import {
+  DefaultResourceLoader,
+  SessionManager,
+  SettingsManager,
+  createAgentSession,
+} from '@earendil-works/pi-coding-agent';
+import { z } from 'zod';
+import type { Blackboard, Clock } from '../blackboard.js';
+import { applyBudgetLadder, describeDegradation, evaluateBudget } from '../budget-guard.js';
+import { FIRST_ROUND, LLM_RETRY_DELAYS_MS } from '../constants.js';
+import type { BudgetExceededError, Ledger } from '../ledger.js';
+import type {
+  HarnessRuntimeBinding,
+  LlmProvider,
+  ModelTier,
+  NodeName,
+  NodeOutput,
+} from '../types.js';
+import {
+  wrapAgentStreamWithBudget,
+  type RequestBudgetAttemptRecord,
+} from './request-budget.js';
+
+/**
+ * 基于真实 Pi AgentSession 的结构化单节点执行器（M7-1 §8.1 / §8.2 / §8.4）：
+ * - 显式禁用 Pi native compaction 与 cacheWarming；
+ * - 生产默认配置强制 `retry.provider.maxRetries = 0`，所有瞬态重试统一经由 Agent-level retry
+ *   并重新穿过 `session.agent.streamFunction` 预算包装器；
+ * - 严格隔离外部扩展、MCP、SKILL.md 与上下文文件，通过内联 `before_agent_start` 纯净透传业务 system prompt；
+ * - 显式执行至多 3 次 JSON + Zod Schema 校验闭环（第 3 次若未触发预算降档则显式切向 strong，绝不伪造 provider 错误）。
+ */
+
+export const HARNESS_SELF_CORRECT_MAX = 3;
+/** 结构化 JSON 单轮默认最大输出 token 上限（避免物理模型 128k maxTokens 一次预扣吃光节点总预算，阻断后续重试）。 */
+export const DEFAULT_STRUCTURED_MAX_OUTPUT_TOKENS = 4_096;
+
+export interface HarnessRetrySettingsOverride {
+  readonly enabled?: boolean;
+  readonly maxRetries?: number;
+  readonly baseDelayMs?: number;
+  readonly maxAgentDelayMs?: number;
+  readonly provider?: {
+    readonly timeoutMs?: number;
+    readonly maxRetries?: number;
+    readonly maxRetryDelayMs?: number;
+  };
+}
+
+export interface HarnessStructuredTurnOptions<T> {
+  readonly node: NodeName;
+  readonly provider: LlmProvider;
+  readonly blackboard: Blackboard;
+  readonly ledger: Ledger;
+  readonly clock: Clock;
+  readonly tier: ModelTier;
+  readonly system: string;
+  readonly prompt: string;
+  readonly schema: z.ZodType<T>;
+  readonly round?: number;
+  readonly runId?: string;
+  readonly cwd?: string;
+  readonly scopeSize?: number;
+  readonly deadlineMs?: number;
+  readonly minOutputTokens?: number;
+  readonly requestedMaxOutputTokens?: number;
+  readonly runtimeBinding?: HarnessRuntimeBinding;
+  readonly retrySettings?: HarnessRetrySettingsOverride;
+  /** 仅限 provider-level retry 隔离单测显式设为 true；生产路径恒为 false，强制锁死 provider.maxRetries = 0。 */
+  readonly allowProviderRetryForTest?: boolean;
+  readonly onAttemptComplete?: (record: RequestBudgetAttemptRecord) => void;
+}
+
+/**
+ * 构造注入 JSON Schema 约束的系统提示词（与 legacy `runLlmNode` 保持 100% 字节级格式兼容）。
+ */
+export function buildStructuredSystemPrompt(system: string, schema: z.ZodType<unknown>): string {
+  return [
+    system,
+    '',
+    '输出格式：只输出一个 JSON 对象，不要 Markdown 代码块，不要任何解释文字。',
+    '字段约束（JSON Schema）：',
+    JSON.stringify(z.toJSONSchema(schema)),
+  ].join('\n');
+}
+
+/**
+ * 构造隔离内存 SettingsManager（生产默认强制关闭 compaction、cacheWarming 与 provider retry）。
+ */
+export function createHarnessSettingsManager(
+  retrySettings?: HarnessRetrySettingsOverride,
+  allowProviderRetryForTest = false,
+): SettingsManager {
+  const providerMaxRetries =
+    allowProviderRetryForTest === true ? (retrySettings?.provider?.maxRetries ?? 0) : 0;
+
+  return SettingsManager.inMemory(
+    {
+      compaction: { enabled: false },
+      cacheWarming: 'off',
+      retry: {
+        enabled: retrySettings?.enabled ?? true,
+        maxRetries: retrySettings?.maxRetries ?? LLM_RETRY_DELAYS_MS.length,
+        baseDelayMs: retrySettings?.baseDelayMs ?? LLM_RETRY_DELAYS_MS[0],
+        ...(retrySettings?.maxAgentDelayMs !== undefined
+          ? { maxAgentDelayMs: retrySettings.maxAgentDelayMs }
+          : {}),
+        provider: {
+          ...(retrySettings?.provider?.timeoutMs !== undefined
+            ? { timeoutMs: retrySettings.provider.timeoutMs }
+            : {}),
+          ...(retrySettings?.provider?.maxRetryDelayMs !== undefined
+            ? { maxRetryDelayMs: retrySettings.provider.maxRetryDelayMs }
+            : {}),
+          maxRetries: providerMaxRetries,
+        },
+      },
+    },
+    { projectTrusted: false },
+  );
+}
+
+type JsonParseResult =
+  | { readonly ok: true; readonly value: unknown }
+  | { readonly ok: false; readonly error: string };
+
+function tryParseJson(text: string): JsonParseResult {
+  try {
+    return { ok: true, value: JSON.parse(text) as unknown };
+  } catch (error) {
+    return { ok: false, error: error instanceof Error ? error.message : String(error) };
+  }
+}
+
+function parseJsonObjectText(text: string): JsonParseResult {
+  const direct = tryParseJson(text);
+  if (direct.ok) return direct;
+  const start = text.indexOf('{');
+  const end = text.lastIndexOf('}');
+  if (start === -1 || end <= start) return direct;
+  return tryParseJson(text.slice(start, end + 1));
+}
+
+function assistantTextOf(message: AssistantMessage): string {
+  return message.content
+    .flatMap((block) => (block.type === 'text' ? [block.text] : []))
+    .join('')
+    .trim();
+}
+
+function validateStructuredMessage<T>(
+  message: AssistantMessage,
+  schema: z.ZodType<T>,
+): { readonly ok: true; readonly data: T } | { readonly ok: false; readonly error: string } {
+  const text = assistantTextOf(message);
+  if (text.length === 0) {
+    return { ok: false, error: '模型未返回任何文本内容' };
+  }
+  const parsedJson = parseJsonObjectText(text);
+  if (!parsedJson.ok) {
+    return { ok: false, error: `输出不是合法 JSON：${parsedJson.error}` };
+  }
+  const validated = schema.safeParse(parsedJson.value);
+  if (!validated.success) {
+    return { ok: false, error: `JSON 未通过 schema 校验：${validated.error.message}` };
+  }
+  return { ok: true, data: validated.data };
+}
+
+function findLatestAssistantMessage(
+  messages: readonly { role: string }[],
+): AssistantMessage | undefined {
+  for (let index = messages.length - 1; index >= 0; index -= 1) {
+    const candidate = messages[index];
+    if (candidate !== undefined && candidate.role === 'assistant') {
+      return candidate as AssistantMessage;
+    }
+  }
+  return undefined;
+}
+
+/**
+ * 运行单节点 Pi AgentSession 结构化输出回合（含预算阶梯、请求级预扣与至多 3 次显式 Schema 纠错）。
+ */
+export async function runHarnessStructuredTurn<T>(
+  options: HarnessStructuredTurnOptions<T>,
+): Promise<NodeOutput<T>> {
+  const { node, blackboard, ledger, clock, schema } = options;
+  const startedMs = clock.now();
+  const round = options.round ?? FIRST_ROUND;
+  const runId = options.runId ?? randomUUID();
+  const cwd = options.cwd ?? blackboard.taskDir;
+
+  const usage = (): NodeOutput<T>['usage'] => ledger.usageOf(node, clock.now() - startedMs);
+
+  if (ledger.hasNodeOverrun(node)) {
+    return {
+      node,
+      status: 'failed',
+      usage: usage(),
+      gaps: ['节点已发生预算超支（overrun）：拒绝发起新的模型请求'],
+    };
+  }
+
+  const initialBudgetStatus = evaluateBudget(ledger.usedOf(node), ledger.limitOf(node));
+  const ladder = applyBudgetLadder({
+    status: initialBudgetStatus,
+    tier: options.tier,
+    prompt: options.prompt,
+    scopeSize: options.scopeSize,
+  });
+
+  const degradationGaps: string[] =
+    ladder.steps.length === 0
+      ? []
+      : [
+          `预算水位 ${(initialBudgetStatus.ratio * 100).toFixed(0)}%（${initialBudgetStatus.level}）`,
+          ...ladder.steps.map(describeDegradation),
+        ];
+  let degradedByBudget = ladder.steps.length > 0;
+
+  const envelope = (
+    status: 'ok' | 'degraded' | 'failed',
+    data?: T,
+    extraGaps: readonly string[] = [],
+  ): NodeOutput<T> => {
+    const mergedGaps = [...degradationGaps, ...extraGaps];
+    return {
+      node,
+      status,
+      ...(data === undefined ? {} : { data }),
+      usage: usage(),
+      ...(mergedGaps.length > 0 ? { gaps: mergedGaps } : {}),
+    };
+  };
+
+  if (ladder.finish) {
+    return envelope('failed', undefined, ['预算已耗尽：本次未发起模型调用']);
+  }
+
+  const binding =
+    options.runtimeBinding ?? (await options.provider.createHarnessRuntime?.({ node }));
+  if (binding === undefined) {
+    throw new Error(`Provider "${options.provider.name}" 未配置 createHarnessRuntime 绑定`);
+  }
+
+  const fullSystemPrompt = buildStructuredSystemPrompt(options.system, schema);
+  const settingsManager = createHarnessSettingsManager(
+    options.retrySettings,
+    options.allowProviderRetryForTest ?? false,
+  );
+
+  const resourceLoader = new DefaultResourceLoader({
+    cwd,
+    agentDir: cwd,
+    settingsManager,
+    noExtensions: true,
+    noSkills: true,
+    noPromptTemplates: true,
+    noThemes: true,
+    noContextFiles: true,
+    systemPromptOverride: () => fullSystemPrompt,
+    appendSystemPromptOverride: () => [],
+    extensionFactories: [
+      (pi) => {
+        pi.on('before_agent_start', () => ({ systemPrompt: fullSystemPrompt }));
+      },
+    ],
+  });
+  await resourceLoader.reload();
+
+  const { sessionDir, sessionFile } = blackboard.sessionFileFor(node, round, runId);
+  const sessionManager = SessionManager.open(sessionFile, sessionDir, cwd);
+  const initialSelection = binding.getModelForTier(ladder.tier);
+
+  const { session } = await createAgentSession({
+    cwd,
+    modelRuntime: binding.modelRuntime,
+    model: initialSelection.model,
+    thinkingLevel: initialSelection.thinkingLevel,
+    noTools: 'all',
+    tools: [],
+    resourceLoader,
+    settingsManager,
+    sessionManager,
+  });
+
+  const retryGaps: string[] = [];
+  let budgetRejection: BudgetExceededError | undefined;
+  let currentRequestId = `${runId}-turn-1`;
+
+  const unsubscribe = session.subscribe((event) => {
+    if (event.type === 'auto_retry_start') {
+      retryGaps.push(
+        `模型调用失败（${event.errorMessage}）：${event.delayMs}ms 后第 ${event.attempt} 次重试`,
+      );
+    }
+  });
+
+  session.agent.streamFunction = wrapAgentStreamWithBudget(session.agent.streamFunction, {
+    ledger,
+    clock,
+    node,
+    runId,
+    getRequestId: () => currentRequestId,
+    deadlineMs: options.deadlineMs,
+    minOutputTokens: options.minOutputTokens,
+    requestedMaxOutputTokens:
+      options.requestedMaxOutputTokens ?? DEFAULT_STRUCTURED_MAX_OUTPUT_TOKENS,
+    onBudgetRejected: (err) => {
+      budgetRejection = err;
+    },
+    onAttemptComplete: options.onAttemptComplete,
+  });
+
+  try {
+    await session.bindExtensions({});
+
+    let lastValidationError = '';
+
+    for (let attempt = 1; attempt <= HARNESS_SELF_CORRECT_MAX; attempt += 1) {
+      currentRequestId = `${runId}-turn-${attempt}`;
+
+      if (attempt > 1) {
+        if (ledger.hasNodeOverrun(node)) {
+          return envelope('failed', undefined, [
+            ...retryGaps,
+            '模型实际耗用超出预扣额度（overrun）：终止后续纠错重试',
+          ]);
+        }
+
+        const midBudget = evaluateBudget(ledger.usedOf(node), ledger.limitOf(node));
+        if (midBudget.level === 'exceeded') {
+          return envelope('failed', undefined, [
+            ...retryGaps,
+            describeDegradation('immediate-finish'),
+            `预算在纠错前已耗尽（${midBudget.dimension ?? 'tokens'}）`,
+          ]);
+        }
+        if (midBudget.level === 'warning' && !degradedByBudget) {
+          degradedByBudget = true;
+          degradationGaps.push(
+            `预算水位 ${(midBudget.ratio * 100).toFixed(0)}%（warning）`,
+            describeDegradation('model-downgrade'),
+          );
+          const cheapSelection = binding.getModelForTier('cheap');
+          await session.setModel(cheapSelection.model);
+          session.setThinkingLevel(cheapSelection.thinkingLevel);
+        }
+      }
+
+      if (attempt === HARNESS_SELF_CORRECT_MAX && !degradedByBudget) {
+        const strongSelection = binding.getModelForTier('strong');
+        if (
+          session.model?.provider !== strongSelection.model.provider ||
+          session.model?.id !== strongSelection.model.id
+        ) {
+          await session.setModel(strongSelection.model);
+        }
+        if (session.thinkingLevel !== strongSelection.thinkingLevel) {
+          session.setThinkingLevel(strongSelection.thinkingLevel);
+        }
+      }
+
+      const promptText =
+        attempt === 1
+          ? ladder.prompt
+          : `上一次输出未通过校验：${lastValidationError}\n请修正后重新输出，只输出一个 JSON 对象。`;
+
+      await session.prompt(promptText, { expandPromptTemplates: false });
+
+      if (budgetRejection !== undefined) {
+        return envelope('failed', undefined, [
+          ...retryGaps,
+          describeDegradation('immediate-finish'),
+          `预算耗尽（${budgetRejection.dimension}，上限 ${budgetRejection.limit}）`,
+        ]);
+      }
+
+      const lastAssistant = findLatestAssistantMessage(session.messages);
+      if (lastAssistant === undefined) {
+        return envelope('failed', undefined, [...retryGaps, '模型会话未产生响应消息']);
+      }
+
+      if (lastAssistant.stopReason === 'error' || lastAssistant.stopReason === 'aborted') {
+        return envelope('failed', undefined, [
+          ...retryGaps,
+          `模型调用失败（${lastAssistant.stopReason}）：${lastAssistant.errorMessage ?? '未知错误'}`,
+        ]);
+      }
+
+      const validation = validateStructuredMessage(lastAssistant, schema);
+      if (validation.ok) {
+        return envelope(degradedByBudget ? 'degraded' : 'ok', validation.data);
+      }
+
+      lastValidationError = validation.error;
+    }
+
+    return envelope('failed', undefined, [
+      ...retryGaps,
+      `LLM 输出连续 ${HARNESS_SELF_CORRECT_MAX} 次未通过 schema 校验（最后一次：${lastValidationError}）`,
+    ]);
+  } finally {
+    unsubscribe();
+    session.dispose();
+  }
+}

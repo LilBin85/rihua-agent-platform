@@ -23,10 +23,17 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { LEDGER_FILE } from './core/constants.js';
+import type { z } from 'zod';
+import { LEDGER_FILE, REQUESTS_FILE } from './core/constants.js';
 import { hitRateOf, listTasks } from './core/inspect.js';
+import { projectTaskAccounting } from './core/ledger.js';
 import { readSessionTurns } from './core/session.js';
-import { LedgerLineSchema, type LedgerLine } from './core/types.js';
+import {
+  LedgerLineSchema,
+  RequestJournalEntrySchema,
+  type LedgerLine,
+  type RequestJournalEntry,
+} from './core/types.js';
 
 /** 全局视图默认展示的最贵任务数（R-SIM-02：不做配置开关）。 */
 export const TOP_N = 5;
@@ -47,6 +54,14 @@ export interface UsageStats {
   avgLatencyMs: number;
   /** 账本坏行数（半截写入不静默）。 */
   skippedLines: number;
+  /** M7-1 分栏：预算水位占用 tokens（含在途预扣与已派发失败保守占用；旧无预扣失败行计 0）。 */
+  budgetTokens: number;
+  /** M7-1 分栏：缺失可靠实际用量时的保守估算成本累加。 */
+  estimatedCostCNY: number;
+  /** M7-1 分栏：以保守预算估算结算或在途派发中的调用次数。 */
+  usageEstimatedCalls: number;
+  /** M7-1 分栏：是否发生过实际耗用 token 超过预扣 budgetTokens。 */
+  overrun: boolean;
 }
 
 /** 一条账本行的成本（供全局 Top N 排序用）。 */
@@ -69,56 +84,74 @@ const emptyStats = (): UsageStats => ({
   totalLatencyMs: 0,
   avgLatencyMs: 0,
   skippedLines: 0,
+  budgetTokens: 0,
+  estimatedCostCNY: 0,
+  usageEstimatedCalls: 0,
+  overrun: false,
 });
 
-/** 读一份 ledger.jsonl：坏行跳过并计数（与 core/inspect 同一容错口径）。 */
-function readLedger(taskDir: string): { lines: LedgerLine[]; skipped: number } {
-  const file = path.join(taskDir, LEDGER_FILE);
-  if (!fs.existsSync(file)) return { lines: [], skipped: 0 };
-  const lines: LedgerLine[] = [];
+/** 读一份 JSONL：坏行跳过并计数（与 core/inspect 同一容错口径）。 */
+function readJsonlSafely<T>(file: string, schema: z.ZodType<T>): { rows: T[]; skipped: number } {
+  if (!fs.existsSync(file)) return { rows: [], skipped: 0 };
+  const rows: T[] = [];
   let skipped = 0;
   for (const line of fs.readFileSync(file, 'utf8').split('\n')) {
     if (line.trim().length === 0) continue;
     try {
-      const parsed = LedgerLineSchema.safeParse(JSON.parse(line));
-      if (parsed.success) lines.push(parsed.data);
+      const parsed = schema.safeParse(JSON.parse(line));
+      if (parsed.success && parsed.data !== undefined) rows.push(parsed.data);
       else skipped += 1;
     } catch {
       skipped += 1;
     }
   }
-  return { lines, skipped };
+  return { rows, skipped };
 }
 
-/** 纯聚合：把多行账本折成一份 UsageStats（无 IO，便于单测）。 */
-export function aggregateLines(lines: readonly LedgerLine[], skippedLines = 0): UsageStats {
+/** 纯聚合：复用 core/ledger 的单一投影函数把账本与可选请求预扣日志折成 UsageStats（无 IO，便于单测）。 */
+export function aggregateLines(
+  lines: readonly LedgerLine[],
+  skippedLines = 0,
+  journalEntries: readonly RequestJournalEntry[] = [],
+): UsageStats {
   const stats = emptyStats();
   stats.skippedLines = skippedLines;
-  for (const line of lines) {
-    const inputTokens = line.inputTokens ?? 0;
-    const outputTokens = line.outputTokens ?? 0;
-    const cacheRead = line.cacheRead ?? 0;
-    stats.inputTokens += inputTokens;
-    stats.outputTokens += outputTokens;
-    stats.cacheRead += cacheRead;
-    stats.totalTokens += line.tokens;
-    stats.costCNY += line.costCNY;
-    stats.totalLatencyMs += line.latencyMs;
-    if (line.type === 'tool') stats.toolCalls += 1;
-    else stats.llmCalls += 1;
+
+  let projection;
+  try {
+    projection = projectTaskAccounting(lines, journalEntries);
+  } catch {
+    projection = projectTaskAccounting(lines, []);
+    stats.skippedLines += 1;
   }
+
+  const g = projection.global;
+  stats.llmCalls = g.llmCalls;
+  stats.toolCalls = g.toolCalls;
+  stats.inputTokens = g.inputTokens;
+  stats.outputTokens = g.outputTokens;
+  stats.totalTokens = g.tokens;
+  stats.costCNY = g.costCNY;
+  stats.cacheRead = g.cacheRead;
+  stats.totalLatencyMs = g.totalLatencyMs;
+  stats.budgetTokens = g.budgetTokens;
+  stats.estimatedCostCNY = g.estimatedCostCNY;
+  stats.usageEstimatedCalls = g.usageEstimatedCalls;
+  stats.overrun = g.overrun;
+
   const calls = stats.llmCalls + stats.toolCalls;
   stats.avgLatencyMs = calls > 0 ? Math.round(stats.totalLatencyMs / calls) : 0;
   stats.cacheHitRate = hitRateOf(stats.inputTokens, stats.cacheRead);
   return stats;
 }
 
-/** 单次问答：一个 taskId 的账本聚合。任务目录或其账本不存在时返回 null。 */
+/** 单次问答：一个 taskId 的账本与请求日志统一投影聚合。任务目录不存在时返回 null。 */
 export function taskUsage(rootDir: string, taskId: string): UsageStats | null {
   const taskDir = path.join(rootDir, taskId);
   if (!fs.existsSync(taskDir) || !fs.statSync(taskDir).isDirectory()) return null;
-  const { lines, skipped } = readLedger(taskDir);
-  const stats = aggregateLines(lines, skipped);
+  const ledger = readJsonlSafely(path.join(taskDir, LEDGER_FILE), LedgerLineSchema);
+  const requests = readJsonlSafely(path.join(taskDir, REQUESTS_FILE), RequestJournalEntrySchema);
+  const stats = aggregateLines(ledger.rows, ledger.skipped + requests.skipped, requests.rows);
   stats.taskIds = [taskId];
   return stats;
 }
@@ -134,6 +167,10 @@ function mergeInto(target: UsageStats, source: UsageStats): void {
   target.cacheRead += source.cacheRead;
   target.totalLatencyMs += source.totalLatencyMs;
   target.skippedLines += source.skippedLines;
+  target.budgetTokens += source.budgetTokens;
+  target.estimatedCostCNY += source.estimatedCostCNY;
+  target.usageEstimatedCalls += source.usageEstimatedCalls;
+  target.overrun = target.overrun || source.overrun;
 }
 
 /** 重算派生字段（合并后必须调用一次）。 */
@@ -237,11 +274,15 @@ export function renderStats(title: string, stats: UsageStats): string {
     ['输入 tokens', formatInt(stats.inputTokens)],
     ['输出 tokens', formatInt(stats.outputTokens)],
     ['合计 tokens', formatInt(stats.totalTokens)],
+    ['预算占用 tokens', formatInt(stats.budgetTokens)],
     ['成本', formatCny(stats.costCNY)],
+    ['估算成本（未确认）', formatCny(stats.estimatedCostCNY)],
+    ['估算调用数', formatInt(stats.usageEstimatedCalls)],
     ['平均延迟 / 总延迟', `${formatMs(stats.avgLatencyMs)} / ${formatMs(stats.totalLatencyMs)}`],
     ['cacheRead', formatInt(stats.cacheRead)],
     ['缓存命中率', formatHitRate(stats)],
   ];
+  if (stats.overrun) rows.push(['预算超额（overrun）', '是']);
   if (stats.skippedLines > 0) rows.push(['账本坏行（已跳过）', formatInt(stats.skippedLines)]);
   return [title, twoColumnTable(rows)].join('\n');
 }

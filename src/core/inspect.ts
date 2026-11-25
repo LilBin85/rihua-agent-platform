@@ -1,9 +1,22 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import type { z } from 'zod';
-import { EVENTS_FILE, GLOBAL_BUDGET, LEDGER_FILE, STATE_FILE, type Budget } from './constants.js';
-import type { LedgerLine, PlatformEvent, TaskState } from './types.js';
-import { EventSchema, LedgerLineSchema, TaskStateSchema } from './types.js';
+import {
+  EVENTS_FILE,
+  GLOBAL_BUDGET,
+  LEDGER_FILE,
+  REQUESTS_FILE,
+  STATE_FILE,
+  type Budget,
+} from './constants.js';
+import { projectTaskAccounting } from './ledger.js';
+import type { LedgerLine, PlatformEvent, RequestJournalEntry, TaskState } from './types.js';
+import {
+  EventSchema,
+  LedgerLineSchema,
+  RequestJournalEntrySchema,
+  TaskStateSchema,
+} from './types.js';
 
 /**
  * 任务产物只读读模型（M5-1/M5-5）：面板与测试共用，纯读、无业务词、无写操作。
@@ -47,6 +60,14 @@ export interface NodeUsage {
   cacheHitRate: number | null;
   /** 该节点预算上限；旧任务没有 budget.json 形态的预算表时为 null。 */
   limit: Budget | null;
+  /** M7-1 分栏：预算水位核算占用 tokens（含在途预扣与已派发失败保守占用；旧无预扣失败行计 0）。 */
+  budgetTokens: number;
+  /** M7-1 分栏：缺失可靠实际用量时的保守估算成本累加。 */
+  estimatedCostCNY: number;
+  /** M7-1 分栏：按保守预算估算结算或在途派发中的调用次数。 */
+  usageEstimatedCalls: number;
+  /** M7-1 分栏：是否发生过实际耗用 token 超过预扣 budgetTokens。 */
+  overrun: boolean;
 }
 
 /** 缓存命中率：无数据返回 null，调用方据此显示「无数据」，禁止把 0 当结论（R-ERR-03）。 */
@@ -94,6 +115,10 @@ export interface TaskSnapshot {
     outputTokens: number;
     cacheRead: number;
     cacheHitRate: number | null;
+    budgetTokens: number;
+    estimatedCostCNY: number;
+    usageEstimatedCalls: number;
+    overrun: boolean;
   };
   nodes: NodeView[];
   artifacts: ArtifactRef[];
@@ -177,21 +202,25 @@ export function listTasks(rootDir: string): TaskSummary[] {
   return tasks.sort((a, b) => b.updatedAt.localeCompare(a.updatedAt));
 }
 
-function aggregateUsage(ledger: readonly LedgerLine[], budgets: Record<string, Budget> | undefined): {
+function aggregateUsage(
+  ledger: readonly LedgerLine[],
+  journal: readonly RequestJournalEntry[],
+  budgets: Record<string, Budget> | undefined,
+): {
   usage: NodeUsage[];
   globalUsage: TaskSnapshot['globalUsage'];
+  journalMalformed: number;
 } {
+  let projection;
+  let journalMalformed = 0;
+  try {
+    projection = projectTaskAccounting(ledger, journal);
+  } catch {
+    projection = projectTaskAccounting(ledger, []);
+    journalMalformed = 1;
+  }
+
   const perNode = new Map<string, NodeUsage>();
-  const global = {
-    tokens: 0,
-    costCNY: 0,
-    toolCalls: 0,
-    llmCalls: 0,
-    inputTokens: 0,
-    outputTokens: 0,
-    cacheRead: 0,
-    cacheHitRate: null as number | null,
-  };
   const blankNode = (node: string, limit: Budget | null): NodeUsage => ({
     node,
     tokens: 0,
@@ -203,39 +232,52 @@ function aggregateUsage(ledger: readonly LedgerLine[], budgets: Record<string, B
     cacheRead: 0,
     cacheHitRate: null,
     limit,
+    budgetTokens: 0,
+    estimatedCostCNY: 0,
+    usageEstimatedCalls: 0,
+    overrun: false,
   });
-  for (const line of ledger) {
-    const current = perNode.get(line.node) ?? blankNode(line.node, budgets?.[line.node] ?? null);
-    const inputTokens = line.inputTokens ?? 0;
-    const outputTokens = line.outputTokens ?? 0;
-    const cacheRead = line.cacheRead ?? 0;
-    current.tokens += line.tokens;
-    current.costCNY += line.costCNY;
-    current.inputTokens += inputTokens;
-    current.outputTokens += outputTokens;
-    current.cacheRead += cacheRead;
-    if (line.type === 'tool') current.toolCalls += 1;
-    else current.llmCalls += 1;
-    perNode.set(line.node, current);
 
-    global.tokens += line.tokens;
-    global.costCNY += line.costCNY;
-    global.inputTokens += inputTokens;
-    global.outputTokens += outputTokens;
-    global.cacheRead += cacheRead;
-    if (line.type === 'tool') global.toolCalls += 1;
-    else global.llmCalls += 1;
+  for (const [node, acc] of projection.perNode.entries()) {
+    perNode.set(node, {
+      node,
+      tokens: acc.tokens,
+      costCNY: acc.costCNY,
+      toolCalls: acc.toolCalls,
+      llmCalls: acc.llmCalls,
+      inputTokens: acc.inputTokens,
+      outputTokens: acc.outputTokens,
+      cacheRead: acc.cacheRead,
+      cacheHitRate: hitRateOf(acc.inputTokens, acc.cacheRead),
+      limit: budgets?.[node] ?? null,
+      budgetTokens: acc.budgetTokens,
+      estimatedCostCNY: acc.estimatedCostCNY,
+      usageEstimatedCalls: acc.usageEstimatedCalls,
+      overrun: acc.overrun,
+    });
   }
-  // 命中率在聚合完成后算一次，避免逐行平均（逐行平均会被小额调用稀释）
-  for (const node of perNode.values()) {
-    node.cacheHitRate = hitRateOf(node.inputTokens, node.cacheRead);
-  }
-  global.cacheHitRate = hitRateOf(global.inputTokens, global.cacheRead);
 
   for (const [node, limit] of Object.entries(budgets ?? {})) {
     if (!perNode.has(node)) perNode.set(node, blankNode(node, limit));
   }
-  return { usage: [...perNode.values()], globalUsage: global };
+
+  const g = projection.global;
+  const globalUsage: TaskSnapshot['globalUsage'] = {
+    tokens: g.tokens,
+    costCNY: g.costCNY,
+    toolCalls: g.toolCalls,
+    llmCalls: g.llmCalls,
+    inputTokens: g.inputTokens,
+    outputTokens: g.outputTokens,
+    cacheRead: g.cacheRead,
+    cacheHitRate: hitRateOf(g.inputTokens, g.cacheRead),
+    budgetTokens: g.budgetTokens,
+    estimatedCostCNY: g.estimatedCostCNY,
+    usageEstimatedCalls: g.usageEstimatedCalls,
+    overrun: g.overrun,
+  };
+
+  return { usage: [...perNode.values()], globalUsage, journalMalformed };
 }
 
 function artifactRefs(taskDir: string, task: TaskState): ArtifactRef[] {
@@ -259,13 +301,21 @@ export function readTaskSnapshot(rootDir: string, taskId: string): TaskSnapshot 
 
   const events = readJsonLines<PlatformEvent>(path.join(taskDir, EVENTS_FILE), EventSchema);
   const ledger = readJsonLines<LedgerLine>(path.join(taskDir, LEDGER_FILE), LedgerLineSchema);
+  const requests = readJsonLines<RequestJournalEntry>(
+    path.join(taskDir, REQUESTS_FILE),
+    RequestJournalEntrySchema,
+  );
   const budgets = task.budgets;
-  const { usage, globalUsage } = aggregateUsage(ledger.rows, budgets);
+  const { usage, globalUsage, journalMalformed } = aggregateUsage(
+    ledger.rows,
+    requests.rows,
+    budgets,
+  );
 
   return {
     ...summarize(task),
     events: events.rows,
-    skippedLines: events.skipped + ledger.skipped,
+    skippedLines: events.skipped + ledger.skipped + requests.skipped + journalMalformed,
     globalBudget: GLOBAL_BUDGET,
     usage,
     globalUsage,

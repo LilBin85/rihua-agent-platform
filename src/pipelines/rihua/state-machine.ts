@@ -1,6 +1,7 @@
 import type { z } from 'zod';
 import { type Clock, Blackboard, systemClock } from '../../core/blackboard.js';
 import { evaluateBudget, resolveBudgets } from '../../core/budget-guard.js';
+import { ClarificationSchema } from '../../core/clarify.js';
 import {
   FIRST_ROUND,
   GLOBAL_BUDGET,
@@ -10,14 +11,17 @@ import {
   PLAN_FILE,
   RIHUA_LAYOUT,
   nodeOutputFile,
+  type Budget,
 } from './constants.js';
 import { Ledger } from '../../core/ledger.js';
 import { finalizeTask } from './nodes/finalize.js';
 import type { MemoryWriter } from './memory/writer.js';
 import { MEMORY_RESULT_FILE } from './constants.js';
 import {
+  BudgetSchema,
   CriticOutputSchema,
   ResearchPlanSchema,
+  RiHuaNodeNameSchema,
   isClarification,
   type Guards,
   type NodeName,
@@ -127,6 +131,154 @@ function mergeOutcome(current: TaskState, output: NodeOutput<unknown> | undefine
   };
 }
 
+function cloneDefaultBudgets(): Record<NodeName, Budget> {
+  return structuredClone(NODE_BUDGETS);
+}
+
+/**
+ * 校验持久化在 state.json 中的节点预算表：
+ * 必须覆盖 rihua 全部节点，每个维度为非负整数且不得超出 GLOBAL_BUDGET 硬上限（R-BUD-06）。
+ */
+function validatePersistedBudgets(
+  budgets: TaskState['budgets'],
+  requirePresent: boolean,
+): Record<NodeName, Budget> | undefined {
+  if (budgets === undefined) {
+    if (requirePresent) {
+      throw new Error('预算状态损坏：budgetPolicyVersion=2 但 state.json 缺失 budgets');
+    }
+    return undefined;
+  }
+
+  const validated: Record<NodeName, Budget> = {};
+  for (const nodeName of RiHuaNodeNameSchema.options) {
+    if (!Object.hasOwn(budgets, nodeName)) {
+      throw new Error(`预算状态损坏：state.budgets 缺少节点 ${nodeName}`);
+    }
+    const parsed = BudgetSchema.safeParse(budgets[nodeName]);
+    if (!parsed.success) {
+      throw new Error(`预算状态损坏：节点 ${nodeName} 预算结构非法（${parsed.error.message}）`);
+    }
+    const item = parsed.data;
+    if (
+      item.tokens > GLOBAL_BUDGET.tokens ||
+      item.toolCalls > GLOBAL_BUDGET.toolCalls ||
+      item.llmCalls > GLOBAL_BUDGET.llmCalls ||
+      item.wallclockMs > GLOBAL_BUDGET.wallclockMs
+    ) {
+      throw new Error(`预算状态损坏：节点 ${nodeName} 预算超出 GLOBAL_BUDGET 硬上限`);
+    }
+    validated[nodeName] = { ...item };
+  }
+  return validated;
+}
+
+/**
+ * M7-1 §8.4 预算策略决议与旧任务迁移（S1–S8）：
+ * - 新任务初始化为 budgetPolicyVersion=2 + NODE_BUDGETS；
+ * - v2 续跑只认已持久化且校验合法的 state.budgets，忽略 plan.json 或外部覆盖；
+ * - 无版本旧任务按历史真实语义迁移并升级为 v2，缺文件或损坏一律显式报错。
+ */
+function resolveTaskBudgetPolicy(
+  blackboard: Blackboard,
+  options: RunResearchOptions,
+): { state: TaskState; budgets: Record<NodeName, Budget> } {
+  let loaded: TaskState | null;
+  try {
+    loaded = blackboard.loadState();
+  } catch (error) {
+    const message = error instanceof Error ? error.message : String(error);
+    throw new Error(`预算状态加载或校验失败（state.json 损坏）：${message}`, { cause: error });
+  }
+
+  // S1：新建任务 -> 锁死 NODE_BUDGETS + budgetPolicyVersion=2
+  if (loaded === null) {
+    const initialized = blackboard.initState(options.taskId, {
+      pipeline: 'rihua',
+      input: options.topic,
+      ...(options.sessionId === undefined ? {} : { sessionId: options.sessionId }),
+      ...(options.turn === undefined ? {} : { turn: options.turn }),
+    });
+    const budgets = cloneDefaultBudgets();
+    const withRound: TaskState = { ...initialized, round: FIRST_ROUND };
+    blackboard.saveState(withRound);
+    const saved = blackboard.saveBudgetPolicy(budgets, 2);
+    return { state: saved, budgets };
+  }
+
+  let state = loaded;
+
+  // S2 / S3：v2 续跑 -> 严格校验并只信任 state.json.budgets
+  if (state.budgetPolicyVersion === 2) {
+    const budgets = validatePersistedBudgets(state.budgets, true)!;
+    if (state.round === undefined) {
+      state = { ...state, round: FIRST_ROUND };
+      blackboard.saveState(state);
+    }
+    return { state, budgets };
+  }
+
+  // S4：旧任务若已有 state.budgets 快照，其结构本身不得损坏
+  validatePersistedBudgets(state.budgets, false);
+
+  const rawPlan = blackboard.readFile('plan', PLAN_FILE);
+  if (rawPlan === null) {
+    // S5：正常初始未产出 Plan（INIT 或 PLANNING 且无 plan checkpoint） -> 采用 NODE_BUDGETS
+    const isInitialPrePlan =
+      (state.state === 'INIT' || state.state === 'PLANNING') &&
+      state.checkpoints.plan === undefined;
+    if (!isInitialPrePlan) {
+      throw new Error(
+        `预算策略迁移失败：旧任务（state=${state.state}）已离开初始态或已标记 plan checkpoint，但缺失 ${PLAN_FILE}`,
+      );
+    }
+    const budgets = cloneDefaultBudgets();
+    if (state.round === undefined) {
+      state = { ...state, round: FIRST_ROUND };
+      blackboard.saveState(state);
+    }
+    state = blackboard.saveBudgetPolicy(budgets, 2);
+    return { state, budgets };
+  }
+
+  let parsedJson: unknown;
+  try {
+    parsedJson = JSON.parse(rawPlan) as unknown;
+  } catch (error) {
+    const message = error instanceof Error ? error.message : String(error);
+    throw new Error(`预算策略迁移失败：旧任务 ${PLAN_FILE} JSON 损坏（${message}）`, { cause: error });
+  }
+
+  // S7：旧任务处于澄清态且 plan.json 为合法 Clarification
+  if (
+    (state.state === 'CLARIFYING' || state.state === 'PLANNING') &&
+    ClarificationSchema.safeParse(parsedJson).success
+  ) {
+    const budgets = cloneDefaultBudgets();
+    if (state.round === undefined) {
+      state = { ...state, round: FIRST_ROUND };
+      blackboard.saveState(state);
+    }
+    state = blackboard.saveBudgetPolicy(budgets, 2);
+    return { state, budgets };
+  }
+
+  // S6 / S8：校验持久化 ResearchPlanSchema，以 resolveBudgets(plan.budget, NODE_BUDGETS) 迁移并钳制
+  const planParsed = ResearchPlanSchema.safeParse(parsedJson);
+  if (!planParsed.success) {
+    throw new Error(
+      `预算策略迁移失败：旧任务 ${PLAN_FILE} 不符合契约（${planParsed.error.message}）`,
+    );
+  }
+  const effectiveBudgets = resolveBudgets(planParsed.data.budget, NODE_BUDGETS);
+  if (state.round === undefined) {
+    state = { ...state, round: FIRST_ROUND };
+    blackboard.saveState(state);
+  }
+  state = blackboard.saveBudgetPolicy(effectiveBudgets, 2);
+  return { state, budgets: effectiveBudgets };
+}
+
 /**
  * 编排器：确定性控制流归这里，节点只负责自己那一步（第一性原理 #1）。
  * 四条守卫按架构 §4.4：status / budget / schema / wallclock。
@@ -135,26 +287,11 @@ function mergeOutcome(current: TaskState, output: NodeOutput<unknown> | undefine
 export async function runResearch(options: RunResearchOptions): Promise<TaskState> {
   const clock = options.clock ?? systemClock;
   const blackboard = Blackboard.open(options.rootDir, options.taskId, RIHUA_LAYOUT, clock);
-  const ledger = new Ledger(blackboard, clock, NODE_BUDGETS);
+  const resolvedPolicy = resolveTaskBudgetPolicy(blackboard, options);
+  const ledger = new Ledger(blackboard, clock, resolvedPolicy.budgets);
   const nodesByName = new Map(options.nodes.map((node) => [node.name, node]));
 
-  let state =
-    blackboard.loadState() ??
-    blackboard.initState(options.taskId, {
-      pipeline: 'rihua',
-      input: options.topic,
-      ...(options.sessionId === undefined ? {} : { sessionId: options.sessionId }),
-      ...(options.turn === undefined ? {} : { turn: options.turn }),
-    });
-  // M5-1：预算表随任务落盘一次，面板据此显示"预算余量"（幂等，旧任务缺失时补写）
-  if (state.budgets === undefined) {
-    blackboard.saveBudgets(NODE_BUDGETS);
-    state = blackboard.loadState() ?? state;
-  }
-  if (state.round === undefined) {
-    state = { ...state, round: FIRST_ROUND };
-    blackboard.saveState(state);
-  }
+  let state = resolvedPolicy.state;
   if (TERMINAL_STATES.has(state.state)) return await finalizeMemoryIfNeeded(state);
 
   const deadlineMs = Date.parse(state.startedAt) + GLOBAL_BUDGET.wallclockMs;
@@ -313,12 +450,6 @@ export async function runResearch(options: RunResearchOptions): Promise<TaskStat
     if (definition === undefined) {
       throw new Error(`节点未装配：${step.node}`);
     }
-
-    // M2-7：plan.json 产出后刷新节点预算（覆盖已被钳制到全局上限内，R-BUD-06）
-    const refreshPlan = ResearchPlanSchema.safeParse(blackboard.readJsonOf('plan', PLAN_FILE));
-    ledger.updateBudgets(
-      resolveBudgets(refreshPlan.success ? refreshPlan.data.budget : undefined, NODE_BUDGETS),
-    );
 
     // 守卫 2：预算水位（80% 预警 / 100% 触发降级阶梯，R-BUD-05；不再直接 FAILED）
     const budgetStatus = evaluateBudget(ledger.usedOf(step.node), ledger.limitOf(step.node));

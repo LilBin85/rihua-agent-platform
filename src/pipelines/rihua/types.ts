@@ -18,6 +18,8 @@ export {
   BudgetSchema,
   PlanBudgetSchema,
   LedgerLineSchema,
+  RequestJournalBaseSchema,
+  RequestJournalEntrySchema,
   StateNameSchema,
   IssueSeveritySchema,
   ReviewIssueSchema,
@@ -37,6 +39,9 @@ export type {
   BudgetValue,
   PlanBudget,
   LedgerLine,
+  RequestJournalBase,
+  RequestJournalEntry,
+  HarnessRuntimeBinding,
   StateName,
   ReviewIssue,
   TaskState,
@@ -95,6 +100,9 @@ export const PriorFindingSchema = z.object({
 });
 export type PriorFinding = z.infer<typeof PriorFindingSchema>;
 
+export const PLAN_TARGET_REVIEW_MIN = 100;
+export const PLAN_TARGET_REVIEW_MAX = 300;
+
 export const ResearchPlanSchema = z.object({
   topic: z.string().min(1),
   scope: ResearchScopeSchema,
@@ -109,7 +117,25 @@ export const ResearchPlanSchema = z.object({
 export type ResearchPlan = z.infer<typeof ResearchPlanSchema>;
 
 /**
- * M5-2：PLANNING 节点的两种合法产出——研究计划，或"命题不足以定位品类"的澄清请求。
+ * M7-1：Plan 模型结构化输出分支（独立于持久化 ResearchPlanSchema）。
+ * 排除 budget 字段（禁止模型决定节点预算，伪造键在解析时自动剥离），并将 targetReviewCount 限制在 100–300 整数。
+ */
+export const PlanModelResearchSchema = z.object({
+  topic: z.string().min(1),
+  scope: ResearchScopeSchema,
+  dataSources: z.array(DataSourceSchema).min(1),
+  targetReviewCount: z.number().int().min(PLAN_TARGET_REVIEW_MIN).max(PLAN_TARGET_REVIEW_MAX),
+  deliverables: z.array(z.string().min(1)).min(1),
+  priorFindings: z.array(PriorFindingSchema).max(5).optional(),
+});
+export type PlanModelResearch = z.infer<typeof PlanModelResearchSchema>;
+
+/** M7-1：Plan 模型输出契约（研究计划或澄清请求 union，生成给模型的 JSON Schema 唯一来源）。 */
+export const PlanModelOutputSchema = z.union([PlanModelResearchSchema, ClarificationSchema]);
+export type PlanModelOutput = z.infer<typeof PlanModelOutputSchema>;
+
+/**
+ * M5-2：PLANNING 节点的两种合法持久化产出——研究计划，或"命题不足以定位品类"的澄清请求。
  * 两种形态共用 `plan.json`（checkpoint / 幂等键 / 续跑语义不变，只多一个分支）。
  */
 export const PlanNodeOutputSchema = z.union([ResearchPlanSchema, ClarificationSchema]);
