@@ -1,5 +1,7 @@
-import type { AssistantMessage, Message, ToolCall } from '@earendil-works/pi-ai';
-import type { LlmProvider } from '../../core/types.js';
+import type { AssistantMessage, Message, Model, ToolCall } from '@earendil-works/pi-ai';
+import type { StreamFn } from '@earendil-works/pi-agent-core';
+import type { AgentRuntimeBinding, LlmProvider } from '../../core/types.js';
+import { completionStream, streamError } from '../../core/llm-provider.js';
 import { parseSessionFacts } from '../../core/session.js';
 import { candidateMetrics, ruleArbitrate } from './arbitrate.js';
 import { DATA_MAX_DATE } from './constants.js';
@@ -233,8 +235,21 @@ function understandingFromPrompt(text: string): DryRunUnderstanding | null {
   }
 }
 
+const DRY_RUN_MODEL: Model<'openai-completions'> = {
+  id: 'chatbi-dry-run',
+  name: 'ChatBI dry-run',
+  api: 'openai-completions',
+  provider: 'chatbi-dry-run',
+  baseUrl: 'http://localhost',
+  reasoning: false,
+  input: ['text'],
+  cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
+  contextWindow: 1_000_000,
+  maxTokens: 1_024,
+};
+
 export function createChatbiDryRunProvider(catalog: readonly MetricCatalogItem[]): LlmProvider {
-  return {
+  const provider: LlmProvider = {
     name: 'chatbi-dry-run',
     async chat({ messages, node }) {
       if (node === 'understand') {
@@ -292,4 +307,22 @@ export function createChatbiDryRunProvider(catalog: readonly MetricCatalogItem[]
       return completion([{ type: 'text', text: '[dry-run] 无操作。' }]);
     },
   };
+
+  const streamFn: StreamFn = async (_model, context) => {
+    try {
+      const output = await provider.chat({
+        tier: 'strong',
+        system: '',
+        messages: context.messages,
+        tools: [],
+        node: 'query',
+      });
+      return await completionStream(output.message);
+    } catch (error) {
+      return streamError(error, DRY_RUN_MODEL);
+    }
+  };
+
+  provider.agentRuntime = (): AgentRuntimeBinding => ({ model: DRY_RUN_MODEL, streamFn });
+  return provider;
 }

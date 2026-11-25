@@ -35,6 +35,7 @@ import { CHATBI_LAYOUT } from './pipelines/chatbi/constants.js';
 import { createChatbiDryRunProvider } from './pipelines/chatbi/dry-run.js';
 import { summarizeChatbiTurn } from './pipelines/chatbi/session.js';
 import { runChatbi } from './pipelines/chatbi/state-machine.js';
+import { runQueryAgentPi } from './pipelines/chatbi/nodes/query-pi.js';
 import { MemoryStore } from './pipelines/rihua/memory/store.js';
 import { createMemoryWriter } from './pipelines/rihua/memory/writer.js';
 import { inferPriorCategory, summarizeRiHuaTurn } from './pipelines/rihua/session.js';
@@ -304,6 +305,7 @@ export async function bootstrapChatbi(argv: readonly string[]): Promise<ChatbiRe
       provider,
       toolset: createDwToolset(dataSource),
       catalog,
+      queryRunner: runQueryAgentPi,
       ...(sessionContext === undefined ? {} : { sessionContext }),
       ...sessionMeta,
     });

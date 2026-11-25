@@ -1,4 +1,5 @@
-import type { AssistantMessage, Message, Tool } from '@earendil-works/pi-ai';
+import type { StreamFn } from '@earendil-works/pi-agent-core';
+import type { Api, AssistantMessage, Message, Model, Tool } from '@earendil-works/pi-ai';
 import { z } from 'zod';
 
 /**
@@ -97,9 +98,15 @@ export interface ScoutChatRequest {
   readonly node?: NodeName;
 }
 
+export interface AgentRuntimeBinding {
+  readonly model: Model<Api>;
+  readonly streamFn: StreamFn;
+}
+
 export interface ScoutProvider {
   readonly name: string;
   chat(request: ScoutChatRequest): Promise<ScoutCompletion>;
+  agentRuntime?(tier: ModelTier): AgentRuntimeBinding;
 }
 
 export type LlmProvider = ScoutProvider;

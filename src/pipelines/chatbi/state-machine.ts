@@ -63,6 +63,8 @@ export interface ChatbiRunOptions {
   /** M5.5-3：所属会话与轮次（落进 state，面板据此把追问串起来）。 */
   sessionId?: string;
   turn?: number;
+  /** 生产装配层固定注入 Pi；缺省保留 legacy，供测试与对照使用。 */
+  queryRunner?: typeof runQueryAgent;
 }
 
 const allPass = { status: true, budget: true, schema: true, wallclock: true };
@@ -95,6 +97,7 @@ function failedResult(taskId: string, question: string, gaps: string[]): ChatbiR
 
 export async function runChatbi(options: ChatbiRunOptions): Promise<ChatbiResult> {
   const clock = options.clock ?? systemClock;
+  const queryRunner = options.queryRunner ?? runQueryAgent;
   const blackboard = Blackboard.open(options.rootDir, options.taskId, CHATBI_LAYOUT, clock);
   const ledger = new Ledger(blackboard, clock, CHATBI_NODE_BUDGETS);
   let state =
@@ -282,7 +285,7 @@ export async function runChatbi(options: ChatbiRunOptions): Promise<ChatbiResult
         return options.toolset.queryMetric({ ...request as Record<string, unknown>, timeRange: effective.timeRange });
       },
     };
-    const first = await runQueryAgent({
+    const first = await queryRunner({
       provider: options.provider,
       toolset,
       ledger,
@@ -340,7 +343,7 @@ export async function runChatbi(options: ChatbiRunOptions): Promise<ChatbiResult
         { round: (state.round ?? 1) + rounds },
       );
       transition('QUERYING', 'SELF_CORRECT', `按校验问题重查（第 ${rounds} 轮）`);
-      const retry = await runQueryAgent({
+      const retry = await queryRunner({
         provider: options.provider,
         toolset,
         ledger,

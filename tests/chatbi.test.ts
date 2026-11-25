@@ -12,6 +12,7 @@ import {
   type QueryToolResult,
 } from '../src/pipelines/chatbi/types.js';
 import { runChatbi } from '../src/pipelines/chatbi/state-machine.js';
+import { CHATBI_MAX_QUERY_ROUNDS } from '../src/pipelines/chatbi/constants.js';
 
 /** chatbi 状态机/流水线单测：假 provider + 假工具集，不依赖 DuckDB。 */
 
@@ -247,6 +248,42 @@ describe('chatbi 状态机（M4-5）', () => {
     );
     expect(result.state).toBe('FAILED');
     expect(result.gaps?.join('；')).toContain('裸 SQL');
+  });
+
+  it(`Query Agent 未取到结果时最多运行 ${CHATBI_MAX_QUERY_ROUNDS} 轮并留下缺口`, async () => {
+    let queryCalls = 0;
+    const provider: LlmProvider = {
+      name: 'query-round-limit',
+      async chat(request: ScoutChatRequest) {
+        if (request.node === 'understand') {
+          return completion([{ type: 'text', text: JSON.stringify(UNDERSTANDING) }], 'stop');
+        }
+        queryCalls += 1;
+        return completion(
+          [{ type: 'toolCall', id: `search-${queryCalls}`, name: 'search_metrics', arguments: { keyword: 'gmv' } }],
+          'toolUse',
+        );
+      },
+    };
+
+    const result = await runChatbi({
+      rootDir,
+      taskId: 'task-query-round-limit',
+      question: '2025年各品类洗衣凝珠成交额是多少',
+      provider,
+      toolset: fakeToolset(async () => queryResult()),
+      catalog: CATALOG,
+      clock: CLOCK,
+    });
+
+    expect(result.state).toBe('FAILED');
+    expect(queryCalls).toBe(CHATBI_MAX_QUERY_ROUNDS);
+    expect(result.gaps?.join('；')).toContain(`达到 ${CHATBI_MAX_QUERY_ROUNDS} 轮上限`);
+    const ledger = fs
+      .readFileSync(path.join(rootDir, 'task-query-round-limit/ledger.jsonl'), 'utf8')
+      .trim()
+      .split('\n');
+    expect(ledger).toHaveLength(1 + CHATBI_MAX_QUERY_ROUNDS * 2);
   });
 
   it('量纲校验失败时答案降级为 degraded 而不是假装成功', async () => {

@@ -1,74 +1,14 @@
-import type { AssistantMessage, Message, Tool, ToolCall } from '@earendil-works/pi-ai';
+import type { AssistantMessage, Message, ToolCall } from '@earendil-works/pi-ai';
 import type { Clock } from '../../../core/blackboard.js';
 import type { Ledger } from '../../../core/ledger.js';
 import type { LlmProvider } from '../../../core/types.js';
 import { CHATBI_MAX_QUERY_ROUNDS, QUERY_AGENT_SYSTEM_PROMPT } from '../constants.js';
-import {
-  ChatbiToolError,
-  type ChatbiToolset,
-  type QueryToolResult,
-  type Understanding,
-} from '../types.js';
+import { CHATBI_TOOLS } from '../query-tools.js';
+import { ChatbiToolError, type ChatbiToolset, type QueryToolResult, type Understanding } from '../types.js';
 
-/**
- * QUERYING：小型 agent loop（≤6 轮），只经语义层工具取数。
- *
- * "不写裸 SQL"有两层保证：① 工具面没有 SQL 参数；② 本节点对工具参数做显式检查，
- * 出现 sql / rawSql / query 字段直接拒绝并留缺口（不静默忽略）。
- */
+/** Legacy hand-written QUERYING loop retained as a comparison and rollback implementation. */
 
-const CHATBI_TOOLS: Tool[] = [
-  {
-    name: 'search_metrics',
-    description: '按关键词搜索当前角色可用的认证指标，返回指标名/口径/可用维度。',
-    parameters: {
-      type: 'object',
-      properties: { keyword: { type: 'string', description: '关键词，可省略' } },
-    },
-  },
-  {
-    name: 'describe_metric',
-    description: '查看单个指标的完整口径与可提交的示例请求。',
-    parameters: {
-      type: 'object',
-      properties: { name: { type: 'string', description: '指标名，如 gmv' } },
-      required: ['name'],
-    },
-  },
-  {
-    name: 'query_metric',
-    description:
-      '按语义层查询指标（结构化参数，不接受 SQL）。参数：metric、dimensions、granularity、timeRange、filters、comparison、limit。',
-    parameters: {
-      type: 'object',
-      properties: {
-        metric: { type: 'string', description: '指标名' },
-        dimensions: { type: 'array', items: { type: 'string' }, description: '维度名列表' },
-        granularity: { type: 'string', enum: ['day', 'month', 'quarter', 'year'] },
-        timeRange: {
-          type: 'object',
-          properties: { start: { type: 'string' }, end: { type: 'string' } },
-          required: ['start', 'end'],
-        },
-        filters: {
-          type: 'array',
-          items: {
-            type: 'object',
-            properties: {
-              dimension: { type: 'string' },
-              values: { type: 'array', items: { type: 'string' } },
-            },
-          },
-        },
-        comparison: { type: 'string', enum: ['mom', 'yoy'] },
-        limit: { type: 'number' },
-      },
-      required: ['metric', 'timeRange'],
-    },
-  },
-];
-
-export const CHATBI_TOOL_NAMES = CHATBI_TOOLS.map((tool) => tool.name);
+export { CHATBI_TOOL_NAMES } from '../query-tools.js';
 
 export interface QueryAgentOptions {
   provider: LlmProvider;
@@ -96,10 +36,7 @@ function toolCallsOf(message: AssistantMessage): ToolCall[] {
 }
 
 function textOf(message: AssistantMessage): string {
-  return message.content
-    .flatMap((block) => (block.type === 'text' ? [block.text] : []))
-    .join('\n')
-    .trim();
+  return message.content.flatMap((block) => (block.type === 'text' ? [block.text] : [])).join('\n').trim();
 }
 
 const FORBIDDEN_SQL_KEYS = ['sql', 'rawSql', 'query'] as const;
@@ -120,42 +57,27 @@ export async function runQueryAgent(options: QueryAgentOptions): Promise<QueryAg
   let denied: QueryAgentResult['denied'];
   let rawSqlRejected = 0;
 
-  const messages: Message[] = [
-    {
-      role: 'user',
-      content: [
-        `用户问题：${options.question}`,
-        `已解析请求（必须优先使用）：${JSON.stringify(options.understanding)}`,
-        ...(options.correction === undefined
-          ? []
-          : [
-              `自纠错第 ${options.correction.round} 轮：上一轮结果未通过代码校验，必须按以下问题修正查询后重查（不要重复同样的请求）：`,
-              ...options.correction.issues.map((issue) => `- [${issue.code}] ${issue.suggestion}`),
-            ]),
-        '请调用语义层工具取数；拿到非空结果后停止。',
-      ].join('\n'),
-      timestamp: clock.now(),
-    },
-  ];
+  const messages: Message[] = [{
+    role: 'user',
+    content: [
+      `用户问题：${options.question}`,
+      `已解析请求（必须优先使用）：${JSON.stringify(options.understanding)}`,
+      ...(options.correction === undefined ? [] : [
+        `自纠错第 ${options.correction.round} 轮：上一轮代码校验未通过，必须按以下问题修正查询后重查（不要重复同样的请求）：`,
+        ...options.correction.issues.map((issue) => `- [${issue.code}] ${issue.suggestion}`),
+      ]),
+      '请调用语义层工具取数；拿到非空结果后停止。',
+    ].join('\n'),
+    timestamp: clock.now(),
+  }];
 
   const runTurn = async (round: number): Promise<AssistantMessage> => {
     const reservation = ledger.reserve({
-      node: 'query',
-      type: 'llm',
-      name: `query.turn.${round}`,
-      tokens: 0,
-      costCNY: 0,
-      startedMs: clock.now(),
+      node: 'query', type: 'llm', name: `query.turn.${round}`, tokens: 0, costCNY: 0, startedMs: clock.now(),
     });
     let completion;
     try {
-      completion = await provider.chat({
-        tier: 'strong',
-        system: QUERY_AGENT_SYSTEM_PROMPT,
-        messages,
-        tools: CHATBI_TOOLS,
-        node: 'query',
-      });
+      completion = await provider.chat({ tier: 'strong', system: QUERY_AGENT_SYSTEM_PROMPT, messages, tools: CHATBI_TOOLS, node: 'query' });
     } catch (error) {
       ledger.rollback(reservation);
       throw error;
@@ -182,26 +104,18 @@ export async function runQueryAgent(options: QueryAgentOptions): Promise<QueryAg
       return { text: '禁止在工具参数中携带 SQL；请改用结构化指标请求。', isError: true };
     }
     try {
-      if (call.name === 'search_metrics') {
-        return { text: JSON.stringify(toolset.searchMetrics(call.arguments as { keyword?: string })), isError: false };
-      }
-      if (call.name === 'describe_metric') {
-        return { text: JSON.stringify(toolset.describeMetric(call.arguments as { name: string })), isError: false };
-      }
+      if (call.name === 'search_metrics') return { text: JSON.stringify(toolset.searchMetrics(call.arguments as { keyword?: string })), isError: false };
+      if (call.name === 'describe_metric') return { text: JSON.stringify(toolset.describeMetric(call.arguments as { name: string })), isError: false };
       if (call.name === 'query_metric') {
         result = await toolset.queryMetric(call.arguments);
         return { text: JSON.stringify(result), isError: false };
       }
       return { text: `未知工具：${call.name}`, isError: true };
     } catch (error) {
-      if (error instanceof ChatbiToolError) {
-        if (error.code === 'governance_scope' || error.code === 'metric_forbidden') {
-          denied = { code: error.code, message: error.message };
-        }
-        gaps.push(`工具 ${call.name} 返回错误：${error.message}`);
-        return { text: JSON.stringify({ error: { code: error.code, message: error.message } }), isError: true };
-      }
-      throw error;
+      if (!(error instanceof ChatbiToolError)) throw error;
+      if (error.code === 'governance_scope' || error.code === 'metric_forbidden') denied = { code: error.code, message: error.message };
+      gaps.push(`工具 ${call.name} 返回错误：${error.message}`);
+      return { text: JSON.stringify({ error: { code: error.code, message: error.message } }), isError: true };
     }
   };
 
@@ -216,33 +130,19 @@ export async function runQueryAgent(options: QueryAgentOptions): Promise<QueryAg
       }
       break;
     }
-
     for (const call of calls) {
       toolTrace.push(call.name);
       recordToolCall(call.name);
       const outcome = await callTool(call);
       messages.push({
-        role: 'toolResult',
-        toolCallId: call.id,
-        toolName: call.name,
-        content: [{ type: 'text', text: outcome.text }],
-        isError: outcome.isError,
-        timestamp: clock.now(),
+        role: 'toolResult', toolCallId: call.id, toolName: call.name,
+        content: [{ type: 'text', text: outcome.text }], isError: outcome.isError, timestamp: clock.now(),
       });
       if (denied !== undefined) break;
     }
-    if (denied !== undefined) break;
-    if (result !== undefined) break;
-    if (round === CHATBI_MAX_QUERY_ROUNDS) {
-      gaps.push(`查询 agent 达到 ${CHATBI_MAX_QUERY_ROUNDS} 轮上限仍未取到结果`);
-    }
+    if (denied !== undefined || result !== undefined) break;
+    if (round === CHATBI_MAX_QUERY_ROUNDS) gaps.push(`查询 agent 达到 ${CHATBI_MAX_QUERY_ROUNDS} 轮上限仍未取到结果`);
   }
 
-  return {
-    ...(result === undefined ? {} : { result }),
-    ...(denied === undefined ? {} : { denied }),
-    gaps,
-    toolTrace,
-    rawSqlRejected,
-  };
+  return { ...(result === undefined ? {} : { result }), ...(denied === undefined ? {} : { denied }), gaps, toolTrace, rawSqlRejected };
 }

@@ -1,12 +1,16 @@
 import {
   calculateCost,
+  createAssistantMessageEventStream,
   createModels,
   createProvider,
   envApiKeyAuth,
+  type Api,
+  type AssistantMessage,
   type Model,
 } from '@earendil-works/pi-ai';
+import type { StreamFn } from '@earendil-works/pi-agent-core';
 import { openAICompletionsApi } from '@earendil-works/pi-ai/compat';
-import type { ModelTier, ScoutChatRequest, ScoutCompletion, ScoutProvider } from './types.js';
+import type { AgentRuntimeBinding, ModelTier, ScoutChatRequest, ScoutCompletion, ScoutProvider } from './types.js';
 
 /**
  * 模型档位与真实 provider 装配（M4-1 从 rihua/models.ts 搬入 core）：
@@ -81,6 +85,55 @@ export function loadZhipuConfig(env: Record<string, string | undefined>): ZhipuC
   return { apiKey, baseUrl };
 }
 
+function assistantError(error: unknown, model: Model<Api>): AssistantMessage {
+  return {
+    role: 'assistant',
+    content: [],
+    api: model.api,
+    provider: model.provider,
+    model: model.id,
+    usage: {
+      input: 0,
+      output: 0,
+      cacheRead: 0,
+      cacheWrite: 0,
+      totalTokens: 0,
+      cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 },
+    },
+    stopReason: 'error',
+    errorMessage: error instanceof Error ? error.message : String(error),
+    timestamp: Date.now(),
+  };
+}
+
+export function streamError(error: unknown, model: Model<Api>): ReturnType<typeof createAssistantMessageEventStream> {
+  const stream = createAssistantMessageEventStream();
+  const message = assistantError(error, model);
+  stream.push({ type: 'error', reason: 'error', error: message });
+  stream.end(message);
+  return stream;
+}
+
+export function completionStream(
+  message: AssistantMessage,
+): ReturnType<typeof createAssistantMessageEventStream> {
+  const stream = createAssistantMessageEventStream();
+  if (message.stopReason === 'pending') {
+    const error = { ...message, stopReason: 'error' as const, errorMessage: 'Provider returned an unfinished response' };
+    stream.push({ type: 'error', reason: 'error', error });
+    stream.end(error);
+    return stream;
+  }
+  if (message.stopReason === 'error' || message.stopReason === 'aborted') {
+    stream.push({ type: 'error', reason: message.stopReason, error: message });
+  } else {
+    stream.push({ type: 'start', partial: message });
+    stream.push({ type: 'done', reason: message.stopReason, message });
+  }
+  stream.end(message);
+  return stream;
+}
+
 function buildModel(modelId: ModelId, baseUrl: string): Model<'openai-completions'> {
   const price = CNY_PRICE_PER_MILLION_TOKENS[modelId];
   return {
@@ -116,15 +169,33 @@ export function createZhipuProvider(config: ZhipuConfig): ScoutProvider {
     }),
   );
 
+  const modelOf = (tier: ModelTier): Model<Api> => {
+    const modelId = TIER_CONFIG[tier].modelId;
+    const model = models.getModel(ZHIPU_PROVIDER_ID, modelId);
+    if (model === undefined) throw new Error(`模型未在 provider 目录中注册：${modelId}`);
+    return model;
+  };
+
+  const streamFor = (tier: ModelTier): StreamFn => (model, context, options) => {
+    try {
+      return models.streamSimple(model, context, {
+        ...options,
+        apiKey: config.apiKey,
+        reasoning: TIER_CONFIG[tier].reasoning,
+      });
+    } catch (error) {
+      return streamError(error, model);
+    }
+  };
+
   return {
     name: ZHIPU_PROVIDER_ID,
+    agentRuntime(tier: ModelTier): AgentRuntimeBinding {
+      return { model: modelOf(tier), streamFn: streamFor(tier) };
+    },
     async chat(request: ScoutChatRequest): Promise<ScoutCompletion> {
       const tier = TIER_CONFIG[request.tier];
-      const model = models.getModel(ZHIPU_PROVIDER_ID, tier.modelId);
-      if (model === undefined) {
-        throw new Error(`模型未在 provider 目录中注册：${tier.modelId}`);
-      }
-
+      const model = modelOf(request.tier);
       const message = await models.completeSimple(
         model,
         { systemPrompt: request.system, messages: request.messages, tools: request.tools },
