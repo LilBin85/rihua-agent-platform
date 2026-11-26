@@ -1,10 +1,11 @@
 # M7-5 交付记录：SessionManager 迁移（业务会话 v3 + 锁 + 迁移 + 统一投影）
 
-> 状态：实现与本地自动化验收已完成（2026-11-26），等待用户门禁签字。未调用真实模型、远端 API、`eval:*`；smoke 全部使用 `--dry-run` 并已清理临时任务/会话目录。合并 `main` 的最终提交以 `git rev-parse HEAD` 为准。
+> 状态：已签字通过（2026-11-26）。实现与本地自动化验收已完成；未调用真实模型、远端 API、`eval:*`；smoke 全部使用 `--dry-run` 并已清理临时任务/会话目录。合并 `main` 的最终提交以 `git rev-parse HEAD` 为准。
 
 ## 1. 基线与范围
 
 - 前置基线：`main` @ `a72a14f891396532f9d3a7107831ad9dcb299904`（`a72a14f`，干净工作树）。
+- 门禁签字：用户已于 2026-11-26 在会话内确认签字通过 M7-5（本记录为其交付证据）。
 - 线性工作分支：`m7-5-session`（从 `a72a14f` 建出，未创建额外 worktree）。
 - 治理前置：用户已签字通过 M7-4；本包按 `CODING-DISCIPLINE.md` §1.1 四段式、§16 简洁纪律与三条红线执行；分包依据 `docs/agh-pi-sdk-refactor-plan.md` §8.2/§8.6。
 - Pi SDK 锁定 1.5.2；未新增/升级依赖，未改 `package.json` / `pnpm-lock.yaml`。
@@ -185,4 +186,5 @@ busyTaskDirExists=False
 | 1 | `m7-5-session` C1 | `83258b50e07bb003a2ae526ff85b1ed5d742d8c0` | v3 会话存储、严格读取/迁移、session 锁、panel 分组/安全删除与 transcript 拒绝 |
 | 2 | `m7-5-session` C2 | `64ad8fa577e69d1d10ed6a5c613c41ed18eaab37` | 入口全程持锁、pending/终态提交、两条流水线摘要 draft、usage 投影 |
 | 3 | `m7-5-session` C3 | 本文件所在文档提交 | 交付记录、AGENTS/纪律 v2.5 状态同步 |
-| 4 | `main` | 快进合并 `m7-5-session`；最终 `HEAD` 以 `git rev-parse HEAD` 为准 | 未 push |
+| 4 | `main` | 快进合并 `m7-5-session`（`331a0a3`）；最终 `HEAD` 以 `git rev-parse HEAD` 为准 | 未 push |
+| 5 | `main` | 签字状态同步提交（本提交） | 记录 2026-11-26 用户签字通过 M7-5；纪律 v2.6 |
