@@ -11,12 +11,21 @@ import fs from 'node:fs';
 import { z } from 'zod';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { Blackboard } from './core/blackboard.js';
+import { Blackboard, systemClock } from './core/blackboard.js';
 import { DEFAULT_SETTINGS_FILE, readJsonDocument } from './core/agent-settings.js';
+import { ROUTE_NODE_BUDGET, STATE_FILE } from './core/constants.js';
+import { Ledger } from './core/ledger.js';
 import { createMcpToolManager, McpServerSettingSchema, type McpToolManager } from './mcp/client-manager.js';
 import { CustomSkillInjectionSchema } from './pipelines/rihua/skills.js';
-import { renderClarificationMarkdown, type Clarification } from './core/clarify.js';
-import type { RouteDecision, RouteIntent } from './core/routing.js';
+import { ClarificationSchema, renderClarificationMarkdown, type Clarification } from './core/clarify.js';
+import {
+  ROUTE_DECISION_FILE,
+  ROUTE_LAYOUT,
+  RouteDecisionSchema,
+  buildRouteClarification,
+  type RouteDecision,
+  type RouteIntent,
+} from './core/routing.js';
 import {
   appendSessionTurn,
   isValidSessionId,
@@ -355,6 +364,11 @@ export interface RoutedOutcome {
   clarification?: Clarification;
 }
 
+const StoredRouteFileSchema = z.object({
+  route: RouteDecisionSchema,
+  clarification: ClarificationSchema.optional(),
+});
+
 /**
  * 统一入口（M5.5-2）：`pnpm ask --input "<输入>" [--dry-run]`。
  *
@@ -366,11 +380,51 @@ export async function bootstrapAsk(argv: readonly string[]): Promise<RoutedOutco
   if (input === undefined || input.trim().length === 0) return null;
 
   const dryRun = argv.includes('--dry-run');
+  const sessionId = readFlag(argv, '--session');
+  if (sessionId !== undefined && !isValidSessionId(sessionId)) {
+    throw new Error(`非法的会话标识：${sessionId}`);
+  }
+  const taskId = readFlag(argv, '--task-id') ?? deriveTaskId(input, sessionId);
+
+  // M7-4 断点续跑幂等检查：已有路由结论时直接按状态恢复或续跑，零额外模型分类调用
+  if (fs.existsSync(path.join(TASKS_ROOT, taskId, STATE_FILE))) {
+    const existingBoard = Blackboard.open(TASKS_ROOT, taskId, ROUTE_LAYOUT);
+    const existingState = existingBoard.loadState();
+    if (existingState?.route !== undefined) {
+      const parsedDecision = RouteDecisionSchema.safeParse(existingState.route);
+      if (existingState.pipeline === 'route' && existingState.state === 'CLARIFYING') {
+        const storedFile = StoredRouteFileSchema.safeParse(
+          existingBoard.readJsonOf('route', ROUTE_DECISION_FILE),
+        );
+        const decision = storedFile.success
+          ? storedFile.data.route
+          : parsedDecision.success
+            ? parsedDecision.data
+            : RouteDecisionSchema.parse(existingState.route);
+        const clarification =
+          storedFile.success && storedFile.data.clarification !== undefined
+            ? storedFile.data.clarification
+            : buildRouteClarification(input, decision.reason);
+        return { taskId, kind: 'clarification', decision, clarification };
+      }
+      if (
+        parsedDecision.success &&
+        (parsedDecision.data.intent === 'research' || parsedDecision.data.intent === 'chatbi')
+      ) {
+        const research = parsedDecision.data.intent === 'research';
+        const forwarded = [research ? '--topic' : '--ask', input, '--task-id', taskId];
+        if (dryRun) forwarded.push('--dry-run');
+        if (sessionId !== undefined) forwarded.push('--session', sessionId);
+        if (research) await bootstrap(forwarded);
+        else await bootstrapChatbi(forwarded);
+        return { taskId, kind: research ? 'research' : 'chatbi', decision: parsedDecision.data };
+      }
+    }
+  }
+
   if (!dryRun) loadLocalEnv();
   // 路由分类只在真实模式下调模型：演示模式零成本、确定性（关键词不唯一即转澄清）。
   const provider = dryRun ? undefined : createZhipuProvider(loadZhipuConfig(process.env));
-  const sessionId = readFlag(argv, '--session');
-  const taskId = readFlag(argv, '--task-id') ?? deriveTaskId(input, sessionId);
 
   // M5.5-3：同一会话的追问沿用它上一轮所属的流水线（"那华南呢"没有意图词，但意图明确）
   const sessionTurnsForHint = sessionId === undefined ? undefined : readSessionTurns(TASKS_ROOT, sessionId);
@@ -378,7 +432,6 @@ export async function bootstrapAsk(argv: readonly string[]): Promise<RoutedOutco
     sessionId === undefined
       ? undefined
       : (() => {
-          if (!isValidSessionId(sessionId)) throw new Error(`非法的会话标识：${sessionId}`);
           const last = sessionTurnsForHint?.at(-1);
           return last === undefined
             ? undefined
@@ -392,15 +445,38 @@ export async function bootstrapAsk(argv: readonly string[]): Promise<RoutedOutco
   const sessionContext =
     sessionTurnsForHint === undefined ? undefined : renderSessionBlock(sessionTurnsForHint) ?? undefined;
 
-  const { decision, usage } = await routeInput(input, {
-    ...(provider === undefined ? {} : { provider }),
-    ...(hint === undefined ? {} : { sessionHint: hint }),
-    ...(sessionContext === undefined ? {} : { sessionContext }),
-  });
+  // M7-4 按需开账：仅当真实模式且归因/关键词均未命中（确需 LLM 分类）时才在当前 taskId 建账
+  const deterministicPreview =
+    !dryRun && provider !== undefined ? await routeInput(input) : undefined;
+  const needsLlmClassification =
+    !dryRun &&
+    provider !== undefined &&
+    deterministicPreview !== undefined &&
+    deterministicPreview.decision.intent === 'uncertain';
+
+  const outcome =
+    deterministicPreview !== undefined && !needsLlmClassification
+      ? deterministicPreview
+      : await routeInput(input, {
+          ...(provider === undefined ? {} : { provider }),
+          ...(hint === undefined ? {} : { sessionHint: hint }),
+          ...(sessionContext === undefined ? {} : { sessionContext }),
+          ...(needsLlmClassification
+            ? (() => {
+                const routeBoard = Blackboard.open(TASKS_ROOT, taskId, ROUTE_LAYOUT);
+                const routeLedger = new Ledger(routeBoard, systemClock, { route: ROUTE_NODE_BUDGET });
+                return { accounting: { blackboard: routeBoard, ledger: routeLedger } };
+              })()
+            : {}),
+        });
+
+  const { decision, usage, settledInLedger } = outcome;
 
   if (decision.intent === 'uncertain') {
-    // 面板已经为每轮分配独立 id，SSE 用同一个 id 跟踪。CLI 未指定时沿用澄清专用 id。
-    const clarifyTaskId = readFlag(argv, '--task-id') ?? deriveTaskId(input, `route:${sessionId ?? ''}`);
+    // 真实模式在当前 taskId 保留已记录的模型账单；演示模式保留澄清专用 id
+    const clarifyTaskId = dryRun
+      ? (readFlag(argv, '--task-id') ?? deriveTaskId(input, `route:${sessionId ?? ''}`))
+      : taskId;
     const clarification = writeRouteClarification({
       rootDir: TASKS_ROOT,
       taskId: clarifyTaskId,
@@ -420,6 +496,7 @@ export async function bootstrapAsk(argv: readonly string[]): Promise<RoutedOutco
     layout: research ? RIHUA_LAYOUT : CHATBI_LAYOUT,
     decision,
     usage,
+    ...(settledInLedger === true ? { settledInLedger: true } : {}),
     ...(sessionId === undefined ? {} : { sessionId }),
     ...(sessionTurnsForHint === undefined ? {} : { turn: sessionTurnsForHint.length + 1 }),
   });

@@ -1,8 +1,25 @@
+import { randomUUID } from 'node:crypto';
+import type { AssistantMessage } from '@earendil-works/pi-ai';
+import {
+  DefaultResourceLoader,
+  SessionManager,
+  createAgentSession,
+} from '@earendil-works/pi-coding-agent';
 import { z } from 'zod';
-import { systemClock, type Clock } from './blackboard.js';
+import { systemClock, type Blackboard, type Clock } from './blackboard.js';
+import { evaluateBudget } from './budget-guard.js';
 import { ClarificationSchema, type Clarification } from './clarify.js';
+import { ROUTE_MAX_OUTPUT_TOKENS } from './constants.js';
+import { resolveHarnessRuntimeBinding } from './harness/model-runtime.js';
+import { wrapAgentStreamWithBudget } from './harness/request-budget.js';
+import {
+  createHarnessSettingsManager,
+  type HarnessRetrySettingsOverride,
+} from './harness/structured-turn.js';
+import type { BudgetExceededError, Ledger } from './ledger.js';
+import { calculateCnyCost } from './llm-provider.js';
 import type { PipelineLayout } from './pipeline.js';
-import type { LlmProvider } from './types.js';
+import type { HarnessRuntimeBinding, LlmProvider } from './types.js';
 
 /**
  * 应用级意图路由（M5.5-2，蓝图 §4.1）：统一入口把一次输入分到 research / chatbi。
@@ -89,9 +106,19 @@ export interface RouteUsage {
   latencyMs: number;
 }
 
+/** 路由分类节点可选的账本与运行时上下文（M7-4：按需开账并复用请求预算包装器）。 */
+export interface RouteAccountingContext {
+  readonly blackboard: Blackboard;
+  readonly ledger: Ledger;
+  readonly runId?: string;
+  readonly retrySettings?: HarnessRetrySettingsOverride;
+  readonly runtimeBinding?: HarnessRuntimeBinding;
+}
+
 export interface RouteClassifyResult {
   decision: RouteDecision;
   usage: RouteUsage;
+  settledInLedger?: boolean;
 }
 
 const CLASSIFY_SYSTEM = [
@@ -130,6 +157,18 @@ function parseJsonObject(text: string): unknown {
   return attempt(text.slice(start, end + 1));
 }
 
+function findLatestAssistantMessage(
+  messages: readonly { role: string }[],
+): AssistantMessage | undefined {
+  for (let index = messages.length - 1; index >= 0; index -= 1) {
+    const candidate = messages[index];
+    if (candidate !== undefined && candidate.role === 'assistant') {
+      return candidate as AssistantMessage;
+    }
+  }
+  return undefined;
+}
+
 /**
  * 第②级：单次 cheap 模型分类（R-NOD-01：单次调用 + Zod 校验，不重试、不自建循环）。
  * `sessionContext` 为最近几轮的渲染块：只凭本轮文字判断不了"那华北呢""为什么最高"这类追问，
@@ -137,52 +176,158 @@ function parseJsonObject(text: string): unknown {
  * 调用失败或输出不合法返回 null（调用方据此回落或转澄清，R-ERR-03：不拿猜的结果冒充路由）。
  */
 export async function classifyByLlm(
-  options: { provider: LlmProvider; clock?: Clock; sessionContext?: string },
+  options: {
+    provider: LlmProvider;
+    clock?: Clock;
+    sessionContext?: string;
+    accounting?: RouteAccountingContext;
+  },
   text: string,
 ): Promise<RouteClassifyResult | null> {
   const clock = options.clock ?? systemClock;
   const startedMs = clock.now();
+  const accounting = options.accounting;
+  const runId = accounting?.runId ?? randomUUID();
+  const cwd = accounting?.blackboard.taskDir ?? process.cwd();
   const content =
     options.sessionContext === undefined
       ? `用户输入：${text}`
       : `${options.sessionContext}\n\n用户输入：${text}`;
-  let completion;
-  try {
-    completion = await options.provider.chat({
-      tier: 'cheap',
-      system: CLASSIFY_SYSTEM,
-      messages: [{ role: 'user', content, timestamp: startedMs }],
-      tools: [],
+
+  const binding =
+    accounting?.runtimeBinding ??
+    (await resolveHarnessRuntimeBinding(options.provider, {
       node: 'route',
+      ...(accounting !== undefined
+        ? {
+            isBudgetWarning: () =>
+              evaluateBudget(
+                accounting.ledger.usedOf('route'),
+                accounting.ledger.limitOf('route'),
+              ).level === 'warning',
+          }
+        : {}),
+    }));
+
+  // 遵守 R-NOD-01：单次调用默认不重试
+  const settingsManager = createHarnessSettingsManager(
+    accounting?.retrySettings ?? { enabled: false, maxRetries: 0 },
+    false,
+  );
+
+  const resourceLoader = new DefaultResourceLoader({
+    cwd,
+    agentDir: cwd,
+    settingsManager,
+    noExtensions: true,
+    noSkills: true,
+    noPromptTemplates: true,
+    noThemes: true,
+    noContextFiles: true,
+    systemPromptOverride: () => CLASSIFY_SYSTEM,
+    appendSystemPromptOverride: () => [],
+    extensionFactories: [
+      (pi) => {
+        pi.on('before_agent_start', () => ({ systemPrompt: CLASSIFY_SYSTEM }));
+      },
+    ],
+  });
+  await resourceLoader.reload();
+
+  const sessionManager =
+    accounting !== undefined
+      ? (() => {
+          const { sessionDir, sessionFile } = accounting.blackboard.sessionFileFor('route', 1, runId);
+          return SessionManager.open(sessionFile, sessionDir, cwd);
+        })()
+      : SessionManager.inMemory(cwd);
+
+  const selection = binding.getModelForTier('cheap');
+  const { session } = await createAgentSession({
+    cwd,
+    modelRuntime: binding.modelRuntime,
+    model: selection.model,
+    thinkingLevel: selection.thinkingLevel,
+    noTools: 'all',
+    tools: [],
+    resourceLoader,
+    settingsManager,
+    sessionManager,
+  });
+
+  let budgetRejected: BudgetExceededError | undefined;
+  if (accounting !== undefined) {
+    session.agent.streamFunction = wrapAgentStreamWithBudget(session.agent.streamFunction, {
+      ledger: accounting.ledger,
+      clock,
+      node: 'route',
+      runId,
+      getRequestId: () => `${runId}-route-1`,
+      operationName: 'route.classify',
+      requestedMaxOutputTokens: ROUTE_MAX_OUTPUT_TOKENS,
+      onBudgetRejected: (err) => {
+        budgetRejected = err;
+      },
     });
-  } catch {
-    return null;
   }
 
-  const usage: RouteUsage = {
-    tokens: completion.tokens,
-    costCNY: completion.costCNY,
-    latencyMs: clock.now() - startedMs,
-  };
-  const raw = completion.message.content
-    .flatMap((block) => (block.type === 'text' ? [block.text] : []))
-    .join('')
-    .trim();
-  const parsed = ClassifySchema.safeParse(parseJsonObject(raw));
-  if (!parsed.success) return null;
+  try {
+    await session.bindExtensions({});
+    await session.prompt(content, { expandPromptTemplates: false });
 
-  const lowConfidence =
-    parsed.data.intent === 'uncertain' || parsed.data.confidence < ROUTING_CONFIDENCE_THRESHOLD;
-  return {
-    decision: {
-      intent: lowConfidence ? 'uncertain' : parsed.data.intent,
-      confidence: parsed.data.confidence,
-      method: 'llm',
-      reason: parsed.data.reason,
-      matched: [],
-    },
-    usage,
-  };
+    if (budgetRejected !== undefined) return null;
+
+    const lastAssistant = findLatestAssistantMessage(session.messages);
+    if (
+      lastAssistant === undefined ||
+      lastAssistant.stopReason === 'error' ||
+      lastAssistant.stopReason === 'aborted'
+    ) {
+      return null;
+    }
+
+    const raw = lastAssistant.content
+      .flatMap((block) => (block.type === 'text' ? [block.text] : []))
+      .join('')
+      .trim();
+    const parsed = ClassifySchema.safeParse(parseJsonObject(raw));
+    if (!parsed.success) return null;
+
+    const latencyMs = clock.now() - startedMs;
+    const usage: RouteUsage =
+      accounting !== undefined
+        ? (() => {
+            const settled = accounting.ledger.usageOf('route', latencyMs);
+            return {
+              tokens: settled.tokens,
+              costCNY: settled.costCNY,
+              latencyMs: settled.wallclockMs,
+            };
+          })()
+        : {
+            tokens: lastAssistant.usage.totalTokens,
+            costCNY: calculateCnyCost(lastAssistant.model, lastAssistant.usage),
+            latencyMs,
+          };
+
+    const lowConfidence =
+      parsed.data.intent === 'uncertain' || parsed.data.confidence < ROUTING_CONFIDENCE_THRESHOLD;
+    return {
+      decision: {
+        intent: lowConfidence ? 'uncertain' : parsed.data.intent,
+        confidence: parsed.data.confidence,
+        method: 'llm',
+        reason: parsed.data.reason,
+        matched: [],
+      },
+      usage,
+      ...(accounting !== undefined ? { settledInLedger: true } : {}),
+    };
+  } catch {
+    return null;
+  } finally {
+    session.dispose();
+  }
 }
 
 /** 路由澄清任务目录：只承载"这次输入该分去哪"，不跑任何流水线节点。 */

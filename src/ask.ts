@@ -6,6 +6,7 @@ import {
   buildRouteClarification,
   classifyByKeywords,
   classifyByLlm,
+  type RouteAccountingContext,
   type RouteDecision,
   type RouteIntent,
   type RouteLexicon,
@@ -62,6 +63,8 @@ export interface RouteOutcome {
   decision: RouteDecision;
   /** 只有走过 LLM 分类档位才有用量；调用方据此补记账本行（R-BUD-01）。 */
   usage: RouteUsage | null;
+  /** 已由 RequestBudget 包装器写入账本时为 true，recordRoute 据此避免重复补记。 */
+  settledInLedger?: boolean;
 }
 
 /** 会话追问沿用的置信度：低于关键词但高于阈值（这不是猜，是"同一会话同一任务"的连续性）。 */
@@ -111,6 +114,7 @@ export async function routeInput(
     sessionHint?: RouteIntent;
     /** 最近几轮的渲染块（core/session.ts 的 renderSessionBlock 结果）。 */
     sessionContext?: string;
+    accounting?: RouteAccountingContext;
   } = {},
 ): Promise<RouteOutcome> {
   const causal = classifyCausalQuestion(text);
@@ -127,10 +131,17 @@ export async function routeInput(
         provider: options.provider,
         ...(options.clock === undefined ? {} : { clock: options.clock }),
         ...(options.sessionContext === undefined ? {} : { sessionContext: options.sessionContext }),
+        ...(options.accounting === undefined ? {} : { accounting: options.accounting }),
       },
       text,
     );
-    if (classified !== null) return { decision: classified.decision, usage: classified.usage };
+    if (classified !== null) {
+      return {
+        decision: classified.decision,
+        usage: classified.usage,
+        ...(classified.settledInLedger === true ? { settledInLedger: true } : {}),
+      };
+    }
     if (hint !== undefined) {
       return { decision: inheritedDecision(hint, '模型分类调用失败，按本会话上一轮沿用'), usage: null };
     }
@@ -180,6 +191,8 @@ export interface RecordRouteOptions {
   decision: RouteDecision;
   /** 路由模型调用的用量；null 表示关键词档位（无调用发生）。 */
   usage: RouteUsage | null;
+  /** 若请求预算包装器已完成路由分类落账，则不再重复写账本行。 */
+  settledInLedger?: boolean;
   clock?: Clock;
   /** M5.5-3：所属会话与轮次（路由建 state 时一并写入，否则下游 initState 被跳过）。 */
   sessionId?: string;
@@ -221,7 +234,10 @@ export function recordRoute(options: RecordRouteOptions): void {
     guards: { status: true, budget: true, schema: true, wallclock: true },
     reason: options.decision.reason,
   });
-  if (options.usage !== null) {
+  const alreadySettled =
+    options.settledInLedger === true ||
+    blackboard.readLedgerLines().some((line) => line.node === 'route' && line.attemptId !== undefined);
+  if (options.usage !== null && !alreadySettled) {
     blackboard.appendLedgerLine({
       ts: nowIso,
       node: 'route',
