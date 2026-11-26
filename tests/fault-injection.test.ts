@@ -1,10 +1,13 @@
+import { randomUUID } from 'node:crypto';
 import { NODE_BUDGETS, RIHUA_LAYOUT } from '../src/pipelines/rihua/constants.js';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { z } from 'zod';
-import type { AssistantMessage, JsonObject, ToolCall } from '@earendil-works/pi-ai';
+import { createAssistantMessageEventStream, type Api, type AssistantMessage, type AssistantMessageEventStream, type Model } from '@earendil-works/pi-ai';
+import type { ScoutProvider } from '../src/pipelines/rihua/models.js';
+import { createDeterministicHarnessRuntime } from '../src/core/harness/model-runtime.js';
 import { Blackboard } from '../src/core/blackboard.js';
 import {
   CLUSTERS_FILE,
@@ -22,9 +25,29 @@ import { createScriptedProvider } from './helpers/fake-llm-provider.js';
 
 const TOPIC = '洗衣凝珠在年轻家庭市场的产品机会';
 
+function fakeToolStream(model: Model<Api>, message: AssistantMessage): AssistantMessageEventStream {
+  const stream = createAssistantMessageEventStream();
+  const partial = { ...message, content: [], stopReason: 'pending' as const };
+  queueMicrotask(() => {
+    stream.push({ type: 'start', partial });
+    for (const [contentIndex, block] of message.content.entries()) {
+      if (block.type === 'toolCall') {
+        stream.push({ type: 'toolcall_start', contentIndex, partial: message });
+        stream.push({ type: 'toolcall_end', contentIndex, toolCall: block, partial: message });
+      } else if (block.type === 'text') {
+        stream.push({ type: 'text_start', contentIndex, partial: message });
+        stream.push({ type: 'text_end', contentIndex, content: block.text, partial: message });
+      }
+    }
+    stream.push({ type: 'done', reason: message.stopReason === 'toolUse' ? 'toolUse' : 'stop', message });
+    stream.end(message);
+  });
+  return stream;
+}
+
 describe('故障注入 1/3：断网（provider 请求失败）', () => {
   it('按 2s/4s/8s 退避重试 3 次后返回 degraded + 缺口，不抛裸异常', async () => {
-    const rootDir = fs.mkdtempSync(path.join(os.tmpdir(), 'rihua-net-'));
+    const rootDir = fs.mkdtempSync(path.join(os.tmpdir(), 'm7-3-scout-net-'));
     const sleepLog: number[] = [];
     const clock = fakeClock(CLOCK_BASE, sleepLog);
     const blackboard = Blackboard.open(rootDir, 'task-1', RIHUA_LAYOUT, clock);
@@ -58,7 +81,7 @@ describe('故障注入 1/3：断网（provider 请求失败）', () => {
   });
 
   it('Analyst 遇断网：仍产出 clusters.json 与降级 insights.md（R-ERR-04）', async () => {
-    const rootDir = fs.mkdtempSync(path.join(os.tmpdir(), 'rihua-net-analyst-'));
+    const rootDir = fs.mkdtempSync(path.join(os.tmpdir(), 'm7-3-scout-net-analyst-'));
     const clock = fakeClock();
     const blackboard = Blackboard.open(rootDir, 'task-1', RIHUA_LAYOUT, clock);
     blackboard.initState('task-1');
@@ -89,7 +112,7 @@ describe('故障注入 1/3：断网（provider 请求失败）', () => {
 
 describe('故障注入 2/3：空数据源（reviews.jsonl 为空）', () => {
   it('不调用模型、产出带缺口的 insights.md 与空 clusters.json', async () => {
-    const rootDir = fs.mkdtempSync(path.join(os.tmpdir(), 'rihua-empty-'));
+    const rootDir = fs.mkdtempSync(path.join(os.tmpdir(), 'm7-3-scout-empty-'));
     const clock = fakeClock();
     const blackboard = Blackboard.open(rootDir, 'task-1', RIHUA_LAYOUT, clock);
     blackboard.initState('task-1');
@@ -127,7 +150,7 @@ describe('故障注入 3/3：工具超时（10s，重试 1 次）', () => {
   let rootDir: string;
 
   beforeEach(() => {
-    rootDir = fs.mkdtempSync(path.join(os.tmpdir(), 'rihua-timeout-'));
+    rootDir = fs.mkdtempSync(path.join(os.tmpdir(), 'm7-3-scout-timeout-'));
   });
 
   afterEach(() => {
@@ -178,28 +201,23 @@ describe('故障注入 3/3：工具超时（10s，重试 1 次）', () => {
     };
 
     let calls = 0;
-    const provider = {
+    const provider: ScoutProvider = {
       name: 'fake',
-      async chat(): Promise<{
-        message: AssistantMessage;
-        tokens: number;
-        costCNY: number;
-      }> {
-        calls += 1;
-        if (calls === 1) {
-          const toolCall: ToolCall = {
-            type: 'toolCall',
-            id: 'call-1',
-            name: 'list_reviews',
-            arguments: { category: '洗衣凝珠', limit: 20, offset: 0 } as JsonObject,
-          };
-          return { message: assistantMessage([toolCall]), tokens: 20, costCNY: 0 };
-        }
-        return {
-          message: assistantMessage([{ type: 'text', text: '工具不可用，汇总已有数据。' }], 'stop'),
-          tokens: 20,
-          costCNY: 0,
-        };
+      async chat() { throw new Error('legacy chat path must not be called'); },
+      async createHarnessRuntime() {
+        return await createDeterministicHarnessRuntime({
+          providerId: `scout-fault-${randomUUID()}`, zeroCostModels: true,
+          responder: ({ model }) => {
+            calls += 1;
+            const message = calls === 1
+              ? assistantMessage([{
+                  type: 'toolCall', id: 'call-1', name: 'list_reviews',
+                  arguments: { category: '洗衣凝珠', limit: 20, offset: 0 },
+                }])
+              : assistantMessage([{ type: 'text', text: '工具不可用，汇总已有数据。' }], 'stop');
+            return fakeToolStream(model, message);
+          },
+        });
       },
     };
 
@@ -221,5 +239,13 @@ describe('故障注入 3/3：工具超时（10s，重试 1 次）', () => {
     // 一条评论都没采到 → degraded，而不是静默成功
     expect(output.status).toBe('degraded');
     expect(blackboard.readFile('scout', REVIEWS_FILE)).not.toBeNull();
+    const toolLines = blackboard.readLedgerLines().filter((line) => line.node === 'scout' && line.type === 'tool');
+    expect(toolLines).toHaveLength(2);
+    expect(toolLines.every((line) => line.status === 'failed')).toBe(true);
+    expect(new Set(toolLines.map((line) => line.attemptId)).size).toBe(2);
+    const journal = blackboard.readRequestJournalEntries();
+    const toolAttemptIds = new Set(journal.filter((entry) => entry.state === 'reserved' && entry.node === 'scout' && entry.kind === 'tool').map((entry) => entry.attemptId));
+    expect(toolAttemptIds.size).toBe(2);
+    expect(journal.filter((entry) => entry.state === 'dispatching' && toolAttemptIds.has(entry.attemptId))).toHaveLength(2);
   });
 });

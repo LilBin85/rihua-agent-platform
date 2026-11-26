@@ -1,9 +1,11 @@
+import { randomUUID } from 'node:crypto';
 import { NODE_BUDGETS, RIHUA_LAYOUT } from '../src/pipelines/rihua/constants.js';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
-import type { AssistantMessage, JsonObject, ToolCall } from '@earendil-works/pi-ai';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { createAssistantMessageEventStream, type Api, type AssistantMessage, type AssistantMessageEventStream, type JsonObject, type Model, type ToolCall } from '@earendil-works/pi-ai';
+import { createDeterministicHarnessRuntime } from '../src/core/harness/model-runtime.js';
 import { Blackboard, type Clock } from '../src/core/blackboard.js';
 import { CLOCK_BASE, fakeClock } from './helpers/clock.js';
 import { PLAN_FILE, REVIEWS_FILE } from '../src/pipelines/rihua/constants.js';
@@ -60,24 +62,56 @@ function toolCall(id: string, name: string, args: JsonObject): ToolCall {
 }
 
 interface FakeProviderOptions {
-  /** 每轮返回的 AssistantMessage；返回 undefined 表示让模型自然结束（空回复）。 */
+  /** Each response is translated into the Pi stream protocol consumed by AgentSession. */
   script: (round: number, request: ScoutChatRequest) => AssistantMessage | undefined;
 }
 
-/** 确定性 provider：记录调用次数与请求，用于验证闸门与端到端链路。 */
+function fakeToolCallStream(model: Model<Api>, message: AssistantMessage): AssistantMessageEventStream {
+  const stream = createAssistantMessageEventStream();
+  const partial: AssistantMessage = { ...message, content: [], stopReason: 'pending' };
+  queueMicrotask(() => {
+    stream.push({ type: 'start', partial });
+    for (const [contentIndex, block] of message.content.entries()) {
+      if (block.type === 'toolCall') {
+        stream.push({ type: 'toolcall_start', contentIndex, partial: message });
+        stream.push({ type: 'toolcall_end', contentIndex, toolCall: block, partial: message });
+      } else if (block.type === 'text') {
+        stream.push({ type: 'text_start', contentIndex, partial: message });
+        stream.push({ type: 'text_end', contentIndex, content: block.text, partial: message });
+      }
+    }
+    stream.push({ type: 'done', reason: message.stopReason === 'toolUse' ? 'toolUse' : 'stop', message });
+    stream.end(message);
+  });
+  return stream;
+}
+
+/** Deterministic ModelRuntime provider used to exercise the real Pi AgentSession loop. */
 function createFakeProvider(options: FakeProviderOptions): ScoutProvider & { calls: number; requests: ScoutChatRequest[] } {
-  const state = {
-    calls: 0,
-    requests: [] as ScoutChatRequest[],
-    name: 'fake',
+  const state = { calls: 0, requests: [] as ScoutChatRequest[], name: 'fake' };
+  return {
+    ...state,
+    createHarnessRuntime: async () => createDeterministicHarnessRuntime({
+      providerId: `scout-test-${randomUUID()}`,
+      zeroCostModels: true,
+      responder: ({ model, prompt }) => {
+        state.calls += 1;
+        const messages = [...prompt.messages];
+        const request: ScoutChatRequest = {
+          tier: 'cheap', system: prompt.system, messages, tools: [], node: 'scout',
+        };
+        state.requests.push(request);
+        const message = options.script(state.calls, request) ?? assistantMessage([], 'stop');
+        return fakeToolCallStream(model, message);
+      },
+    }),
     async chat(request: ScoutChatRequest): Promise<ScoutCompletion> {
-      state.calls += 1;
-      state.requests.push(request);
-      const message = options.script(state.calls, request) ?? assistantMessage([], 'stop');
+      const message = options.script(state.calls + 1, request) ?? assistantMessage([], 'stop');
       return { message, tokens: message.usage.totalTokens, costCNY: 0.01 };
     },
+    get calls() { return state.calls; },
+    get requests() { return state.requests; },
   };
-  return state;
 }
 
 const DATASET: Review[] = [
@@ -109,7 +143,7 @@ describe('Scout 死循环四道闸（本包实现两道）', () => {
   let rootDir: string;
 
   beforeEach(() => {
-    rootDir = fs.mkdtempSync(path.join(os.tmpdir(), 'rihua-scout-'));
+    rootDir = fs.mkdtempSync(path.join(os.tmpdir(), 'm7-3-scout-'));
   });
 
   afterEach(() => {
@@ -186,6 +220,129 @@ describe('Scout 死循环四道闸（本包实现两道）', () => {
     expect(output.status).toBe('ok');
     expect(output.data).toHaveLength(DATASET.length);
   });
+  it('目标条数是停止阈值而非硬上限，批次落库后发收尾信号', async () => {
+    const env = createScoutEnv(rootDir);
+    env.blackboard.writeJson('plan', PLAN_FILE, {
+      topic: '洗衣凝珠在年轻家庭市场的产品机会',
+      scope: { category: '洗衣凝珠', region: '全国', audience: '年轻家庭' },
+      dataSources: ['dataset'], targetReviewCount: 1, deliverables: ['insights'],
+    });
+    const provider = createFakeProvider({
+      script: (round) => round === 1
+        ? assistantMessage([toolCall('target-list', 'list_reviews', { category: '洗衣凝珠', limit: 50, offset: 0 })])
+        : round === 2
+          ? assistantMessage([toolCall('target-save', 'save_batch', { sourceIds: DATASET.slice(0, 2).map((review) => review.sourceId) })])
+          : assistantMessage([{ type: 'text', text: '采集结束' }], 'stop'),
+    });
+    const output = await createScoutNode({ provider, toolset: createFakeToolset() }).run({
+      taskId: 'task-1', topic: '洗衣凝珠在年轻家庭市场的产品机会', round: 1, blackboard: env.blackboard, ledger: env.ledger, clock: env.clock,
+    });
+    expect(provider.calls).toBe(3);
+    expect(output.data).toHaveLength(2);
+    expect(provider.requests.at(-1)!.messages.some((message) => JSON.stringify(message).includes('达到目标采集量'))).toBe(true);
+  });
+
+  it('PII 在工具结果、模型输入和 raw 写入前统一脱敏', async () => {
+    const piiDataset: Review[] = [{ ...DATASET[0]!, text: '联系 13812345678 或 user@example.com 身份号 11010519491231002X' }];
+    const provider = createFakeProvider({
+      script: (round, request) => {
+        if (round === 1) return assistantMessage([
+          toolCall('pii-list', 'list_reviews', { category: '洗衣凝珠', limit: 10, offset: 0 }),
+          toolCall('pii-save', 'save_batch', { sourceIds: [piiDataset[0]!.sourceId] }),
+        ]);
+        expect(JSON.stringify(request.messages)).toContain('[已脱敏]');
+        expect(JSON.stringify(request.messages)).not.toContain('13812345678');
+        return assistantMessage([{ type: 'text', text: '完成' }], 'stop');
+      },
+    });
+    const env = createScoutEnv(rootDir);
+    const output = await createScoutNode({ provider, toolset: createFakeToolset(piiDataset) }).run({
+      taskId: 'task-1', topic: '洗衣凝珠在年轻家庭市场的产品机会', round: 1, blackboard: env.blackboard, ledger: env.ledger, clock: env.clock,
+    });
+    const raw = env.blackboard.readJsonl<Review>('scout', REVIEWS_FILE);
+    const collected = z.array(ReviewSchema).parse(output.data);
+    expect(collected[0]?.text).toContain('[已脱敏]');
+    expect(raw[0]?.text).toContain('[已脱敏]');
+    expect(JSON.stringify(provider.requests)).not.toMatch(/13812345678|user@example\.com|11010519491231002X/);
+  });
+
+  it('save_batch 写盘失败留下 failed 工具账并释放会话', async () => {
+    const env = createScoutEnv(rootDir);
+    const originalWrite = env.blackboard.writeJsonl.bind(env.blackboard);
+    const writeSpy = vi.spyOn(env.blackboard, 'writeJsonl').mockImplementation((node, file, rows) => {
+      if (node === 'scout' && file === REVIEWS_FILE && rows.length > 0) throw new Error('write failed');
+      originalWrite(node, file, rows);
+    });
+    const provider = createFakeProvider({
+      script: (round) => round === 1
+        ? assistantMessage([
+            toolCall('failed-list', 'list_reviews', { category: '洗衣凝珠', limit: 10, offset: 0 }),
+            toolCall('failed-save', 'save_batch', { sourceIds: [DATASET[0]!.sourceId] }),
+          ])
+        : assistantMessage([{ type: 'text', text: '停止' }], 'stop'),
+    });
+    await expect(createScoutNode({ provider, toolset: createFakeToolset() }).run({
+      taskId: 'task-1', topic: '洗衣凝珠在年轻家庭市场的产品机会', round: 1,
+      blackboard: env.blackboard, ledger: env.ledger, clock: env.clock,
+    })).rejects.toThrow('write failed');
+    expect(env.blackboard.readLedgerLines().filter((line) => line.type === 'tool').map((line) => line.status)).toEqual(['ok', 'failed']);
+    expect(env.blackboard.readJsonl<Review>('scout', REVIEWS_FILE)).toEqual([]);
+    writeSpy.mockRestore();
+  });
+
+  it('模型预算拒绝不 dispatch、不写成功账', async () => {
+    const env = createScoutEnv(rootDir);
+    const ledger = new Ledger(env.blackboard, env.clock, {
+      ...NODE_BUDGETS, scout: { ...NODE_BUDGETS.scout, llmCalls: 0 },
+    });
+    const provider = createFakeProvider({ script: () => assistantMessage([], 'stop') });
+    const output = await createScoutNode({ provider, toolset: createFakeToolset() }).run({
+      taskId: 'task-1', topic: '洗衣凝珠在年轻家庭市场的产品机会', round: 1, blackboard: env.blackboard, ledger, clock: env.clock,
+    });
+    expect(output.status).toBe('degraded');
+    expect(provider.calls).toBe(0);
+    expect(env.blackboard.readLedgerLines()).toEqual([]);
+    expect(env.blackboard.readRequestJournalEntries()).toEqual([]);
+  });
+
+  it('schema 拒绝与工具预算拒绝均不执行工具或记成功账', async () => {
+    const schemaEnv = createScoutEnv(rootDir);
+    const schemaProvider = createFakeProvider({
+      script: (round) => round === 1
+        ? assistantMessage([toolCall('invalid-save', 'save_batch', { sourceIds: [] })])
+        : assistantMessage([{ type: 'text', text: '结束' }], 'stop'),
+    });
+    await createScoutNode({ provider: schemaProvider, toolset: createFakeToolset() }).run({
+      taskId: 'task-1', topic: '洗衣凝珠在年轻家庭市场的产品机会', round: 1,
+      blackboard: schemaEnv.blackboard, ledger: schemaEnv.ledger, clock: schemaEnv.clock,
+    });
+    expect(schemaEnv.blackboard.readLedgerLines().filter((line) => line.type === 'tool')).toEqual([]);
+    expect(schemaEnv.blackboard.readRequestJournalEntries().filter((entry) => 'kind' in entry && entry.kind === 'tool')).toEqual([]);
+
+    const budgetRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'm7-3-scout-tool-budget-'));
+    try {
+      const budgetEnv = createScoutEnv(budgetRoot);
+      const toolset = createFakeToolset();
+      const ledger = new Ledger(budgetEnv.blackboard, budgetEnv.clock, {
+        ...NODE_BUDGETS, scout: { ...NODE_BUDGETS.scout, toolCalls: 0 },
+      });
+      const provider = createFakeProvider({
+        script: (round) => round === 1
+          ? assistantMessage([toolCall('denied-list', 'list_reviews', { category: '洗衣凝珠' })])
+          : assistantMessage([{ type: 'text', text: '结束' }], 'stop'),
+      });
+      await createScoutNode({ provider, toolset }).run({
+        taskId: 'task-1', topic: '洗衣凝珠在年轻家庭市场的产品机会', round: 1,
+        blackboard: budgetEnv.blackboard, ledger, clock: budgetEnv.clock,
+      });
+      expect(toolset.listCalls).toBe(0);
+      expect(budgetEnv.blackboard.readLedgerLines().filter((line) => line.type === 'tool')).toEqual([]);
+      expect(budgetEnv.blackboard.readRequestJournalEntries().filter((entry) => 'kind' in entry && entry.kind === 'tool')).toEqual([]);
+    } finally {
+      fs.rmSync(budgetRoot, { recursive: true, force: true });
+    }
+  });
+
   it('断点续采：从已保存批次恢复，不覆盖历史、不重复入库（架构 §8.2）', async () => {
     const env = createScoutEnv(rootDir);
     // 模拟上一次中断前已经落库的 2 条
@@ -230,7 +387,7 @@ describe('Scout 工作记忆压缩（M2.5-1 / 架构 §8.4）', () => {
   let rootDir: string;
 
   beforeEach(() => {
-    rootDir = fs.mkdtempSync(path.join(os.tmpdir(), 'rihua-scout-compact-'));
+    rootDir = fs.mkdtempSync(path.join(os.tmpdir(), 'm7-3-scout-compact-'));
   });
 
   afterEach(() => {
@@ -287,7 +444,7 @@ describe('Scout × FakeProvider 端到端（命题 → 采集 → reviews.jsonl�
   let rootDir: string;
 
   beforeEach(() => {
-    rootDir = fs.mkdtempSync(path.join(os.tmpdir(), 'rihua-scout-e2e-'));
+    rootDir = fs.mkdtempSync(path.join(os.tmpdir(), 'm7-3-scout-e2e-'));
   });
 
   afterEach(() => {
@@ -351,6 +508,23 @@ describe('Scout × FakeProvider 端到端（命题 → 采集 → reviews.jsonl�
     expect(ledger.every((line) => line.status === 'ok')).toBe(true);
     // 除 plan 那一行外，其余调用都归属 Scout
     expect(ledger.filter((line) => line.node === 'scout')).toHaveLength(5);
+    expect(new Set(ledger.map((line) => line.attemptId)).size).toBe(ledger.length);
+    expect(board.readRequestJournalEntries().filter((entry) => entry.state === 'dispatching')).toHaveLength(6);
+
+    board.saveState({ ...board.loadState()!, state: 'COLLECTING' });
+    const callsBeforeResume = provider.calls;
+    const resumed = await runResearch({
+      rootDir, taskId: 'task-1', topic: '洗衣凝珠在年轻家庭市场的产品机会',
+      nodes: [
+        createPlanNode({ provider: createPlanProvider() }),
+        createScoutNode({ provider, toolset: createFakeToolset() }),
+        createStubAnalystNode(), createStubDesignerNode(), createStubCriticNode(),
+      ],
+      clock: fakeClock(),
+    });
+    expect(resumed.state).toBe('DONE');
+    expect(provider.calls).toBe(callsBeforeResume);
+    expect(board.readEvents().some((event) => event.name === 'node.reused' && event.node === 'scout')).toBe(true);
   });
 
   it('模型一次都没入库时产出 degraded + 缺口声明，而不是静默成功（R-ERR-03/04）', async () => {
@@ -403,7 +577,7 @@ describe('models：档位表与 dry-run provider', () => {
   });
 
   it('dry-run provider 零成本跑完两轮工具调用并产出评论', async () => {
-    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'rihua-dry-'));
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'm7-3-scout-dry-'));
     try {
       const env = createScoutEnv(dir);
       const output = await createScoutNode({

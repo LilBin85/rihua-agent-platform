@@ -5,7 +5,7 @@
 
 | 项 | 内容 |
 |---|---|
-| 文档状态 | v2.1（M6 已通过；2026-11-25 新增 M7 阶段并完成 M7-0 签字；2026-11-26 完成 M7-1 Plan 切片与请求预算恢复签字；M7-2…M7-10 未开工） |
+| 文档状态 | v2.3（M6 已通过；2026-11-25 新增 M7 阶段并完成 M7-0 签字；2026-11-26 完成 M7-1 Plan 切片与请求预算恢复、M7-2 ChatBI Query AgentSession 迁移签字、M7-3 rihua Scout AgentSession 迁移实现（待签字）；M7-4…M7-10 未开工） |
 | 适用范围 | 全仓库、全阶段（M1–M7）；脚手架落地后回填附录 B |
 | 上位文档 | `docs/platform-blueprint.md`（平台级）、`docs/rihua-agent-architecture.md`（应用一） |
 | 规则编号 | `R-<域>-<序号>`；域：ENV/FLOW/LAY/TYP/NOD/BUD/ERR/OBS/TST/DAT/DOC/EXC/SIM/CHG |
@@ -275,9 +275,9 @@
 
 ---
 
-### M7 — Pi SDK 生态迁移（M7-0、M7-1 已验收，M7-2…M7-10 未开工）
-> **状态：M7-0（2026-11-25 签字）与 M7-1 Plan 切片及请求预算恢复（2026-11-26 签字）已通过；M7-2…M7-10 未开工。** 治理依据见 [docs/adr/0010-m7-phase-governance.md](docs/adr/0010-m7-phase-governance.md)，分包见迁移计划 §8。
-- [ ] M7-0 只读基线正式验收（已通过 2026-11-25）；M7-1…M7-8 按四段式任务包逐包签字，M7-1 为 Plan vertical slice（已通过 2026-11-26）；M7-9 可与不依赖 compaction 的包并行但不绕过包验收或 M7 总门禁；M7-10 仅在 M7-9 签字通过后开工。
+### M7 — Pi SDK 生态迁移（M7-0、M7-1、M7-2 已验收，M7-3 已实现待签字，M7-4…M7-10 未开工）
+> **状态：M7-0（2026-11-25）、M7-1 Plan 切片及请求预算恢复（2026-11-26）、M7-2 ChatBI Query 迁移到 Pi AgentSession 均已通过并合入 main；M7-3 rihua Scout AgentSession 迁移已实现（2026-11-26，自动化门禁全绿，待验收签字）；M7-4…M7-10 未开工。** M7-2 证据见 [docs/M7-2-delivery-record.md](docs/M7-2-delivery-record.md)；M7-3 证据见 [docs/M7-3-delivery-record.md](docs/M7-3-delivery-record.md)；治理依据见 [docs/adr/0010-m7-phase-governance.md](docs/adr/0010-m7-phase-governance.md)，分包见迁移计划 §8。
+- [ ] M7-0 只读基线正式验收（已通过 2026-11-25）；M7-1 Plan vertical slice（已通过 2026-11-26）；M7-2 ChatBI Query AgentSession 迁移（已通过）；M7-3 rihua Scout AgentSession 迁移（已实现，待签字）；M7-4…M7-8 按四段式任务包逐包签字；M7-9 可与不依赖 compaction 的包并行但不绕过包验收或 M7 总门禁；M7-10 仅在 M7-9 签字通过后开工。
 ## 13. 破例流程
 
 | 编号 | 规则（硬约束） | 为什么 | 判定方式 |
@@ -330,7 +330,7 @@
 | R-CHG-03 | 每个阶段门禁时做一次"纪律 vs 仓库现状"对齐，漂移项按第 13 章登记 | 防止纪律腐化成装饰 | 门禁清单末项是否含对齐动作 |
 | R-CHG-04 | 主册超过 400 行时拆分：共性纪律留主册，评测/面板/记忆分册在 `docs/discipline/` | 单文件超过一屏半即不可读 | `(Get-Content CODING-DISCIPLINE.md).Count` ≤ 400（当前 400 行） |
 
-> 变更记录：2026-11-23 / 用户批准 / v2.0 完成 M6 与纪律分册拆分；2026-11-25 / 用户治理裁决与签字 / v2.1 新增 M7 阶段（ADR 0010）并完成 M7-0 签字；2026-11-26 / 用户签字 / 完成 M7-1 Plan vertical slice 与请求预算恢复验收，M7-2…M7-10 未开工。
+> 变更记录：2026-11-23 / 用户批准 / v2.0 完成 M6 与纪律分册拆分；2026-11-25 / 用户治理裁决与签字 / v2.1 新增 M7 阶段（ADR 0010）并完成 M7-0 签字；2026-11-26 / 用户签字 / 完成 M7-1 Plan vertical slice 与请求预算恢复验收，当时 M7-2…M7-10 未开工；2026-11-26 / 用户确认 / v2.2 同步 M7-2 ChatBI Query AgentSession 已完成并合入 main，M7-3…M7-10 未开工；2026-11-26 / 用户批准扩包并直接提交 main / v2.3 记录 M7-3 rihua Scout AgentSession 迁移实现完成（自动化门禁全绿，待签字），M7-4…M7-10 未开工。
 ---
 
 ## 16. 简洁纪律（防过度设计与过度防御）

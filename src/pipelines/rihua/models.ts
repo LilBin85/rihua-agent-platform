@@ -1,4 +1,4 @@
-import type { AssistantMessage, Message } from '@earendil-works/pi-ai';
+import { createAssistantMessageEventStream, type Api, type AssistantMessage, type AssistantMessageEventStream, type Message, type Model, type ToolCall } from '@earendil-works/pi-ai';
 import { createDeterministicHarnessRuntime } from '../../core/harness/model-runtime.js';
 import type {
   HarnessRuntimeBinding,
@@ -202,6 +202,25 @@ const DRY_RUN_USAGE = {
  * 确定性 provider：两轮工具调用 + 一轮收尾，全程零 tokens、零成本。
  * 只用于 `pnpm dev --dry-run` 与链路自检，不代表真实模型行为。
  */
+function toolCallCompletionStream(model: Model<Api>, call: ToolCall): AssistantMessageEventStream {
+  const stream = createAssistantMessageEventStream();
+  const partial: AssistantMessage = {
+    role: 'assistant', content: [], api: model.api, provider: model.provider, model: model.id,
+    usage: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, totalTokens: 0,
+      cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 } },
+    stopReason: 'pending', timestamp: Date.now(),
+  };
+  const message: AssistantMessage = { ...partial, content: [call], stopReason: 'toolUse' };
+  queueMicrotask(() => {
+    stream.push({ type: 'start', partial });
+    stream.push({ type: 'toolcall_start', contentIndex: 0, partial: message });
+    stream.push({ type: 'toolcall_end', contentIndex: 0, toolCall: call, partial: message });
+    stream.push({ type: 'done', reason: 'toolUse', message });
+    stream.end(message);
+  });
+  return stream;
+}
+
 export function createDryRunProvider(): ScoutProvider {
   const complete = (
     content: AssistantMessage['content'],
@@ -228,18 +247,24 @@ export function createDryRunProvider(): ScoutProvider {
       return createDeterministicHarnessRuntime({
         providerId: 'dry-run',
         zeroCostModels: true,
-        responder: ({ prompt }) => {
-          if (targetNode === 'plan') return dryRunPlanText([...prompt.messages]);
-          if (targetNode === 'analyst') return dryRunInsightsText([...prompt.messages]);
-          if (targetNode === 'designer') return dryRunPrdText([...prompt.messages]);
-          if (targetNode === 'critic') {
-            return JSON.stringify({
-              score: 4.2,
-              summary: '[dry-run] 确定性评审：rubric 固定项与追溯性均满足。',
-              issues: [],
-            });
-          }
-          if (targetNode === 'memory') return dryRunMemoryText([...prompt.messages]);
+        responder: ({ prompt, model }) => {
+          const messages = [...prompt.messages];
+          if (targetNode === 'plan') return dryRunPlanText(messages);
+          if (targetNode === 'analyst') return dryRunInsightsText(messages);
+          if (targetNode === 'designer') return dryRunPrdText(messages);
+          if (targetNode === 'critic') return JSON.stringify({
+            score: 4.2, summary: '[dry-run] 确定性评审：rubric 固定项与追溯性均满足。', issues: [],
+          });
+          if (targetNode === 'memory') return dryRunMemoryText(messages);
+
+          const round = messages.filter((message) => message.role === 'assistant').length + 1;
+          const { category, sourceIds } = dryRunInputs(messages);
+          if (round === 1) return toolCallCompletionStream(model, {
+            type: 'toolCall', id: 'dry-run-list', name: 'list_reviews', arguments: { category, limit: 50, offset: 0 },
+          });
+          if (round === 2 && sourceIds.length > 0) return toolCallCompletionStream(model, {
+            type: 'toolCall', id: 'dry-run-save', name: 'save_batch', arguments: { sourceIds: sourceIds.slice(0, 5) },
+          });
           return '[dry-run] 采集完成，本次未调用任何真实模型。';
         },
       });
