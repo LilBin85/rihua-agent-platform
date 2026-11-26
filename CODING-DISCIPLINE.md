@@ -5,7 +5,7 @@
 
 | 项 | 内容 |
 |---|---|
-| 文档状态 | v2.6（M6 已通过；2026-11-25 新增 M7 阶段并完成 M7-0 签字；2026-11-26 完成 M7-1、M7-2、M7-3、M7-4、M7-5 签字通过；M7-6…M7-10 未开工） |
+| 文档状态 | v2.7（M6 已通过；2026-11-25 新增 M7 阶段并完成 M7-0 签字；2026-11-26 完成 M7-1…M7-5 签字通过；2026-11-27 M7-6 实现完成待签字；M7-7a…M7-10 未开工） |
 | 适用范围 | 全仓库、全阶段（M1–M7）；脚手架落地后回填附录 B |
 | 上位文档 | `docs/platform-blueprint.md`（平台级）、`docs/rihua-agent-architecture.md`（应用一） |
 | 规则编号 | `R-<域>-<序号>`；域：ENV/FLOW/LAY/TYP/NOD/BUD/ERR/OBS/TST/DAT/DOC/EXC/SIM/CHG |
@@ -275,9 +275,9 @@
 
 ---
 
-### M7 — Pi SDK 生态迁移（M7-0…M7-5 已签字通过，M7-6…M7-10 未开工）
-> **状态：M7-0（2026-11-25）、M7-1 Plan 切片及请求预算恢复、M7-2 ChatBI Query 迁移、M7-3 rihua Scout 迁移、M7-4 Structured turns + VirtualModel + 意图路由账本统一、M7-5 SessionManager 迁移均已签字通过（2026-11-26）；M7-6…M7-10 未开工。** M7-2/M7-3/M7-4/M7-5 证据分别见 [docs/M7-2-delivery-record.md](docs/M7-2-delivery-record.md)、[docs/M7-3-delivery-record.md](docs/M7-3-delivery-record.md)、[docs/M7-4-delivery-record.md](docs/M7-4-delivery-record.md) 与 [docs/M7-5-delivery-record.md](docs/M7-5-delivery-record.md)；治理依据见 [docs/adr/0010-m7-phase-governance.md](docs/adr/0010-m7-phase-governance.md)，分包见迁移计划 §8。
-- [ ] M7-0 只读基线（2026-11-25）、M7-1 Plan 切片、M7-2 ChatBI Query、M7-3 rihua Scout、M7-4 Structured turns + VirtualModel + 意图路由账本统一、M7-5 SessionManager 迁移均已签字通过（2026-11-26）；M7-6…M7-8 按四段式任务包逐包签字；M7-9 可与不依赖 compaction 的包并行但不绕过包验收或 M7 总门禁；M7-10 仅在 M7-9 签字通过后开工。
+### M7 — Pi SDK 生态迁移（M7-0…M7-5 已签字通过，M7-6 实现完成待签字，M7-7a…M7-10 未开工）
+> **状态：M7-0（2026-11-25）、M7-1…M7-5 均已签字通过（2026-11-26）；M7-6 Pi trace + 面板双事实源已完成实现（2026-11-27，待签字）；M7-7a…M7-10 未开工。** M7-2…M7-6 证据分别见 [docs/M7-2-delivery-record.md](docs/M7-2-delivery-record.md)、[docs/M7-3-delivery-record.md](docs/M7-3-delivery-record.md)、[docs/M7-4-delivery-record.md](docs/M7-4-delivery-record.md)、[docs/M7-5-delivery-record.md](docs/M7-5-delivery-record.md) 与 [docs/M7-6-delivery-record.md](docs/M7-6-delivery-record.md)；治理依据见 [docs/adr/0010-m7-phase-governance.md](docs/adr/0010-m7-phase-governance.md)，分包见迁移计划 §8。
+- [ ] M7-0…M7-5 均已签字通过（2026-11-26）；M7-6 实现完成（待签字）；M7-7a…M7-8 按四段式任务包逐包签字；M7-9 可与不依赖 compaction 的包并行但不绕过包验收或 M7 总门禁；M7-10 仅在 M7-9 签字通过后开工。
 ## 13. 破例流程
 
 | 编号 | 规则（硬约束） | 为什么 | 判定方式 |
@@ -330,7 +330,7 @@
 | R-CHG-03 | 每个阶段门禁时做一次"纪律 vs 仓库现状"对齐，漂移项按第 13 章登记 | 防止纪律腐化成装饰 | 门禁清单末项是否含对齐动作 |
 | R-CHG-04 | 主册超过 400 行时拆分：共性纪律留主册，评测/面板/记忆分册在 `docs/discipline/` | 单文件超过一屏半即不可读 | `(Get-Content CODING-DISCIPLINE.md).Count` ≤ 400（当前 400 行） |
 
-> 变更记录：2026-11-23 / 用户批准 / v2.0 完成 M6 与纪律分册拆分；2026-11-25 / 用户治理裁决与签字 / v2.1 新增 M7 阶段（ADR 0010）并完成 M7-0 签字；2026-11-26 / 用户签字 / 完成 M7-1 Plan vertical slice 与请求预算恢复验收，当时 M7-2…M7-10 未开工；2026-11-26 / 用户确认 / v2.2 同步 M7-2 ChatBI Query AgentSession 已完成并合入 main，M7-3…M7-10 未开工；2026-11-26 / 用户签字通过 M7-3 并批准 M7-4 扩包 / v2.4 同步 M7-3 签字通过与 M7-4 Structured turns + VirtualModel + 意图路由账本统一实现完成，M7-5…M7-10 未开工；2026-11-26 / 用户签字通过 M7-4 / v2.5 同步 M7-4 签字通过与 M7-5 SessionManager 迁移实现完成（待签字），M7-6…M7-10 未开工；2026-11-26 / 用户签字通过 M7-5 / v2.6 同步 M7-5 签字通过，M7-6…M7-10 未开工。
+> 变更记录：2026-11-23 / 用户批准 / v2.0 完成 M6 与纪律分册拆分；2026-11-25 / 用户治理裁决与签字 / v2.1 新增 M7 阶段（ADR 0010）并完成 M7-0 签字；2026-11-26 / 用户签字 / 完成 M7-1 Plan vertical slice 与请求预算恢复验收，当时 M7-2…M7-10 未开工；2026-11-26 / 用户确认 / v2.2 同步 M7-2 ChatBI Query AgentSession 已完成并合入 main，M7-3…M7-10 未开工；2026-11-26 / 用户签字通过 M7-3 并批准 M7-4 扩包 / v2.4 同步 M7-3 签字通过与 M7-4 Structured turns + VirtualModel + 意图路由账本统一实现完成，M7-5…M7-10 未开工；2026-11-26 / 用户签字通过 M7-4 / v2.5 同步 M7-4 签字通过与 M7-5 SessionManager 迁移实现完成（待签字），M7-6…M7-10 未开工；2026-11-26 / 用户签字通过 M7-5 / v2.6 同步 M7-5 签字通过，M7-6…M7-10 未开工；2026-11-27 / M7-6 交付 / v2.7 同步 M7-6 Pi trace 与面板双事实源实现完成（待签字），M7-7a…M7-10 未开工。
 ---
 
 ## 16. 简洁纪律（防过度设计与过度防御）
