@@ -72,16 +72,22 @@ function sequencedToolset(results: QueryToolResult[]): ChatbiToolset {
 }
 
 function provider(understanding: Record<string, unknown>): LlmProvider {
+  const chat: LlmProvider['chat'] = async ({ node }) => {
+    if (node !== 'understand') throw new Error(`Unexpected chat node: ${node}`);
+    return completion([{ type: 'text', text: JSON.stringify(understanding) }], 'stop');
+  };
   return {
     name: 'scripted',
-    async chat({ node }) {
-      if (node !== 'understand') throw new Error(`Unexpected chat node: ${node}`);
-      return completion([{ type: 'text', text: JSON.stringify(understanding) }], 'stop');
-    },
-    createHarnessRuntime() {
+    chat,
+    createHarnessRuntime(context) {
       return createDeterministicHarnessRuntime({
         zeroCostModels: true,
-        responder: ({ callIndex }) => {
+        responder: async ({ callIndex, model, prompt }) => {
+          // 非 query 节点（如 understand）委托自身 chat，并同步模型元数据
+          if (context?.node !== undefined && context.node !== 'query') {
+            const { message } = await chat({ tier: 'strong', ...prompt, node: context.node });
+            return completionStream({ ...message, model: model.id, provider: model.provider, api: model.api });
+          }
           if (callIndex !== 1) return '已取到结果。';
           return completionStream(completion(
             [{

@@ -325,11 +325,15 @@ export function createChatbiDryRunProvider(catalog: readonly MetricCatalogItem[]
   };
 
   provider.agentRuntime = (): AgentRuntimeBinding => ({ model: DRY_RUN_MODEL, streamFn });
-  provider.createHarnessRuntime = () => createDeterministicHarnessRuntime({
+  provider.createHarnessRuntime = (context) => createDeterministicHarnessRuntime({
     providerId: provider.name,
     zeroCostModels: true,
     responder: async ({ model, prompt }) => {
-      const { message } = await provider.chat({ tier: 'strong', ...prompt, node: 'query' });
+      const { message } = await provider.chat({
+        tier: 'strong',
+        ...prompt,
+        node: context?.node ?? 'query',
+      });
       return completionStream({ ...message, model: model.id, provider: model.provider, api: model.api });
     },
   });

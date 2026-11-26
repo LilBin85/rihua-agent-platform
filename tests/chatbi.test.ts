@@ -113,16 +113,22 @@ interface ScriptedConfig {
 }
 
 function scriptedProvider(config: ScriptedConfig): LlmProvider {
+  const chat: LlmProvider['chat'] = async ({ node }) => {
+    if (node !== 'understand') throw new Error(`Unexpected chat node: ${node}`);
+    return completion([{ type: 'text', text: JSON.stringify(config.understanding) }], 'stop');
+  };
   return {
     name: 'scripted',
-    async chat({ node }) {
-      if (node !== 'understand') throw new Error(`Unexpected chat node: ${node}`);
-      return completion([{ type: 'text', text: JSON.stringify(config.understanding) }], 'stop');
-    },
-    createHarnessRuntime() {
+    chat,
+    createHarnessRuntime(context) {
       return createDeterministicHarnessRuntime({
         zeroCostModels: true,
-        responder: ({ callIndex }) => {
+        responder: async ({ callIndex, model, prompt }) => {
+          // 非 query 节点（如 understand）委托自身 chat，并同步模型元数据
+          if (context?.node !== undefined && context.node !== 'query') {
+            const { message } = await chat({ tier: 'strong', ...prompt, node: context.node });
+            return completionStream({ ...message, model: model.id, provider: model.provider, api: model.api });
+          }
           if (callIndex !== 1 || config.queryToolArgs === undefined) return '已取到结果。';
           return completionStream(completion(
             [{ type: 'toolCall', id: 'call-1', name: 'query_metric', arguments: config.queryToolArgs as never }],
@@ -250,19 +256,27 @@ describe('chatbi 状态机（M4-5）', () => {
 
   it(`Query Agent 未取到结果时最多运行 ${CHATBI_MAX_QUERY_ROUNDS} 轮并留下缺口`, async () => {
     let queryCalls = 0;
+    const chat: LlmProvider['chat'] = async ({ node }) => {
+      if (node !== 'understand') throw new Error(`Unexpected chat node: ${node}`);
+      return completion([{ type: 'text', text: JSON.stringify(UNDERSTANDING) }], 'stop');
+    };
     const provider: LlmProvider = {
       name: 'query-round-limit',
-      async chat({ node }) {
-        if (node !== 'understand') throw new Error(`Unexpected chat node: ${node}`);
-        return completion([{ type: 'text', text: JSON.stringify(UNDERSTANDING) }], 'stop');
-      },
-      createHarnessRuntime() {
+      chat,
+      createHarnessRuntime(context) {
         return createDeterministicHarnessRuntime({
           zeroCostModels: true,
-          responder: () => completionStream(completion(
-            [{ type: 'toolCall', id: `search-${++queryCalls}`, name: 'search_metrics', arguments: { keyword: 'gmv' } }],
-            'toolUse',
-          ).message),
+          responder: async ({ model, prompt }) => {
+            // 非 query 节点（如 understand）委托自身 chat，并同步模型元数据
+            if (context?.node !== undefined && context.node !== 'query') {
+              const { message } = await chat({ tier: 'strong', ...prompt, node: context.node });
+              return completionStream({ ...message, model: model.id, provider: model.provider, api: model.api });
+            }
+            return completionStream(completion(
+              [{ type: 'toolCall', id: `search-${++queryCalls}`, name: 'search_metrics', arguments: { keyword: 'gmv' } }],
+              'toolUse',
+            ).message);
+          },
         });
       },
     };
