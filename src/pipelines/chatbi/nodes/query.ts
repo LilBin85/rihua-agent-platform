@@ -1,23 +1,24 @@
-import type { AssistantMessage, Message, ToolCall } from '@earendil-works/pi-ai';
+import { randomUUID } from 'node:crypto';
+import { DefaultResourceLoader, SessionManager, createAgentSession } from '@earendil-works/pi-coding-agent';
+import { createHarnessSettingsManager } from '../../../core/harness/structured-turn.js';
+import { wrapAgentStreamWithBudget } from '../../../core/harness/request-budget.js';
 import type { Clock } from '../../../core/blackboard.js';
 import type { Ledger } from '../../../core/ledger.js';
 import type { LlmProvider } from '../../../core/types.js';
 import { CHATBI_MAX_QUERY_ROUNDS, QUERY_AGENT_SYSTEM_PROMPT } from '../constants.js';
-import { CHATBI_TOOLS } from '../query-tools.js';
-import { ChatbiToolError, type ChatbiToolset, type QueryToolResult, type Understanding } from '../types.js';
+import { CHATBI_TOOL_NAMES, createQueryTools } from '../query-tools.js';
+import type { ChatbiToolset, QueryToolResult, Understanding } from '../types.js';
 
-/** Legacy hand-written QUERYING loop retained as a comparison and rollback implementation. */
-
-export { CHATBI_TOOL_NAMES } from '../query-tools.js';
+export { CHATBI_TOOL_NAMES };
 
 export interface QueryAgentOptions {
   provider: LlmProvider;
   toolset: ChatbiToolset;
   ledger: Ledger;
   clock: Clock;
+  cwd: string;
   question: string;
   understanding: Understanding;
-  /** M5-4：上一轮代码校验未通过时的结构化纠正指令（≤3 轮，由状态机传入）。 */
   correction?: { round: number; issues: { code: string; suggestion: string }[] };
 }
 
@@ -25,124 +26,74 @@ export interface QueryAgentResult {
   result?: QueryToolResult;
   denied?: { code: string; message: string };
   gaps: string[];
-  /** 工具调用轨迹（测试与证据链用，不落正文）。 */
   toolTrace: string[];
-  /** 被拒绝的裸 SQL 尝试次数（安全断言用）。 */
   rawSqlRejected: number;
 }
 
-function toolCallsOf(message: AssistantMessage): ToolCall[] {
-  return message.content.filter((block): block is ToolCall => block.type === 'toolCall');
-}
-
-function textOf(message: AssistantMessage): string {
-  return message.content.flatMap((block) => (block.type === 'text' ? [block.text] : [])).join('\n').trim();
-}
-
-const FORBIDDEN_SQL_KEYS = ['sql', 'rawSql', 'query'] as const;
-
-function containsSql(args: unknown): boolean {
-  return (
-    typeof args === 'object' &&
-    args !== null &&
-    FORBIDDEN_SQL_KEYS.some((key) => key in (args as Record<string, unknown>))
-  );
-}
-
 export async function runQueryAgent(options: QueryAgentOptions): Promise<QueryAgentResult> {
-  const { provider, toolset, ledger, clock } = options;
-  const gaps: string[] = [];
-  const toolTrace: string[] = [];
-  let result: QueryToolResult | undefined;
-  let denied: QueryAgentResult['denied'];
-  let rawSqlRejected = 0;
-
-  const messages: Message[] = [{
-    role: 'user',
-    content: [
+  const { provider, toolset, ledger, clock, cwd } = options;
+  const runId = randomUUID();
+  const deadlineMs = clock.now() + ledger.limitOf('query').wallclockMs;
+  const binding = await provider.createHarnessRuntime?.({ node: 'query' });
+  if (binding === undefined) throw new Error('provider 未提供 Query harness runtime');
+  const calls = createQueryTools(toolset, ledger, runId, deadlineMs);
+  const settingsManager = createHarnessSettingsManager();
+  const resourceLoader = new DefaultResourceLoader({
+    cwd, agentDir: cwd, settingsManager,
+    noExtensions: true, noSkills: true, noPromptTemplates: true, noThemes: true, noContextFiles: true,
+    systemPromptOverride: () => QUERY_AGENT_SYSTEM_PROMPT,
+    appendSystemPromptOverride: () => [],
+    extensionFactories: [calls.policy, (pi) => {
+      pi.on('before_agent_start', () => ({ systemPrompt: QUERY_AGENT_SYSTEM_PROMPT }));
+    }],
+  });
+  await resourceLoader.reload();
+  const { session } = await createAgentSession({
+    cwd, modelRuntime: binding.modelRuntime, ...binding.getModelForTier('strong'),
+    tools: [...CHATBI_TOOL_NAMES], customTools: calls.tools,
+    resourceLoader, settingsManager, sessionManager: SessionManager.inMemory(cwd),
+  });
+  try {
+    session.agent.toolExecution = 'sequential';
+    let turns = 0;
+    const finishTurn = session.agent.finishTurn;
+    session.agent.finishTurn = async (turn, signal) => {
+      const decision = await finishTurn?.(turn, signal);
+      turns++;
+      if (calls.stop()) return { action: 'end' };
+      if (turn.toolResults.length === 0) {
+        calls.outcome.gaps.push('查询 agent 未调用 query_metric 即结束');
+        return { action: 'end' };
+      }
+      if (turns >= CHATBI_MAX_QUERY_ROUNDS) {
+        calls.outcome.gaps.push(`查询 agent 达到 ${CHATBI_MAX_QUERY_ROUNDS} 轮上限仍未取到结果`);
+        return { action: 'end' };
+      }
+      return decision ?? undefined;
+    };
+    session.agent.streamFunction = wrapAgentStreamWithBudget(session.agent.streamFunction, {
+      ledger, clock, node: 'query', runId, deadlineMs,
+      getRequestId: () => `${runId}-turn-${turns + 1}`,
+      onBudgetRejected: (error) => calls.outcome.gaps.push(`模型预算耗尽（${error.dimension}）`),
+    });
+    await session.bindExtensions({});
+    await session.prompt([
       `用户问题：${options.question}`,
       `已解析请求（必须优先使用）：${JSON.stringify(options.understanding)}`,
       ...(options.correction === undefined ? [] : [
-        `自纠错第 ${options.correction.round} 轮：上一轮代码校验未通过，必须按以下问题修正查询后重查（不要重复同样的请求）：`,
+        `自纠错第 ${options.correction.round} 轮：按以下问题修正查询后重查：`,
         ...options.correction.issues.map((issue) => `- [${issue.code}] ${issue.suggestion}`),
       ]),
-      '请调用语义层工具取数；拿到非空结果后停止。',
-    ].join('\n'),
-    timestamp: clock.now(),
-  }];
-
-  const runTurn = async (round: number): Promise<AssistantMessage> => {
-    const reservation = ledger.reserve({
-      node: 'query', type: 'llm', name: `query.turn.${round}`, tokens: 0, costCNY: 0, startedMs: clock.now(),
-    });
-    let completion;
-    try {
-      completion = await provider.chat({ tier: 'strong', system: QUERY_AGENT_SYSTEM_PROMPT, messages, tools: CHATBI_TOOLS, node: 'query' });
-    } catch (error) {
-      ledger.rollback(reservation);
-      throw error;
+      '请调用语义层工具取数；拿到结果后停止。',
+    ].join('\n'), { expandPromptTemplates: false });
+    calls.throwFatal();
+    if (session.agent.state.errorMessage && calls.outcome.gaps.length === 0) {
+      calls.outcome.gaps.push('查询模型请求失败或已取消');
     }
-    ledger.commit(reservation, {
-      tokens: completion.tokens,
-      costCNY: completion.costCNY,
-      cacheRead: completion.message.usage.cacheRead,
-      inputTokens: completion.message.usage.input,
-      outputTokens: completion.message.usage.output,
-    });
-    return completion.message;
-  };
-
-  const recordToolCall = (name: string): void => {
-    const reservation = ledger.reserve({ node: 'query', type: 'tool', name, tokens: 0, costCNY: 0 });
-    ledger.commit(reservation);
-  };
-
-  const callTool = async (call: ToolCall): Promise<{ text: string; isError: boolean }> => {
-    if (containsSql(call.arguments)) {
-      rawSqlRejected += 1;
-      gaps.push(`拒绝裸 SQL 工具调用：${call.name} 参数中出现 sql/rawSql/query 字段`);
-      return { text: '禁止在工具参数中携带 SQL；请改用结构化指标请求。', isError: true };
-    }
-    try {
-      if (call.name === 'search_metrics') return { text: JSON.stringify(toolset.searchMetrics(call.arguments as { keyword?: string })), isError: false };
-      if (call.name === 'describe_metric') return { text: JSON.stringify(toolset.describeMetric(call.arguments as { name: string })), isError: false };
-      if (call.name === 'query_metric') {
-        result = await toolset.queryMetric(call.arguments);
-        return { text: JSON.stringify(result), isError: false };
-      }
-      return { text: `未知工具：${call.name}`, isError: true };
-    } catch (error) {
-      if (!(error instanceof ChatbiToolError)) throw error;
-      if (error.code === 'governance_scope' || error.code === 'metric_forbidden') denied = { code: error.code, message: error.message };
-      gaps.push(`工具 ${call.name} 返回错误：${error.message}`);
-      return { text: JSON.stringify({ error: { code: error.code, message: error.message } }), isError: true };
-    }
-  };
-
-  for (let round = 1; round <= CHATBI_MAX_QUERY_ROUNDS; round += 1) {
-    const message = await runTurn(round);
-    messages.push(message);
-    const calls = toolCallsOf(message);
-    if (calls.length === 0) {
-      if (result === undefined && denied === undefined) {
-        const text = textOf(message);
-        gaps.push(`查询 agent 未调用 query_metric 即结束${text.length > 0 ? `：${text}` : ''}`);
-      }
-      break;
-    }
-    for (const call of calls) {
-      toolTrace.push(call.name);
-      recordToolCall(call.name);
-      const outcome = await callTool(call);
-      messages.push({
-        role: 'toolResult', toolCallId: call.id, toolName: call.name,
-        content: [{ type: 'text', text: outcome.text }], isError: outcome.isError, timestamp: clock.now(),
-      });
-      if (denied !== undefined) break;
-    }
-    if (denied !== undefined || result !== undefined) break;
-    if (round === CHATBI_MAX_QUERY_ROUNDS) gaps.push(`查询 agent 达到 ${CHATBI_MAX_QUERY_ROUNDS} 轮上限仍未取到结果`);
+    const { result, denied, ...rest } = calls.outcome;
+    return { ...rest, ...(result === undefined ? {} : { result }), ...(denied === undefined ? {} : { denied }) };
+  } finally {
+    session.dispose();
+    await calls.releasePending();
   }
-
-  return { ...(result === undefined ? {} : { result }), ...(denied === undefined ? {} : { denied }), gaps, toolTrace, rawSqlRejected };
 }

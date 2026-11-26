@@ -4,7 +4,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { Blackboard } from '../src/core/blackboard.js';
-import { TASK_LOCK_FILE } from '../src/core/constants.js';
+import { GLOBAL_BUDGET, TASK_LOCK_FILE } from '../src/core/constants.js';
 import {
   TaskLockError,
   acquireTaskLockSync,
@@ -462,6 +462,82 @@ describe('M7-1 请求预扣日志、四态流转、三点崩溃恢复与分栏�
       }),
     ).toThrowError(TaskLockError);
     fs.unlinkSync(lockPath);
+  });
+
+  it.each(['node', 'global'] as const)('并发争抢最后一个工具额度（%s）', async (scope) => {
+    const toolCalls = scope === 'node' ? 1 : GLOBAL_BUDGET.toolCalls + 1;
+    const budgets = { ...NODE_BUDGETS, scout: { tokens: 0, llmCalls: 0, toolCalls, wallclockMs: 100 } };
+    if (scope === 'global') {
+      for (let i = 1; i < GLOBAL_BUDGET.toolCalls; i += 1) {
+        blackboard.appendLedgerLine({
+          ts: new Date(0).toISOString(), node: 'other', type: 'tool', name: 'lookup',
+          tokens: 0, costCNY: 0, latencyMs: 0, status: 'ok',
+        });
+      }
+    }
+    ledger.updateBudgets(budgets);
+    const peer = new Ledger(blackboard, fakeClock(), budgets);
+    const input = { node: 'scout', runId: 'run', name: 'lookup' };
+    const results = await Promise.allSettled([
+      ledger.reserveToolAttempt({ ...input, toolCallId: 'one' }),
+      peer.reserveToolAttempt({ ...input, toolCallId: 'two' }),
+    ]);
+    const admitted = results.filter((result) => result.status === 'fulfilled');
+    const rejected = results.filter((result) => result.status === 'rejected');
+    expect(admitted).toHaveLength(1);
+    expect(rejected).toHaveLength(1);
+    expect(rejected[0]?.reason).toBeInstanceOf(BudgetExceededError);
+    expect(rejected[0]?.reason).toMatchObject({ dimension: 'toolCalls', limit: scope === 'node' ? 1 : GLOBAL_BUDGET.toolCalls });
+    const reservation = admitted[0]!.value;
+    expect(reservation).not.toHaveProperty('modelId');
+    expect(blackboard.readRequestJournalEntries()).toEqual([
+      expect.objectContaining({ state: 'reserved', kind: 'tool' }),
+    ]);
+
+    const reopened = new Ledger(blackboard, fakeClock(), budgets);
+    expect(reopened.usedOf('scout')).toEqual({ tokens: 0, toolCalls: 1, llmCalls: 0 });
+    await expect(reopened.reserveToolAttempt({ ...input, toolCallId: 'three' })).rejects.toThrow(BudgetExceededError);
+    await ledger.markAttemptDispatching(reservation);
+    expect(new Ledger(blackboard, fakeClock(), budgets).accountingProjection().perNode.get('scout')?.toolCalls).toBe(1);
+    const line = await ledger.settleAttempt(reservation, { status: 'failed' });
+    expect(line).toMatchObject({ type: 'tool', name: 'lookup', tokens: 0, costCNY: 0, status: 'failed', toolDispatch: 'dispatched' });
+    expect(line).not.toHaveProperty('budgetTokens');
+    await expect(ledger.settleAttempt(reservation, { status: 'ok' })).resolves.toEqual(line);
+    expect(ledger.usedOf('scout')).toEqual({ tokens: 0, toolCalls: 1, llmCalls: 0 });
+  });
+
+  it('工具恢复：未派发释放，已派发结果未知，已落账只补 settled', async () => {
+    const input = { node: 'scout', name: 'lookup' };
+    const unstarted = await ledger.reserveToolAttempt({ ...input, runId: 'a:b', toolCallId: 'c' });
+    const unknown = await ledger.reserveToolAttempt({ ...input, runId: 'a', toolCallId: 'b:c' });
+    const recorded = await ledger.reserveToolAttempt({ ...input, runId: 'a', toolCallId: 'c' });
+    expect(new Set([unstarted.attemptId, unknown.attemptId, recorded.attemptId]).size).toBe(3);
+    await expect(ledger.reserveToolAttempt({ ...input, runId: 'a', toolCallId: 'c' })).rejects.toThrow(RequestJournalTransitionError);
+    await expect(ledger.reserveToolAttempt({ ...input, runId: 'a', toolCallId: 'late', deadlineMs: -1 })).rejects.toMatchObject({ dimension: 'wallclockMs' });
+    await ledger.markAttemptDispatching(unknown);
+    await ledger.markAttemptDispatching(recorded);
+    await expect(ledger.releaseAttempt(unknown, 'too late')).rejects.toThrow(RequestJournalTransitionError);
+    await expect(ledger.settleAttempt(recorded, {
+      status: 'ok', afterLedgerAppend: () => { throw new Error('simulated crash'); },
+    })).rejects.toThrow('simulated crash');
+
+    const crashedOwner = { isProcessAlive: (): 'dead' => 'dead' };
+    expect(recoverRequestJournal(blackboard, fakeClock(), crashedOwner)).toEqual({
+      releasedAttemptIds: [unstarted.attemptId],
+      recoveredFailedAttemptIds: [unknown.attemptId],
+      completedSettledAttemptIds: [recorded.attemptId],
+    });
+    const reopened = new Ledger(blackboard, fakeClock(), NODE_BUDGETS, crashedOwner);
+    const lines = blackboard.readLedgerLines();
+    expect(lines).toHaveLength(2);
+    expect(lines.find((line) => line.attemptId === unknown.attemptId)).toMatchObject({
+      type: 'tool', name: 'lookup', status: 'failed', toolDispatch: 'unknown', tokens: 0, costCNY: 0,
+    });
+    expect(reopened.usedOf('scout')).toEqual({ tokens: 0, toolCalls: 2, llmCalls: 0 });
+    expect(reopened.accountingProjection().global.usageEstimatedCalls).toBe(0);
+    const next = await reopened.reserveToolAttempt({ ...input, runId: 'next', toolCallId: 'c' });
+    await reopened.releaseAttempt(next, 'aborted before dispatch');
+    expect(reopened.usedOf('scout').toolCalls).toBe(2);
   });
 
   it('projectTaskAccounting：历史无 budgetTokens 的 failed 行计 0，新格式 failed 行按保守预扣计入', () => {

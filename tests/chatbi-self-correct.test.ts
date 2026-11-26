@@ -4,7 +4,9 @@ import path from 'node:path';
 import type { AssistantMessage } from '@earendil-works/pi-ai';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import type { Clock } from '../src/core/blackboard.js';
-import type { LlmProvider, ScoutChatRequest } from '../src/core/types.js';
+import { createDeterministicHarnessRuntime } from '../src/core/harness/model-runtime.js';
+import { completionStream } from '../src/core/llm-provider.js';
+import type { LlmProvider } from '../src/core/types.js';
 import { runChatbi } from '../src/pipelines/chatbi/state-machine.js';
 import { ChatbiToolError, type ChatbiToolset, type MetricCatalogItem, type QueryToolResult } from '../src/pipelines/chatbi/types.js';
 
@@ -72,25 +74,26 @@ function sequencedToolset(results: QueryToolResult[]): ChatbiToolset {
 function provider(understanding: Record<string, unknown>): LlmProvider {
   return {
     name: 'scripted',
-    async chat({ node, messages }: ScoutChatRequest) {
-      if (node === 'understand') {
-        return completion([{ type: 'text', text: JSON.stringify(understanding) }], 'stop');
-      }
-      const assistantTurns = messages.filter((message) => message.role === 'assistant').length;
-      if (assistantTurns === 0) {
-        return completion(
-          [
-            {
+    async chat({ node }) {
+      if (node !== 'understand') throw new Error(`Unexpected chat node: ${node}`);
+      return completion([{ type: 'text', text: JSON.stringify(understanding) }], 'stop');
+    },
+    createHarnessRuntime() {
+      return createDeterministicHarnessRuntime({
+        zeroCostModels: true,
+        responder: ({ callIndex }) => {
+          if (callIndex !== 1) return '已取到结果。';
+          return completionStream(completion(
+            [{
               type: 'toolCall',
               id: 'call-1',
               name: 'query_metric',
               arguments: { metric: METRIC.name, timeRange: { start: '2025-01-01', end: '2025-12-31' } },
-            },
-          ],
-          'toolUse',
-        );
-      }
-      return completion([{ type: 'text', text: '已取到结果。' }], 'stop');
+            }],
+            'toolUse',
+          ).message);
+        },
+      });
     },
   };
 }

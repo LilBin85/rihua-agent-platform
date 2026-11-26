@@ -1,9 +1,11 @@
 import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 import type { Blackboard, Clock } from './blackboard.js';
 import type { BudgetUsage } from './budget-guard.js';
 import { GLOBAL_BUDGET, MIN_OUTPUT_TOKENS, type Budget } from './constants.js';
 import {
+  detectProcessLiveness,
   withTaskLock,
   withTaskLockSync,
   type TaskLockOptions,
@@ -120,19 +122,25 @@ export interface ReserveAttemptInput {
   deadlineMs?: number;
 }
 
-export interface AttemptReservation {
+interface AttemptIdentity {
   readonly taskId: string;
   readonly node: NodeName;
   readonly runId: string;
   readonly requestId: string;
   readonly attemptId: string;
+  readonly reservedAtMs: number;
+}
+
+export interface ModelAttemptReservation extends AttemptIdentity {
+  readonly kind?: 'llm';
   readonly modelId: string;
   readonly estimatedInputTokens: number;
   readonly maxOutputTokens: number;
   readonly budgetTokens: number;
   readonly estimatedCostCNY: number;
-  readonly reservedAtMs: number;
 }
+
+export type AttemptReservation = ModelAttemptReservation | (AttemptIdentity & { readonly kind: 'tool' });
 
 export interface AttemptActualUsage {
   tokens: number;
@@ -298,6 +306,7 @@ export function buildAttemptJournalMap(
 export function recoverRequestJournal(
   blackboard: Blackboard,
   clock: Clock,
+  { hostname = os.hostname(), isProcessAlive = detectProcessLiveness }: TaskLockOptions = {},
 ): RequestRecoverySummary {
   const releasedAttemptIds: string[] = [];
   const recoveredFailedAttemptIds: string[] = [];
@@ -324,6 +333,14 @@ export function recoverRequestJournal(
   for (const [attemptId, record] of records.entries()) {
     const existingLine = ledgerByAttemptId.get(attemptId);
     const { reserved } = record;
+    if (
+      reserved.kind === 'tool' &&
+      record.releasedReason === undefined &&
+      record.settledStatus === undefined &&
+      (reserved.ownerHostname !== hostname || isProcessAlive(reserved.ownerPid) !== 'dead')
+    ) {
+      continue;
+    }
     const base = {
       v: 1 as const,
       ts: new Date(clock.now()).toISOString(),
@@ -332,6 +349,24 @@ export function recoverRequestJournal(
       runId: reserved.runId,
       requestId: reserved.requestId,
       attemptId: reserved.attemptId,
+    };
+
+    // 已派发工具仅确认占用额度，不估算模型用量。
+    const failedLine: LedgerLine = {
+      ts: base.ts,
+      node: reserved.node,
+      type: reserved.kind === 'tool' ? 'tool' : 'llm',
+      name: reserved.kind === 'tool' ? reserved.name : `${reserved.node}.recovered`,
+      tokens: 0,
+      costCNY: 0,
+      latencyMs: 0,
+      status: 'failed',
+      attemptId,
+      ...(reserved.kind === 'tool' ? { toolDispatch: 'unknown' } : {
+        budgetTokens: reserved.budgetTokens,
+        usageEstimated: true,
+        estimatedCostCNY: reserved.estimatedCostCNY,
+      }),
     };
 
     if (record.releasedReason !== undefined) {
@@ -347,20 +382,7 @@ export function recoverRequestJournal(
     if (record.settledStatus !== undefined) {
       if (existingLine === undefined) {
         // 极端中断兜底：已有 settled 但缺失账本行时按保守预扣补齐一条
-        blackboard.appendLedgerLine({
-          ts: base.ts,
-          node: reserved.node,
-          type: 'llm',
-          name: `${reserved.node}.recovered`,
-          tokens: 0,
-          costCNY: 0,
-          latencyMs: 0,
-          status: 'failed',
-          attemptId,
-          budgetTokens: reserved.budgetTokens,
-          usageEstimated: true,
-          estimatedCostCNY: reserved.estimatedCostCNY,
-        });
+        blackboard.appendLedgerLine(failedLine);
         recoveredFailedAttemptIds.push(attemptId);
       }
       continue;
@@ -392,20 +414,7 @@ export function recoverRequestJournal(
     }
 
     // 崩溃点 B：已进入 dispatching 但无账本行 -> 无法证明远端未执行，按保守预扣结算后置 settled
-    blackboard.appendLedgerLine({
-      ts: base.ts,
-      node: reserved.node,
-      type: 'llm',
-      name: `${reserved.node}.recovered`,
-      tokens: 0,
-      costCNY: 0,
-      latencyMs: 0,
-      status: 'failed',
-      attemptId,
-      budgetTokens: reserved.budgetTokens,
-      usageEstimated: true,
-      estimatedCostCNY: reserved.estimatedCostCNY,
-    });
+    blackboard.appendLedgerLine(failedLine);
     blackboard.appendRequestJournal({
       ...base,
       state: 'settled',
@@ -475,6 +484,11 @@ export function projectTaskAccounting(
     else global.llmCalls += 1;
 
     // 2. 预算占用与估算分栏（Budget & Estimates）
+    if (isTool && line.toolDispatch !== undefined) {
+      target.budgetToolCalls += 1;
+      global.budgetToolCalls += 1;
+      continue;
+    }
     if (line.budgetTokens === undefined) {
       // 历史无 budgetTokens 行：仅 status === 'ok' 计预算占用，failed 计 0
       if (line.status === 'ok') {
@@ -531,6 +545,15 @@ export function projectTaskAccounting(
 
     const { reserved } = record;
     const target = ensureNode(reserved.node);
+    if (reserved.kind === 'tool') {
+      target.budgetToolCalls += 1;
+      global.budgetToolCalls += 1;
+      if (record.hasDispatching) {
+        target.toolCalls += 1;
+        global.toolCalls += 1;
+      }
+      continue;
+    }
 
     target.budgetTokens += reserved.budgetTokens;
     target.budgetLlmCalls += 1;
@@ -575,7 +598,7 @@ export class Ledger {
     if (fs.existsSync(blackboard.requestsPath)) {
       withTaskLockSync(
         blackboard.taskDir,
-        () => recoverRequestJournal(blackboard, clock),
+        () => recoverRequestJournal(blackboard, clock, this.lockOptions),
         this.lockOptions,
       );
     }
@@ -662,34 +685,11 @@ export class Ledger {
    * M7-1 短锁 1：在跨进程任务短锁内读取在途投影、检查额度并原子追加 `reserved` 事件。
    * 锁在 `reserved` 落盘后立即释放，绝不跨底层网络流持有；在途兄弟请求由投影占住额度，重启恢复在 `new Ledger` 构造期执行。
    */
-  async reserveAttempt(input: ReserveAttemptInput): Promise<AttemptReservation> {
-    return await withTaskLock(
-      this.blackboard.taskDir,
-      () => {
-        const ledgerLines = this.blackboard.readLedgerLines();
-        const journalEntries = fs.existsSync(this.blackboard.requestsPath)
-          ? this.blackboard.readRequestJournalEntries()
-          : [];
-        const records = buildAttemptJournalMap(journalEntries);
-        if (
-          records.has(input.attemptId) ||
-          ledgerLines.some((line) => line.attemptId === input.attemptId)
-        ) {
-          throw new RequestJournalTransitionError(
-            input.attemptId,
-            `禁止重复使用同一 attemptId 发起请求：${input.attemptId}`,
-          );
-        }
-
-        const projection = projectTaskAccounting(ledgerLines, journalEntries);
-        this.projection = projection;
-
-        const limit = this.limitOf(input.node);
-        const used = projection.perNode.get(input.node) ?? emptyNodeAccounting(input.node);
-
-        if (input.deadlineMs !== undefined && this.clock.now() > input.deadlineMs) {
-          throw new BudgetExceededError(input.node, 'wallclockMs', limit.wallclockMs);
-        }
+  async reserveAttempt(input: ReserveAttemptInput): Promise<ModelAttemptReservation> {
+    return await this.withAttemptAdmission(
+      input,
+      (used, limit) => {
+        const projection = this.projection;
         if (used.overrun) {
           throw new BudgetExceededError(input.node, 'tokens', limit.tokens);
         }
@@ -765,8 +765,68 @@ export class Ledger {
           reservedAtMs,
         };
       },
-      this.lockOptions,
     );
+  }
+
+  async reserveToolAttempt(input: {
+    node: NodeName;
+    runId: string;
+    toolCallId: string;
+    name: string;
+    deadlineMs?: number;
+  }): Promise<AttemptReservation> {
+    const attemptId = `tool:${JSON.stringify([input.runId, input.toolCallId])}`;
+    return await this.withAttemptAdmission({ ...input, attemptId }, (used, limit) => {
+      if (used.budgetToolCalls + 1 > limit.toolCalls) {
+        throw new BudgetExceededError(input.node, 'toolCalls', limit.toolCalls);
+      }
+      if (this.projection.global.budgetToolCalls + 1 > GLOBAL_BUDGET.toolCalls) {
+        throw new BudgetExceededError(input.node, 'toolCalls', GLOBAL_BUDGET.toolCalls);
+      }
+      const reservedAtMs = this.clock.now();
+      const identity = {
+        taskId: this.resolveTaskId(),
+        node: input.node,
+        runId: input.runId,
+        requestId: input.toolCallId,
+        attemptId,
+      };
+      this.blackboard.appendRequestJournal({
+        ...identity,
+        v: 1,
+        ts: new Date(reservedAtMs).toISOString(),
+        state: 'reserved',
+        kind: 'tool',
+        name: input.name,
+        ownerPid: process.pid,
+        ownerHostname: this.lockOptions.hostname ?? os.hostname(),
+      });
+      this.refreshProjection();
+      return { ...identity, kind: 'tool', reservedAtMs };
+    });
+  }
+
+  private async withAttemptAdmission<T>(
+    input: { node: NodeName; attemptId: string; deadlineMs?: number },
+    reserve: (used: NodeAccounting, limit: Budget) => T,
+  ): Promise<T> {
+    return await withTaskLock(this.blackboard.taskDir, () => {
+      const lines = this.blackboard.readLedgerLines();
+      const entries = this.blackboard.readRequestJournalEntries();
+      if (entries.some((entry) => entry.attemptId === input.attemptId) ||
+          lines.some((line) => line.attemptId === input.attemptId)) {
+        throw new RequestJournalTransitionError(
+          input.attemptId,
+          `禁止重复使用同一 attemptId 发起请求：${input.attemptId}`,
+        );
+      }
+      this.projection = projectTaskAccounting(lines, entries);
+      const limit = this.limitOf(input.node);
+      if (input.deadlineMs !== undefined && this.clock.now() > input.deadlineMs) {
+        throw new BudgetExceededError(input.node, 'wallclockMs', limit.wallclockMs);
+      }
+      return reserve(this.nodeAccountingOf(input.node), limit);
+    }, this.lockOptions);
   }
 
   /**
@@ -912,6 +972,26 @@ export class Ledger {
           );
         }
 
+        if (record.reserved.kind === 'tool') {
+          const nowMs = this.clock.now();
+          const line: LedgerLine = {
+            ts: new Date(nowMs).toISOString(),
+            node: record.reserved.node,
+            type: 'tool',
+            name: record.reserved.name,
+            tokens: 0,
+            costCNY: 0,
+            latencyMs: Math.max(0, outcome.latencyMs ?? nowMs - reservation.reservedAtMs),
+            status: outcome.status,
+            attemptId: reservation.attemptId,
+            toolDispatch: 'dispatched',
+          };
+          this.blackboard.appendLedgerLine(line);
+          this.refreshProjection();
+          return line;
+        }
+
+        const { budgetTokens, estimatedCostCNY } = record.reserved;
         const hasActualObject = outcome.actualUsage !== undefined;
         const hasExplicitTokens = outcome.tokens !== undefined;
         const hasReliableUsage =
@@ -925,7 +1005,7 @@ export class Ledger {
         const inputTokens = outcome.actualUsage?.inputTokens ?? outcome.inputTokens;
         const outputTokens = outcome.actualUsage?.outputTokens ?? outcome.outputTokens;
         const cacheRead = outcome.actualUsage?.cacheRead ?? outcome.cacheRead;
-        const overrun = tokens > reservation.budgetTokens;
+        const overrun = tokens > budgetTokens;
         const nowMs = this.clock.now();
         const latencyMs = Math.max(0, outcome.latencyMs ?? nowMs - reservation.reservedAtMs);
 
@@ -939,9 +1019,9 @@ export class Ledger {
           latencyMs,
           status: outcome.status,
           attemptId: reservation.attemptId,
-          budgetTokens: reservation.budgetTokens,
+          budgetTokens,
           usageEstimated,
-          ...(usageEstimated ? { estimatedCostCNY: reservation.estimatedCostCNY } : {}),
+          ...(usageEstimated ? { estimatedCostCNY } : {}),
           ...(overrun ? { overrun: true } : {}),
           ...(cacheRead !== undefined ? { cacheRead } : {}),
           ...(inputTokens !== undefined ? { inputTokens } : {}),

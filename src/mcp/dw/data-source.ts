@@ -86,13 +86,17 @@ export class DwDataSource {
 
   /** 指标口径：定义、表达式、可用维度、时间行为与一个可直接提交的示例请求。 */
   describeMetric(name: string): unknown {
+    return this.prepareDescribeMetric(name)();
+  }
+
+  prepareDescribeMetric(name: string): () => unknown {
     const metric = findMetric(this.model, name);
     if (metric === undefined) throw new GovernanceError('unknown_metric', `未知指标：${name}`);
     const role = findRole(this.model, this.role);
     if (role === undefined || !role.metrics.includes(metric.name)) {
       throw new GovernanceError('metric_forbidden', `角色 ${this.role} 无权查询指标 ${name}`);
     }
-    return {
+    return () => ({
       metric: {
         name: metric.name,
         label: metric.label,
@@ -108,12 +112,20 @@ export class DwDataSource {
         dimensions: [metric.dimensions[0]],
         timeRange: { start: '2025-01-01', end: '2025-12-31' },
       },
-    };
+    });
   }
 
   /** 受控查询：只接受结构化请求；编译期注入角色范围，越权抛 GovernanceError。 */
-  async queryMetric(rawRequest: unknown): Promise<QueryResponse> {
+  prepareQueryMetric(rawRequest: unknown): () => Promise<QueryResponse> {
     const compiled = compileQuery(this.model, rawRequest, this.role);
+    return () => this.executeQuery(compiled);
+  }
+
+  async queryMetric(rawRequest: unknown): Promise<QueryResponse> {
+    return this.prepareQueryMetric(rawRequest)();
+  }
+
+  private async executeQuery(compiled: ReturnType<typeof compileQuery>): Promise<QueryResponse> {
     const executed = await executeCompiled(this.connection, compiled);
     const note =
       executed.rowCount === 0

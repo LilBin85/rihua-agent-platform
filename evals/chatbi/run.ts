@@ -6,7 +6,6 @@ import { createZhipuProvider, loadZhipuConfig } from '../../src/core/llm-provide
 import { DB_PATH } from '../../src/mcp/dw/build-db.js';
 import { DwDataSource } from '../../src/mcp/dw/data-source.js';
 import { createChatbiDryRunProvider } from '../../src/pipelines/chatbi/dry-run.js';
-import { runQueryAgentPi } from '../../src/pipelines/chatbi/nodes/query-pi.js';
 import { runChatbi } from '../../src/pipelines/chatbi/state-machine.js';
 import type { ChatbiResult } from '../../src/pipelines/chatbi/types.js';
 import type { LlmProvider } from '../../src/core/types.js';
@@ -79,7 +78,6 @@ async function main(): Promise<void> {
         provider,
         toolset,
         catalog,
-        queryRunner: runQueryAgentPi,
       });
       if (process.env.DEBUG_EVAL === '1') process.stderr.write(`[eval] ${question.id} -> ${result.state}/${result.status}\n`);
       outcomes.push(await assess(question, result, connection));

@@ -80,6 +80,8 @@ export const LedgerLineSchema = z.object({
   attemptId: z.string().min(1).optional(),
   /** M7-1 新增（只增不改）：本次尝试保守预扣的预算 token 上限。 */
   budgetTokens: z.number().int().nonnegative().optional(),
+  /** M7-2：已派发的工具占用一个额度；崩溃恢复时不能断言执行结果。 */
+  toolDispatch: z.enum(['dispatched', 'unknown']).optional(),
   /** M7-1 新增（只增不改）：缺少可靠实际用量时按保守预算估算结算。 */
   usageEstimated: z.boolean().optional(),
   /** M7-1 新增（只增不改）：未知实际用量时的保守估算成本，与实际 costCNY 分栏存放。 */
@@ -101,16 +103,26 @@ export const RequestJournalBaseSchema = z.object({
 });
 export type RequestJournalBase = z.infer<typeof RequestJournalBaseSchema>;
 
-/** M7-1：requests.jsonl 四态日志条目（reserved -> dispatching -> settled 或 reserved -> released）。 */
+const RequestReservedSchema = RequestJournalBaseSchema.extend({ state: z.literal('reserved') });
+
+/** M7-1/M7-2：共用四态日志，旧模型预扣没有 kind 字段。 */
 export const RequestJournalEntrySchema = z.discriminatedUnion('state', [
-  RequestJournalBaseSchema.extend({
-    state: z.literal('reserved'),
-    modelId: z.string().min(1),
-    estimatedInputTokens: z.number().int().nonnegative(),
-    maxOutputTokens: z.number().int().positive(),
-    budgetTokens: z.number().int().positive(),
-    estimatedCostCNY: z.number().nonnegative(),
-  }),
+  z.discriminatedUnion('kind', [
+    RequestReservedSchema.extend({
+      kind: z.literal('llm').optional(),
+      modelId: z.string().min(1),
+      estimatedInputTokens: z.number().int().nonnegative(),
+      maxOutputTokens: z.number().int().positive(),
+      budgetTokens: z.number().int().positive(),
+      estimatedCostCNY: z.number().nonnegative(),
+    }),
+    RequestReservedSchema.extend({
+      kind: z.literal('tool'),
+      name: z.string().min(1),
+      ownerPid: z.number().int().positive(),
+      ownerHostname: z.string().min(1),
+    }),
+  ]),
   RequestJournalBaseSchema.extend({
     state: z.literal('dispatching'),
   }),

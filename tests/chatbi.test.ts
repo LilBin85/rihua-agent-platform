@@ -4,7 +4,9 @@ import path from 'node:path';
 import type { AssistantMessage } from '@earendil-works/pi-ai';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import type { Clock } from '../src/core/blackboard.js';
-import type { LlmProvider, ScoutChatRequest } from '../src/core/types.js';
+import { createDeterministicHarnessRuntime } from '../src/core/harness/model-runtime.js';
+import { completionStream } from '../src/core/llm-provider.js';
+import type { LlmProvider } from '../src/core/types.js';
 import {
   ChatbiToolError,
   type ChatbiToolset,
@@ -113,25 +115,21 @@ interface ScriptedConfig {
 function scriptedProvider(config: ScriptedConfig): LlmProvider {
   return {
     name: 'scripted',
-    async chat({ node, messages }: ScoutChatRequest) {
-      if (node === 'understand') {
-        return completion([{ type: 'text', text: JSON.stringify(config.understanding) }], 'stop');
-      }
-      const assistantTurns = messages.filter((message) => message.role === 'assistant').length;
-      if (assistantTurns === 0 && config.queryToolArgs !== undefined) {
-        return completion(
-          [
-            {
-              type: 'toolCall',
-              id: 'call-1',
-              name: 'query_metric',
-              arguments: config.queryToolArgs as never,
-            },
-          ],
-          'toolUse',
-        );
-      }
-      return completion([{ type: 'text', text: '已取到结果。' }], 'stop');
+    async chat({ node }) {
+      if (node !== 'understand') throw new Error(`Unexpected chat node: ${node}`);
+      return completion([{ type: 'text', text: JSON.stringify(config.understanding) }], 'stop');
+    },
+    createHarnessRuntime() {
+      return createDeterministicHarnessRuntime({
+        zeroCostModels: true,
+        responder: ({ callIndex }) => {
+          if (callIndex !== 1 || config.queryToolArgs === undefined) return '已取到结果。';
+          return completionStream(completion(
+            [{ type: 'toolCall', id: 'call-1', name: 'query_metric', arguments: config.queryToolArgs as never }],
+            'toolUse',
+          ).message);
+        },
+      });
     },
   };
 }
@@ -254,15 +252,18 @@ describe('chatbi 状态机（M4-5）', () => {
     let queryCalls = 0;
     const provider: LlmProvider = {
       name: 'query-round-limit',
-      async chat(request: ScoutChatRequest) {
-        if (request.node === 'understand') {
-          return completion([{ type: 'text', text: JSON.stringify(UNDERSTANDING) }], 'stop');
-        }
-        queryCalls += 1;
-        return completion(
-          [{ type: 'toolCall', id: `search-${queryCalls}`, name: 'search_metrics', arguments: { keyword: 'gmv' } }],
-          'toolUse',
-        );
+      async chat({ node }) {
+        if (node !== 'understand') throw new Error(`Unexpected chat node: ${node}`);
+        return completion([{ type: 'text', text: JSON.stringify(UNDERSTANDING) }], 'stop');
+      },
+      createHarnessRuntime() {
+        return createDeterministicHarnessRuntime({
+          zeroCostModels: true,
+          responder: () => completionStream(completion(
+            [{ type: 'toolCall', id: `search-${++queryCalls}`, name: 'search_metrics', arguments: { keyword: 'gmv' } }],
+            'toolUse',
+          ).message),
+        });
       },
     };
 

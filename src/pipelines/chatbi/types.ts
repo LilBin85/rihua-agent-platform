@@ -120,6 +120,8 @@ export interface ChatbiToolset {
   searchMetrics(input: { keyword?: string }): { metrics: MetricCatalogItem[]; note?: string };
   describeMetric(input: { name: string }): unknown;
   queryMetric(input: unknown): Promise<QueryToolResult>;
+  prepareQueryMetric?(input: unknown): () => Promise<QueryToolResult>;
+  prepareDescribeMetric?(input: { name: string }): () => unknown;
 }
 
 /**

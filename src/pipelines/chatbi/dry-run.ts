@@ -1,6 +1,7 @@
 import type { AssistantMessage, Message, Model, ToolCall } from '@earendil-works/pi-ai';
 import type { StreamFn } from '@earendil-works/pi-agent-core';
 import type { AgentRuntimeBinding, LlmProvider } from '../../core/types.js';
+import { createDeterministicHarnessRuntime } from '../../core/harness/model-runtime.js';
 import { completionStream, streamError } from '../../core/llm-provider.js';
 import { parseSessionFacts } from '../../core/session.js';
 import { candidateMetrics, ruleArbitrate } from './arbitrate.js';
@@ -324,5 +325,13 @@ export function createChatbiDryRunProvider(catalog: readonly MetricCatalogItem[]
   };
 
   provider.agentRuntime = (): AgentRuntimeBinding => ({ model: DRY_RUN_MODEL, streamFn });
+  provider.createHarnessRuntime = () => createDeterministicHarnessRuntime({
+    providerId: provider.name,
+    zeroCostModels: true,
+    responder: async ({ model, prompt }) => {
+      const { message } = await provider.chat({ tier: 'strong', ...prompt, node: 'query' });
+      return completionStream({ ...message, model: model.id, provider: model.provider, api: model.api });
+    },
+  });
   return provider;
 }

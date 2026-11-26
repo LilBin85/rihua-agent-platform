@@ -4,7 +4,9 @@ import path from 'node:path';
 import type { AssistantMessage } from '@earendil-works/pi-ai';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import type { Clock } from '../src/core/blackboard.js';
-import type { LlmProvider, ScoutChatRequest } from '../src/core/types.js';
+import { createDeterministicHarnessRuntime } from '../src/core/harness/model-runtime.js';
+import { completionStream } from '../src/core/llm-provider.js';
+import type { LlmProvider } from '../src/core/types.js';
 import { candidateMetrics, ruleArbitrate } from '../src/pipelines/chatbi/arbitrate.js';
 import { runChatbi } from '../src/pipelines/chatbi/state-machine.js';
 import type { ChatbiToolset, MetricCatalogItem, QueryToolResult } from '../src/pipelines/chatbi/types.js';
@@ -95,7 +97,7 @@ interface ScriptConfig {
 function scriptedProvider(config: ScriptConfig): LlmProvider {
   return {
     name: 'scripted',
-    async chat({ node, messages }: ScoutChatRequest) {
+    async chat({ node }) {
       if (node === 'understand') {
         return completion([{ type: 'text', text: JSON.stringify(config.understanding) }], 'stop');
       }
@@ -106,14 +108,19 @@ function scriptedProvider(config: ScriptConfig): LlmProvider {
             : JSON.stringify(config.arbitration);
         return completion([{ type: 'text', text }], 'stop');
       }
-      const assistantTurns = messages.filter((message) => message.role === 'assistant').length;
-      if (assistantTurns === 0) {
-        return completion(
-          [{ type: 'toolCall', id: 'call-1', name: 'query_metric', arguments: config.queryArgs as never }],
-          'toolUse',
-        );
-      }
-      return completion([{ type: 'text', text: '已取到结果。' }], 'stop');
+      throw new Error(`Unexpected chat node: ${node}`);
+    },
+    createHarnessRuntime() {
+      return createDeterministicHarnessRuntime({
+        zeroCostModels: true,
+        responder: ({ callIndex }) => {
+          if (callIndex !== 1) return '已取到结果。';
+          return completionStream(completion(
+            [{ type: 'toolCall', id: 'call-1', name: 'query_metric', arguments: config.queryArgs as never }],
+            'toolUse',
+          ).message);
+        },
+      });
     },
   };
 }

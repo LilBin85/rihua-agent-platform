@@ -4,8 +4,8 @@ import path from 'node:path';
 import { createAssistantMessageEventStream } from '@earendil-works/pi-ai';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import type { Clock } from '../src/core/blackboard.js';
+import { createDeterministicHarnessRuntime } from '../src/core/harness/model-runtime.js';
 import { createChatbiDryRunProvider } from '../src/pipelines/chatbi/dry-run.js';
-import { runQueryAgentPi } from '../src/pipelines/chatbi/nodes/query-pi.js';
 import { runChatbi } from '../src/pipelines/chatbi/state-machine.js';
 import type { ChatbiToolset, MetricCatalogItem, QueryToolResult } from '../src/pipelines/chatbi/types.js';
 import type { LlmProvider } from '../src/core/types.js';
@@ -40,14 +40,11 @@ function queryResult(value: number): QueryToolResult {
 describe('ChatBI Pi Query 状态机集成', () => {
   it('CLI/eval 注入的 Pi runner 覆盖首次查询与 self-correct 重查并维持 ledger/产物契约', async () => {
     const base = createChatbiDryRunProvider(CATALOG);
-    const binding = base.agentRuntime?.('strong');
-    if (binding === undefined) throw new Error('missing Pi Agent runtime');
+
     const prompts: string[] = [];
     const provider: LlmProvider = {
       ...base,
-      agentRuntime: () => ({
-        ...binding,
-        streamFn: async (model, context) => {
+      createHarnessRuntime: () => createDeterministicHarnessRuntime({ zeroCostModels: true, responder: async ({ model, context }) => {
           prompts.push(JSON.stringify(context.messages));
           const stream = createAssistantMessageEventStream();
           const call = {
@@ -84,7 +81,6 @@ describe('ChatBI Pi Query 状态机集成', () => {
       toolset,
       catalog: CATALOG,
       clock: CLOCK,
-      queryRunner: runQueryAgentPi,
     });
 
     expect(result.state).toBe('DONE');
@@ -102,11 +98,11 @@ describe('ChatBI Pi Query 状态机集成', () => {
       .map((line) => JSON.parse(line) as { type: string; name: string; tokens?: number; costCNY?: number; cacheRead?: number; latencyMs?: number });
     expect(ledger.filter((line) => line.type === 'llm')).toHaveLength(3);
     expect(ledger.filter((line) => line.type === 'tool')).toHaveLength(2);
-    const queryCalls = ledger.filter((line) => line.name.startsWith('query.turn.'));
+    const queryCalls = ledger.filter((line) => line.name === 'query.complete');
     expect(queryCalls).toHaveLength(2);
     for (const call of queryCalls) {
       expect(call).toEqual(expect.objectContaining({
-        tokens: 16, costCNY: 0.002, cacheRead: 2, inputTokens: 12, outputTokens: 4, latencyMs: expect.any(Number),
+        tokens: 16, costCNY: expect.any(Number), cacheRead: 2, inputTokens: 12, outputTokens: 4, latencyMs: expect.any(Number),
       }));
     }
     expect(fs.existsSync(path.join(artifacts, 'events.jsonl'))).toBe(true);
@@ -114,14 +110,11 @@ describe('ChatBI Pi Query 状态机集成', () => {
 
   it('Pi tool adapter rejects raw SQL fields before calling the semantic toolset', async () => {
     const base = createChatbiDryRunProvider(CATALOG);
-    const binding = base.agentRuntime?.('strong');
-    if (binding === undefined) throw new Error('missing Pi Agent runtime');
+
     let queryCount = 0;
     const provider: LlmProvider = {
       ...base,
-      agentRuntime: () => ({
-        ...binding,
-        streamFn: async (model) => {
+      createHarnessRuntime: () => createDeterministicHarnessRuntime({ zeroCostModels: true, responder: async ({ model }) => {
           const stream = createAssistantMessageEventStream();
           const call = {
             type: 'toolCall' as const, id: 'raw-sql', name: 'query_metric',
@@ -147,10 +140,12 @@ describe('ChatBI Pi Query 状态机集成', () => {
         describeMetric: () => CATALOG[0],
         queryMetric: async () => { queryCount += 1; return queryResult(0.2); },
       },
-      catalog: CATALOG, clock: CLOCK, queryRunner: runQueryAgentPi,
+      catalog: CATALOG, clock: CLOCK,
     });
     expect(output.state).toBe('FAILED');
     expect(output.gaps?.join(' ')).toContain('裸 SQL');
     expect(queryCount).toBe(0);
+    const ledger = fs.readFileSync(path.join(rootDir, 'task-pi-raw-sql', 'ledger.jsonl'), 'utf8');
+    expect(ledger.trim().split('\n').map((line) => JSON.parse(line)).filter((line) => line.type === 'tool')).toEqual([]);
   });
 });

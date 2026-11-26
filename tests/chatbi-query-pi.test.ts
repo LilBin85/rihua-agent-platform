@@ -1,20 +1,18 @@
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { createAssistantMessageEventStream } from '@earendil-works/pi-ai';
-import { describe, expect, it } from 'vitest';
+import type { ToolCall } from '@earendil-works/pi-ai';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { Blackboard, type Clock } from '../src/core/blackboard.js';
 import { Ledger } from '../src/core/ledger.js';
+import { createDeterministicHarnessRuntime } from '../src/core/harness/model-runtime.js';
+import { completionStream } from '../src/core/llm-provider.js';
 import { CHATBI_LAYOUT, CHATBI_NODE_BUDGETS, CHATBI_MAX_QUERY_ROUNDS } from '../src/pipelines/chatbi/constants.js';
 import { createChatbiDryRunProvider } from '../src/pipelines/chatbi/dry-run.js';
-import { runQueryAgentPi } from '../src/pipelines/chatbi/nodes/query-pi.js';
-import { ChatbiToolError, type ChatbiToolset, type MetricCatalogItem, type QueryToolResult, type Understanding } from '../src/pipelines/chatbi/types.js';
-import type { LlmProvider } from '../src/core/types.js';
+import { runQueryAgent } from '../src/pipelines/chatbi/nodes/query.js';
+import { ChatbiToolError, type QueryToolResult, type Understanding } from '../src/pipelines/chatbi/types.js';
 
-const CATALOG: MetricCatalogItem[] = [{
-  name: 'gmv', label: '成交总额', description: '成交金额合计', unit: 'CNY', dimensions: ['category'],
-  time: { column: 'date_key', granularities: ['year'], default: 'year' },
-}];
+const CLOCK: Clock = { now: () => 1_000, sleep: async () => {} };
 const UNDERSTANDING: Understanding = {
   intent: 'answer', metric: 'gmv', dimensions: [], timeRange: { start: '2025-01-01', end: '2025-12-31' },
   filters: [], confidence: 0.9, reason: 'test',
@@ -27,91 +25,122 @@ const RESULT: QueryToolResult = {
     dimensions: [], timeRange: UNDERSTANDING.timeRange, filters: [],
   },
 };
-const CLOCK: Clock = { now: () => 1_000, sleep: async () => {} };
+const QUERY = { metric: 'gmv', timeRange: UNDERSTANDING.timeRange };
+const tool = (id: string, name: string, args: ToolCall['arguments']): ToolCall => ({ type: 'toolCall', id, name, arguments: args });
+let root: string;
+beforeEach(() => { root = fs.mkdtempSync(path.join(os.tmpdir(), 'chatbi-pi-')); });
+afterEach(() => { fs.rmSync(root, { recursive: true, force: true }); });
 
-function environment() {
-  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'chatbi-pi-'));
+function environment(script: (turn: number) => ToolCall[] | Error, limits = {}, deny?: string) {
   const board = Blackboard.open(root, 'task', CHATBI_LAYOUT, CLOCK);
   board.initState('task');
-  const ledger = new Ledger(board, CLOCK, CHATBI_NODE_BUDGETS);
-  const toolset: ChatbiToolset = {
-    searchMetrics: () => ({ metrics: CATALOG }),
-    describeMetric: () => CATALOG[0],
-    queryMetric: async () => RESULT,
+  const ledger = new Ledger(board, CLOCK, { ...CHATBI_NODE_BUDGETS, query: { ...CHATBI_NODE_BUDGETS.query, ...limits } });
+  const execute = vi.fn(async () => RESULT);
+  const prepare = vi.fn(() => {
+    if (deny !== undefined) throw new ChatbiToolError(deny, 'scope denied');
+    return execute;
+  });
+  const search = vi.fn(() => ({ metrics: [] }));
+  const responder = vi.fn(({ model, callIndex }: Parameters<Parameters<typeof createDeterministicHarnessRuntime>[0]['responder']>[0]) => {
+    const content = script(callIndex);
+    if (content instanceof Error) return content;
+    if (content.length === 0) return 'done';
+    return completionStream({
+      role: 'assistant', content, api: model.api, provider: model.provider, model: model.id,
+      usage: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, totalTokens: 0, cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 } },
+      stopReason: 'toolUse', timestamp: CLOCK.now(),
+    });
+  });
+  const run = () => runQueryAgent({
+    provider: { ...createChatbiDryRunProvider([]), createHarnessRuntime: () => createDeterministicHarnessRuntime({ zeroCostModels: true, responder }) },
+    cwd: board.taskDir, ledger, clock: CLOCK, question: '2025年成交额是多少', understanding: UNDERSTANDING,
+    toolset: { searchMetrics: search, prepareDescribeMetric: () => () => null, prepareQueryMetric: prepare, describeMetric: () => null, queryMetric: execute },
+  });
+  return { run, board, ledger, execute, prepare, search, responder,
+    toolLines: () => board.readLedgerLines().filter((line) => line.type === 'tool'),
+    toolReservations: () => board.readRequestJournalEntries().filter((entry) => entry.state === 'reserved' && 'kind' in entry && entry.kind === 'tool'),
   };
-  return { root, board, ledger, toolset };
 }
 
-describe('Pi Agent Core ChatBI Query runner', () => {
-  it('executes the semantic query and writes one LLM plus one tool ledger row', async () => {
-    const env = environment();
-    try {
-      const output = await runQueryAgentPi({
-        provider: createChatbiDryRunProvider(CATALOG), toolset: env.toolset, ledger: env.ledger, clock: CLOCK,
-        question: '2025年成交额是多少', understanding: UNDERSTANDING,
-      });
-      expect(output.result).toEqual(expect.objectContaining({ rowCount: 1 }));
-      expect(output.toolTrace).toEqual(['query_metric']);
-      expect(env.board.readLedgerLines().map((line) => line.type)).toEqual(['llm', 'tool']);
-    } finally {
-      fs.rmSync(env.root, { recursive: true, force: true });
-    }
+describe('Pi AgentSession ChatBI Query', () => {
+  it('settles one real execution and blocks later siblings after the result', async () => {
+    const env = environment(() => [tool('q', 'query_metric', QUERY), tool('s', 'search_metrics', {})]);
+    expect(await env.run()).toMatchObject({ result: RESULT, toolTrace: ['query_metric'] });
+    expect(env.responder).toHaveBeenCalledTimes(1);
+    expect(env.execute).toHaveBeenCalledTimes(1);
+    expect(env.search).not.toHaveBeenCalled();
+    expect(env.toolReservations()).toHaveLength(1);
+    expect(env.toolLines()).toMatchObject([{ name: 'query_metric', status: 'ok' }]);
   });
 
-  it(`stops after ${CHATBI_MAX_QUERY_ROUNDS} turns and records the limit gap`, async () => {
-    const env = environment();
-    let requests = 0;
-    const baseProvider = createChatbiDryRunProvider(CATALOG);
-    const baseBinding = baseProvider.agentRuntime?.('strong');
-    if (baseBinding === undefined) throw new Error('missing Agent runtime');
-    const provider: LlmProvider = {
-      ...baseProvider,
-      agentRuntime: () => ({
-        ...baseBinding,
-        streamFn: async (model) => {
-          requests += 1;
-          const stream = createAssistantMessageEventStream();
-          const message = {
-            role: 'assistant' as const, content: [{ type: 'toolCall' as const, id: `call-${requests}`, name: 'search_metrics', arguments: {} }],
-            api: model.api, provider: model.provider, model: model.id,
-            usage: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, totalTokens: 0, cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 } },
-            stopReason: 'toolUse' as const, timestamp: 1,
-          };
-          stream.push({ type: 'start', partial: { ...message, content: [] } });
-          const toolCall = message.content[0];
-          if (toolCall?.type !== 'toolCall') throw new Error('missing test tool call');
-          stream.push({ type: 'toolcall_start', contentIndex: 0, partial: { ...message, content: [] } });
-          stream.push({ type: 'toolcall_end', contentIndex: 0, toolCall, partial: message });
-          stream.push({ type: 'done', reason: 'toolUse', message });
-          return stream;
-        },
-      }),
-    };
-    try {
-      const output = await runQueryAgentPi({
-        provider, toolset: env.toolset, ledger: env.ledger, clock: CLOCK,
-        question: '2025年成交额是多少', understanding: UNDERSTANDING,
-      });
-      expect(env.board.readLedgerLines().filter((line) => line.type === 'llm')).toHaveLength(CHATBI_MAX_QUERY_ROUNDS);
-      expect(output.gaps.join(' ')).toContain('轮上限');
-    } finally {
-      fs.rmSync(env.root, { recursive: true, force: true });
-    }
+  it('enforces the six-turn limit', async () => {
+    const env = environment((turn) => [tool(`search-${turn}`, 'search_metrics', {})]);
+    expect((await env.run()).gaps.join(' ')).toContain('轮上限');
+    expect(env.responder).toHaveBeenCalledTimes(CHATBI_MAX_QUERY_ROUNDS);
   });
 
-  it('returns governance denial without retrying or querying again', async () => {
-    const env = environment();
-    env.toolset.queryMetric = async () => { throw new ChatbiToolError('governance_scope', 'scope denied'); };
-    try {
-      const output = await runQueryAgentPi({
-        provider: createChatbiDryRunProvider(CATALOG), toolset: env.toolset, ledger: env.ledger, clock: CLOCK,
-        question: '2025年成交额是多少', understanding: UNDERSTANDING,
-      });
-      expect(output.denied?.code).toBe('governance_scope');
-      expect(env.board.readLedgerLines().filter((line) => line.type === 'llm')).toHaveLength(1);
-      expect(output.toolTrace).toEqual(['query_metric']);
-    } finally {
-      fs.rmSync(env.root, { recursive: true, force: true });
+  it.each(['governance_scope', 'metric_forbidden', 'invalid_query', 'unknown_metric'])('rejects %s before taking a slot', async (code) => {
+    const env = environment((turn) => turn === 1 ? [tool('q', 'query_metric', QUERY)] : [], {}, code);
+    const outcome = await env.run();
+    if (code === 'governance_scope' || code === 'metric_forbidden') {
+      expect(outcome.denied?.code).toBe(code);
+      expect(env.responder).toHaveBeenCalledTimes(1);
     }
+    expect(outcome.gaps.join(' ')).toContain(code);
+    expect(env.prepare).toHaveBeenCalledTimes(1);
+    expect(env.execute).not.toHaveBeenCalled();
+    expect(env.toolReservations()).toEqual([]);
+    expect(env.toolLines()).toEqual([]);
+  });
+
+  it.each(['sql', 'rawSql', 'query'])('audits %s even when schema rejection skips the policy hook', async (key) => {
+    const env = environment((turn) => turn === 1 ? [tool('q', 'query_metric', { [key]: 'fixture' })] : []);
+    expect(await env.run()).toMatchObject({ rawSqlRejected: 1, gaps: expect.arrayContaining(['拒绝裸 SQL 工具调用']) });
+    expect(env.prepare).not.toHaveBeenCalled();
+    expect(env.execute).not.toHaveBeenCalled();
+    expect(env.toolReservations()).toEqual([]);
+    expect(env.toolLines()).toEqual([]);
+  });
+
+  it('skips a schema-invalid sibling, admits one valid sibling and refuses the next over quota', async () => {
+    const env = environment(() => [tool('bad', 'query_metric', { metric: 'gmv' }), tool('s', 'search_metrics', {}), tool('q', 'query_metric', QUERY)], { toolCalls: 1 });
+    const outcome = await env.run();
+    expect(outcome.gaps.join(' ')).toMatch(/参数无效.*工具额度已耗尽/);
+    expect(env.prepare).toHaveBeenCalledTimes(1);
+    expect(env.execute).not.toHaveBeenCalled();
+    expect(env.search).toHaveBeenCalledTimes(1);
+    expect(env.toolReservations()).toHaveLength(1);
+    expect(env.toolLines()).toMatchObject([{ name: 'search_metrics', status: 'ok' }]);
+    expect(env.responder).toHaveBeenCalledTimes(1);
+  });
+
+  it('stops before executing any sibling when the dispatch marker cannot be written', async () => {
+    const env = environment(() => [tool('q', 'query_metric', QUERY), tool('s', 'search_metrics', {})]);
+    const mark = env.ledger.markAttemptDispatching.bind(env.ledger);
+    vi.spyOn(env.ledger, 'markAttemptDispatching').mockImplementation(async (reservation) => {
+      if (reservation.attemptId.startsWith('tool:')) throw new Error('journal unavailable');
+      await mark(reservation);
+    });
+    await expect(env.run()).rejects.toThrow('journal unavailable');
+    expect(env.execute).not.toHaveBeenCalled();
+    expect(env.search).not.toHaveBeenCalled();
+    expect(env.toolLines()).toEqual([]);
+    expect(env.board.readRequestJournalEntries().at(-1)?.state).toBe('released');
+  });
+
+  it('does not dispatch or create an attempt when the LLM budget is exhausted', async () => {
+    const env = environment(() => [tool('q', 'query_metric', QUERY)], { llmCalls: 0 });
+    expect((await env.run()).gaps.join(' ')).toContain('模型预算耗尽');
+    expect(env.responder).not.toHaveBeenCalled();
+    expect(env.board.readRequestJournalEntries()).toEqual([]);
+    expect(env.board.readLedgerLines()).toEqual([]);
+  });
+
+  it('settles a transient LLM attempt separately from the retry', async () => {
+    const env = environment((turn) => turn === 1 ? new Error('503 Service Unavailable') : [tool('q', 'query_metric', QUERY)]);
+    expect((await env.run()).result).toEqual(RESULT);
+    const rows = env.board.readLedgerLines().filter((row) => row.type === 'llm');
+    expect(rows.map((row) => row.status)).toEqual(['failed', 'ok']);
+    expect(new Set(rows.map((row) => row.attemptId)).size).toBe(2);
   });
 });
