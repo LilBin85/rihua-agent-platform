@@ -1,3 +1,5 @@
+import type { NodeSessionMeta } from '../../core/inspect';
+
 /** 面板前端的 HTTP 契约：只经 HTTP/SSE 取数，不直接触碰文件系统（R-LAY-09）。 */
 
 export async function fetchJson<T>(url: string, init?: RequestInit): Promise<T> {
@@ -15,6 +17,16 @@ export async function fetchArtifact(taskId: string, artifactPath: string): Promi
   const text = await response.text();
   if (!response.ok) throw new Error(text.trim());
   return text;
+}
+
+export interface TaskSessionsResponse {
+  taskId: string;
+  sessions: NodeSessionMeta[];
+}
+
+/** M7-6：获取任务内节点 Pi Session 的安全元数据（只含统计摘要，不含原始对话或工具正文）。 */
+export function fetchTaskSessions(taskId: string): Promise<TaskSessionsResponse> {
+  return fetchJson(`/api/tasks/${encodeURIComponent(taskId)}/sessions`);
 }
 
 /**

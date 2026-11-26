@@ -1,9 +1,15 @@
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { Blackboard } from '../src/core/blackboard.js';
-import { ArtifactPathError, listTasks, readArtifact, readTaskSnapshot } from '../src/core/inspect.js';
+import {
+  ArtifactPathError,
+  listTasks,
+  readArtifact,
+  readTaskSessions,
+  readTaskSnapshot,
+} from '../src/core/inspect.js';
 import { RIHUA_LAYOUT, NODE_BUDGETS } from '../src/pipelines/rihua/constants.js';
 import { fakeClock } from './helpers/clock.js';
 
@@ -245,5 +251,122 @@ describe('任务观测读模型（core/inspect）', () => {
     const plan = snapshot?.usage.find((item) => item.node === 'plan');
     expect(plan?.budgetTokens).toBe(4_000);
     expect(plan?.overrun).toBe(true);
+  });
+
+  it('M7-6：双事实源快照读取 trace.jsonl 与独立 traceSkippedLines，老任务无 trace 返回空列表', () => {
+    const state = blackboard.initState('task-1', { pipeline: 'rihua' });
+
+    // 老任务无 trace.jsonl 时正常返回空列表，不回写文件
+    const legacy = readTaskSnapshot(rootDir, 'task-1');
+    expect(legacy?.trace).toEqual([]);
+    expect(legacy?.traceSkippedLines).toBe(0);
+    expect(fs.existsSync(blackboard.tracePath)).toBe(false);
+
+    // 写入合法 trace 行与坏行，events/ledger 的 skippedLines 不受 trace 坏行污染
+    blackboard.appendTrace({
+      schemaVersion: 1,
+      ts: state.startedAt,
+      taskId: 'task-1',
+      node: 'scout',
+      runId: 'run-1',
+      round: 1,
+      kind: 'turn.end',
+      turnIndex: 1,
+      durationMs: 120,
+      toolResultCount: 1,
+      isError: false,
+    });
+    fs.appendFileSync(blackboard.tracePath, '{"broken-trace":\n{"schemaVersion":1,"kind":"unknown"}\n', 'utf8');
+    fs.appendFileSync(blackboard.eventsPath, 'bad-event\n', 'utf8');
+
+    const snapshot = readTaskSnapshot(rootDir, 'task-1');
+    expect(snapshot?.trace).toHaveLength(1);
+    expect(snapshot?.trace[0]?.kind).toBe('turn.end');
+    expect(snapshot?.traceSkippedLines).toBe(2);
+    expect(snapshot?.skippedLines).toBe(1);
+  });
+
+  it('M7-6：readTaskSessions 返回节点会话安全摘要（不含正文/宿主路径），统计坏行并拒绝非法 taskId 与符号链接', () => {
+    blackboard.initState('task-1', { pipeline: 'rihua' });
+    // 无 sessions 目录时返回空数组
+    expect(readTaskSessions(rootDir, 'task-1')).toEqual([]);
+    // 任务不存在或非法 taskId 返回 null
+    expect(readTaskSessions(rootDir, 'missing-task')).toBeNull();
+    expect(readTaskSessions(rootDir, '../outside')).toBeNull();
+    expect(readTaskSessions(rootDir, '_sessions')).toBeNull();
+
+    const { sessionFile } = blackboard.sessionFileFor('scout', 1, 'run-abc');
+    const secretPrompt = '绝密提示词-SECRET_TOKEN_999';
+    fs.writeFileSync(
+      sessionFile,
+      [
+        JSON.stringify({
+          type: 'session',
+          version: 3,
+          id: 'pi-sess-1',
+          timestamp: '2026-11-27T01:00:00.000Z',
+          cwd: 'D:\\secret-host-dir\\project',
+        }),
+        JSON.stringify({
+          type: 'message',
+          id: 'm1',
+          parentId: null,
+          timestamp: '2026-11-27T01:00:01.000Z',
+          message: { role: 'user', content: secretPrompt, timestamp: 1 },
+        }),
+        JSON.stringify({
+          type: 'compaction',
+          id: 'c1',
+          parentId: 'm1',
+          timestamp: '2026-11-27T01:00:02.000Z',
+          summary: '绝密压缩摘要',
+          firstKeptEntryId: 'm1',
+          tokensBefore: 1000,
+        }),
+        'not-json-line',
+      ].join('\n') + '\n',
+      'utf8',
+    );
+
+    const sessions = readTaskSessions(rootDir, 'task-1');
+    expect(sessions).toHaveLength(1);
+    expect(sessions?.[0]).toMatchObject({
+      node: 'scout',
+      fileName: 'r1-run-abc.jsonl',
+      round: 1,
+      runId: 'run-abc',
+      piSessionId: 'pi-sess-1',
+      version: 3,
+      entryCount: 2,
+      messageCount: 1,
+      compactionCount: 1,
+      malformedLines: 1,
+      startedAt: '2026-11-27T01:00:00.000Z',
+      updatedAt: '2026-11-27T01:00:02.000Z',
+    });
+    const serialized = JSON.stringify(sessions);
+    expect(serialized).not.toContain(secretPrompt);
+    expect(serialized).not.toContain('绝密压缩摘要');
+    expect(serialized).not.toContain('secret-host-dir');
+
+    // readArtifact 仍拒绝预览 sessions/**
+    expect(() => readArtifact(rootDir, 'task-1', 'sessions/scout/r1-run-abc.jsonl')).toThrow(
+      ArtifactPathError,
+    );
+
+    // 符号链接文件被 lstatSync fail-closed 跳过
+    const originalLstat = fs.lstatSync;
+    const spy = vi.spyOn(fs, 'lstatSync').mockImplementation((target, opts) => {
+      const stat = originalLstat(target, opts as never);
+      if (String(target) === sessionFile) {
+        return { ...stat, isSymbolicLink: () => true, isFile: () => false, isDirectory: () => false } as fs.Stats;
+      }
+      return stat;
+    });
+    try {
+      expect(readTaskSessions(rootDir, 'task-1')).toEqual([]);
+    } finally {
+      spy.mockRestore();
+    }
   });
 });

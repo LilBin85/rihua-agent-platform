@@ -6,16 +6,25 @@ import {
   GLOBAL_BUDGET,
   LEDGER_FILE,
   REQUESTS_FILE,
+  SESSIONS_DIR,
   STATE_FILE,
+  TRACE_FILE,
   type Budget,
 } from './constants.js';
 import { projectTaskAccounting } from './ledger.js';
-import type { LedgerLine, PlatformEvent, RequestJournalEntry, TaskState } from './types.js';
+import type {
+  LedgerLine,
+  PlatformEvent,
+  RequestJournalEntry,
+  TaskState,
+  TraceEntry,
+} from './types.js';
 import {
   EventSchema,
   LedgerLineSchema,
   RequestJournalEntrySchema,
   TaskStateSchema,
+  TraceEntrySchema,
 } from './types.js';
 
 /**
@@ -91,6 +100,22 @@ export interface NodeView {
   verdict?: string;
 }
 
+export interface NodeSessionMeta {
+  node: string;
+  fileName: string;
+  round: number | null;
+  runId: string | null;
+  piSessionId: string | null;
+  version: number | null;
+  entryCount: number;
+  messageCount: number;
+  compactionCount: number;
+  malformedLines: number;
+  sizeBytes: number;
+  startedAt: string | null;
+  updatedAt: string;
+}
+
 export interface TaskSnapshot {
   taskId: string;
   pipeline: string | null;
@@ -104,6 +129,10 @@ export interface TaskSnapshot {
   events: PlatformEvent[];
   /** events/ledger 中无法解析的行数（写入中途读取、历史格式漂移都靠它可见，不静默）。 */
   skippedLines: number;
+  /** M7-6：Pi 运行时轨迹（allowlist 受控元数据；老任务无 trace.jsonl 时为空数组）。 */
+  trace: TraceEntry[];
+  /** M7-6：trace.jsonl 中无法解析的行数，与 events/ledger 坏行计数独立统计。 */
+  traceSkippedLines: number;
   globalBudget: Budget;
   usage: NodeUsage[];
   globalUsage: {
@@ -305,6 +334,7 @@ export function readTaskSnapshot(rootDir: string, taskId: string): TaskSnapshot 
     path.join(taskDir, REQUESTS_FILE),
     RequestJournalEntrySchema,
   );
+  const trace = readJsonLines<TraceEntry>(path.join(taskDir, TRACE_FILE), TraceEntrySchema);
   const budgets = task.budgets;
   const { usage, globalUsage, journalMalformed } = aggregateUsage(
     ledger.rows,
@@ -316,6 +346,8 @@ export function readTaskSnapshot(rootDir: string, taskId: string): TaskSnapshot 
     ...summarize(task),
     events: events.rows,
     skippedLines: events.skipped + ledger.skipped + requests.skipped + journalMalformed,
+    trace: trace.rows,
+    traceSkippedLines: trace.skipped,
     globalBudget: GLOBAL_BUDGET,
     usage,
     globalUsage,
@@ -362,4 +394,145 @@ export function readArtifact(
     );
   }
   return { content: fs.readFileSync(target, 'utf8'), sizeBytes };
+}
+
+const SESSION_FILE_PATTERN = /^r(\d+)-(.+)\.jsonl$/;
+
+function lstatOrNull(target: string): fs.Stats | null {
+  try {
+    return fs.lstatSync(target);
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === 'ENOENT') return null;
+    throw error;
+  }
+}
+
+function summarizeSessionFile(
+  node: string,
+  fileName: string,
+  filePath: string,
+  stat: fs.Stats,
+): NodeSessionMeta {
+  const matched = SESSION_FILE_PATTERN.exec(fileName);
+  const round = matched?.[1] !== undefined ? Number(matched[1]) : null;
+  const runId = matched?.[2] ?? null;
+
+  let piSessionId: string | null = null;
+  let version: number | null = null;
+  let startedAt: string | null = null;
+  let lastTimestamp: string | null = null;
+  let entryCount = 0;
+  let messageCount = 0;
+  let compactionCount = 0;
+  let malformedLines = 0;
+  let seenValidLine = false;
+
+  for (const line of fs.readFileSync(filePath, 'utf8').split('\n')) {
+    if (line.trim().length === 0) continue;
+    let parsed: unknown;
+    try {
+      parsed = JSON.parse(line);
+    } catch {
+      malformedLines += 1;
+      continue;
+    }
+    if (typeof parsed !== 'object' || parsed === null || Array.isArray(parsed)) {
+      malformedLines += 1;
+      continue;
+    }
+    const record = parsed as Record<string, unknown>;
+    const type = typeof record.type === 'string' ? record.type : null;
+    if (type === null) {
+      malformedLines += 1;
+      continue;
+    }
+    if (!seenValidLine && type === 'session') {
+      seenValidLine = true;
+      if (typeof record.id === 'string' && record.id.length > 0) piSessionId = record.id;
+      if (typeof record.version === 'number' && Number.isInteger(record.version)) {
+        version = record.version;
+      }
+      if (typeof record.timestamp === 'string' && record.timestamp.length > 0) {
+        startedAt = record.timestamp;
+      }
+      continue;
+    }
+    seenValidLine = true;
+    entryCount += 1;
+    if (type === 'message') messageCount += 1;
+    if (type === 'compaction') compactionCount += 1;
+    if (typeof record.timestamp === 'string' && record.timestamp.length > 0) {
+      lastTimestamp = record.timestamp;
+    }
+  }
+
+  return {
+    node,
+    fileName,
+    round,
+    runId,
+    piSessionId,
+    version,
+    entryCount,
+    messageCount,
+    compactionCount,
+    malformedLines,
+    sizeBytes: stat.size,
+    startedAt,
+    updatedAt: lastTimestamp ?? startedAt ?? stat.mtime.toISOString(),
+  };
+}
+
+/**
+ * M7-6：读取任务内节点会话文件（`tasks/<id>/sessions/<node>/*.jsonl`）的安全元数据。
+ *
+ * 仅做逐行 JSON 统计，绝不调用 SessionManager.open，绝不返回消息正文、摘要正文或宿主绝对路径；
+ * 拒绝越界 taskId 与符号链接（fail-closed）；任务不存在或无有效 state.json 时返回 null。
+ */
+export function readTaskSessions(rootDir: string, taskId: string): NodeSessionMeta[] | null {
+  if (
+    taskId.length === 0 ||
+    RESERVED_DIRS.has(taskId) ||
+    /[/\\]/.test(taskId) ||
+    taskId.includes('..')
+  ) {
+    return null;
+  }
+  const root = path.resolve(rootDir);
+  const taskDir = path.resolve(root, taskId);
+  if (path.dirname(taskDir) !== root) return null;
+  const taskStat = lstatOrNull(taskDir);
+  if (taskStat === null || taskStat.isSymbolicLink() || !taskStat.isDirectory()) return null;
+  if (readState(taskDir) === null) return null;
+
+  const sessionsRoot = path.join(taskDir, SESSIONS_DIR);
+  const sessionsStat = lstatOrNull(sessionsRoot);
+  if (sessionsStat === null || sessionsStat.isSymbolicLink() || !sessionsStat.isDirectory()) {
+    return [];
+  }
+
+  const results: NodeSessionMeta[] = [];
+  for (const nodeEntry of fs.readdirSync(sessionsRoot)) {
+    if (nodeEntry.includes('..') || /[/\\]/.test(nodeEntry)) continue;
+    const nodeDir = path.join(sessionsRoot, nodeEntry);
+    const nodeStat = lstatOrNull(nodeDir);
+    if (nodeStat === null || nodeStat.isSymbolicLink() || !nodeStat.isDirectory()) continue;
+
+    for (const fileName of fs.readdirSync(nodeDir)) {
+      if (!fileName.endsWith('.jsonl') || fileName.includes('..') || /[/\\]/.test(fileName)) {
+        continue;
+      }
+      const filePath = path.join(nodeDir, fileName);
+      const fileStat = lstatOrNull(filePath);
+      if (fileStat === null || fileStat.isSymbolicLink() || !fileStat.isFile()) continue;
+      results.push(summarizeSessionFile(nodeEntry, fileName, filePath, fileStat));
+    }
+  }
+
+  return results.sort(
+    (left, right) =>
+      right.updatedAt.localeCompare(left.updatedAt) ||
+      left.node.localeCompare(right.node) ||
+      left.fileName.localeCompare(right.fileName),
+  );
 }

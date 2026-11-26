@@ -166,6 +166,76 @@ describe('panel 后端（M5-5）', () => {
     expect(nextFrame).toContain('进入采集');
   });
 
+  it('M7-6 SSE：仅追加 trace.jsonl 时也触发推送新快照帧', async () => {
+    const controller = new AbortController();
+    const response = await fetch(`${baseUrl}/api/tasks/task-1/stream`, { signal: controller.signal });
+    const reader = response.body!.getReader();
+    const decoder = new TextDecoder();
+
+    const first = decoder.decode((await reader.read()).value);
+    expect(first).toContain('"trace":[]');
+
+    blackboard.appendTrace({
+      schemaVersion: 1,
+      ts: new Date(2).toISOString(),
+      taskId: 'task-1',
+      node: 'scout',
+      runId: 'run-sse',
+      round: 1,
+      kind: 'tool.end',
+      toolCallId: 'tc-1',
+      toolName: 'list_reviews',
+      executed: true,
+      durationMs: 42,
+      isError: false,
+      resultBytes: 256,
+    });
+
+    const nextFrame = await Promise.race([
+      reader.read().then((chunk) => decoder.decode(chunk.value)),
+      new Promise<string>((resolve) => setTimeout(() => resolve('timeout'), 2_000)),
+    ]);
+    controller.abort();
+    expect(nextFrame).toContain('"kind":"tool.end"');
+    expect(nextFrame).toContain('list_reviews');
+  });
+
+  it('M7-6：GET /api/tasks/:id/sessions 返回安全元数据且不含原文，未知任务 404，/artifact 仍 400', async () => {
+    expect((await fetch(`${baseUrl}/api/tasks/missing-task/sessions`)).status).toBe(404);
+
+    const { sessionFile } = blackboard.sessionFileFor('plan', 1, 'run-meta');
+    fs.writeFileSync(
+      sessionFile,
+      [
+        JSON.stringify({ type: 'session', version: 3, id: 's-1', timestamp: '2026-11-27T02:00:00.000Z', cwd: '/host/private' }),
+        JSON.stringify({ type: 'message', id: 'm-1', parentId: null, timestamp: '2026-11-27T02:00:01.000Z', message: { role: 'user', content: '敏感提示词内容', timestamp: 1 } }),
+      ].join('\n') + '\n',
+      'utf8',
+    );
+
+    const res = await fetch(`${baseUrl}/api/tasks/task-1/sessions`);
+    expect(res.status).toBe(200);
+    const body = (await res.json()) as {
+      taskId: string;
+      sessions: { node: string; fileName: string; entryCount: number; messageCount: number }[];
+    };
+    expect(body.taskId).toBe('task-1');
+    expect(body.sessions).toHaveLength(1);
+    expect(body.sessions[0]).toMatchObject({
+      node: 'plan',
+      fileName: 'r1-run-meta.jsonl',
+      entryCount: 1,
+      messageCount: 1,
+    });
+    expect(JSON.stringify(body)).not.toContain('敏感提示词内容');
+    expect(JSON.stringify(body)).not.toContain('/host/private');
+
+    const preview = await fetch(
+      `${baseUrl}/api/tasks/task-1/artifact?path=${encodeURIComponent('sessions/plan/r1-run-meta.jsonl')}`,
+    );
+    expect(preview.status).toBe(400);
+  });
+
   it('SSE：任务目录还没出现时挂起等待，出现后推首帧（不能 404）', async () => {
     // 真实场景：dispatch 只 spawn 子进程，目录要 1 秒后才出现。
     // 旧实现此时回 404 → EventSource 永久断开 → 页面"卡住，然后结果一次性砸出来"。

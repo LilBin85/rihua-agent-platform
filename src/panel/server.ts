@@ -2,7 +2,21 @@ import { createHash } from 'node:crypto';
 import fs from 'node:fs';
 import http from 'node:http';
 import path from 'node:path';
-import { ArtifactPathError, listTasks, readArtifact, readTaskSnapshot, type TaskSummary } from '../core/inspect.js';
+import {
+  EVENTS_FILE,
+  LEDGER_FILE,
+  REQUESTS_FILE,
+  STATE_FILE,
+  TRACE_FILE,
+} from '../core/constants.js';
+import {
+  ArtifactPathError,
+  listTasks,
+  readArtifact,
+  readTaskSessions,
+  readTaskSnapshot,
+  type TaskSummary,
+} from '../core/inspect.js';
 import {
   SessionBusyError,
   acquireSessionLockSync,
@@ -181,9 +195,9 @@ function readBody(req: http.IncomingMessage, maxBytes = 64 * 1024): Promise<unkn
   });
 }
 
-/** 快照其余字段不变时不必推帧：用三个文件的 mtime+size 作为变更令牌。 */
+/** 快照其余字段不变时不必推帧：用状态/事件/账本/请求/轨迹五个文件的 mtime+size 作为变更令牌。 */
 function changeToken(taskDir: string): string {
-  return ['state.json', 'events.jsonl', 'ledger.jsonl']
+  return [STATE_FILE, EVENTS_FILE, LEDGER_FILE, REQUESTS_FILE, TRACE_FILE]
     .map((file) => {
       const target = path.join(taskDir, file);
       if (!fs.existsSync(target)) return `${file}:none`;
@@ -293,7 +307,7 @@ export function createPanelServer(options: PanelServerOptions = {}): http.Server
   const distDir = options.distDir ?? PANEL_DIST_DIR;
   const pollIntervalMs = options.pollIntervalMs ?? DEFAULT_POLL_INTERVAL_MS;
   const settingsFile = options.settingsFile ?? DEFAULT_SETTINGS_FILE;
-  const taskRoute = /^\/api\/tasks\/([^/]+)(\/(?:stream|artifact))?\/?$/;
+  const taskRoute = /^\/api\/tasks\/([^/]+)(\/(?:stream|artifact|sessions))?\/?$/;
 
   return http.createServer((req, res) => {
     const url = new URL(req.url ?? '/', 'http://127.0.0.1');
@@ -533,6 +547,15 @@ export function createPanelServer(options: PanelServerOptions = {}): http.Server
           const message = error instanceof Error ? error.message : String(error);
           sendJson(res, error instanceof ArtifactPathError ? 400 : 500, { error: message });
         }
+        return;
+      }
+      if (action === '/sessions') {
+        const sessions = readTaskSessions(rootDir, taskId);
+        if (sessions === null) {
+          sendJson(res, 404, { error: `任务不存在：${taskId}` });
+          return;
+        }
+        sendJson(res, 200, { taskId, sessions });
         return;
       }
       const snapshot = readTaskSnapshot(rootDir, taskId);

@@ -1,4 +1,4 @@
-import type { PlatformEvent } from '../../core/types';
+import type { PlatformEvent, TraceEntry } from '../../core/types';
 import { DIMENSION_NAMES, METRIC_NAMES, dimensionName, metricName } from './labels';
 
 /**
@@ -191,6 +191,432 @@ export function eventsToStories(events: readonly PlatformEvent[]): TimelineStory
     .map(eventToStory)
     .filter((story): story is TimelineStory => story !== null)
     .reverse();
+}
+
+/** M7-6：节点中文标签（用于运行轨迹与节点会话折叠区）。 */
+export const NODE_LABEL: Record<string, string> = {
+  plan: '规划',
+  scout: '采集',
+  analyst: '分析',
+  designer: '设计',
+  critic: '评审',
+  memory: '记忆',
+  understand: '理解问题',
+  query: '取数',
+  arbitrate: '口径裁决',
+  answer: '生成答案',
+  route: '意图路由',
+};
+
+export function nodeLabel(node: string | undefined): string {
+  if (node === undefined || node.length === 0) return '任务';
+  return NODE_LABEL[node] ?? node;
+}
+
+export interface RuntimeTimelineItem {
+  id: string;
+  ts: string;
+  source: 'event' | 'trace';
+  kind: string;
+  node?: string;
+  label: string;
+  detail: string;
+  durationMs?: number;
+  depth: number;
+  tone: 'ok' | 'warn' | 'bad' | 'dim';
+}
+
+const COMPACTION_REASON_LABEL: Record<string, string> = {
+  manual: '手动触发',
+  threshold: '阈值触发',
+  overflow: '上下文溢出',
+};
+
+const COMPACTION_SOURCE_LABEL: Record<string, string> = {
+  pi_native: 'Pi 原生压缩',
+  deterministic: '确定性压缩',
+};
+
+const BUDGET_DIMENSION_LABEL: Record<string, string> = {
+  tokens: 'Token 上限',
+  toolCalls: '工具调用次数',
+  llmCalls: '模型调用次数',
+  wallclockMs: '耗时上限',
+};
+
+function formatBytes(bytes: number): string {
+  if (bytes < 1024) return `${bytes} B`;
+  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
+  return `${(bytes / (1024 * 1024)).toFixed(2)} MB`;
+}
+
+/**
+ * M7-6：合并双事实源时间线（events.jsonl 状态跃迁 + trace.jsonl Pi 运行时轨迹）。
+ *
+ * - 配对 start/end（turn/tool/agent/request/compaction）避免刷屏；
+ * - 不逐条渲染 `message.end`；
+ * - 按同 `runId` 内 `parentToolCallId` 计算嵌套 `depth`（孤儿父 ID 安全回退 0）；
+ * - 按时间戳升序稳定排序，老任务无 trace 时仅输出状态跃迁。
+ */
+export function buildRuntimeTimeline(
+  events: readonly PlatformEvent[],
+  trace: readonly TraceEntry[],
+): RuntimeTimelineItem[] {
+  const rows: { order: number; item: RuntimeTimelineItem }[] = [];
+  let order = 0;
+
+  for (let index = 0; index < events.length; index += 1) {
+    const event = events[index];
+    if (event === undefined) continue;
+    const story = eventToStory(event);
+    if (story === null) continue;
+    rows.push({
+      order: order++,
+      item: {
+        id: `event-${index}`,
+        ts: event.ts,
+        source: 'event',
+        kind: event.name,
+        ...(event.node === undefined ? {} : { node: event.node }),
+        label: story.phase,
+        detail: story.detail,
+        depth: 0,
+        tone: story.tone,
+      },
+    });
+  }
+
+  // 预扫描同 runId 内的成对结束事件与父子工具调用关系
+  const endedAgents = new Set<string>();
+  const endedTurns = new Set<string>();
+  const endedTools = new Set<string>();
+  const endedRequests = new Set<string>();
+  const endedCompactions = new Set<string>();
+  const toolStartMeta = new Map<string, { argKeys: string[]; argsBytes: number }>();
+  const toolParent = new Map<string, string | undefined>();
+
+  for (const entry of trace) {
+    if (entry.kind === 'agent.end') endedAgents.add(entry.runId);
+    if (entry.kind === 'turn.end') endedTurns.add(`${entry.runId}:${entry.turnIndex}`);
+    if (entry.kind === 'tool.start') {
+      const key = `${entry.runId}:${entry.toolCallId}`;
+      toolStartMeta.set(key, { argKeys: entry.argKeys, argsBytes: entry.argsBytes });
+      toolParent.set(key, entry.parentToolCallId);
+    }
+    if (entry.kind === 'tool.end') {
+      const key = `${entry.runId}:${entry.toolCallId}`;
+      endedTools.add(key);
+      if (!toolParent.has(key)) toolParent.set(key, entry.parentToolCallId);
+    }
+    if (entry.kind === 'policy.blocked' && entry.toolCallId !== undefined) {
+      const key = `${entry.runId}:${entry.toolCallId}`;
+      if (!toolParent.has(key)) toolParent.set(key, entry.parentToolCallId);
+    }
+    if (entry.kind === 'request.end') endedRequests.add(`${entry.runId}:${entry.attemptId}`);
+    if (entry.kind === 'compaction.end') endedCompactions.add(`${entry.runId}:${entry.source}`);
+  }
+
+  const depthOf = (runId: string, parentToolCallId: string | undefined): number => {
+    let depth = 0;
+    let current = parentToolCallId;
+    const visited = new Set<string>();
+    while (current !== undefined) {
+      const key = `${runId}:${current}`;
+      if (visited.has(key) || !toolParent.has(key)) break;
+      visited.add(key);
+      depth += 1;
+      current = toolParent.get(key);
+    }
+    return depth;
+  };
+
+  for (let index = 0; index < trace.length; index += 1) {
+    const entry = trace[index];
+    if (entry === undefined || entry.kind === 'message.end') continue;
+
+    const id = `trace-${index}`;
+    const nodeText = nodeLabel(entry.node);
+
+    if (entry.kind === 'agent.start') {
+      if (endedAgents.has(entry.runId)) continue;
+      rows.push({
+        order: order++,
+        item: {
+          id,
+          ts: entry.ts,
+          source: 'trace',
+          kind: entry.kind,
+          node: entry.node,
+          label: `${nodeText} · 启动会话`,
+          detail: entry.modelId === undefined ? '运行中' : `模型 ${entry.modelId}`,
+          depth: 0,
+          tone: 'dim',
+        },
+      });
+      continue;
+    }
+
+    if (entry.kind === 'agent.end') {
+      const statusText =
+        entry.outcome === 'ok' ? '正常结束' : entry.outcome === 'aborted' ? '已中止' : '异常结束';
+      rows.push({
+        order: order++,
+        item: {
+          id,
+          ts: entry.ts,
+          source: 'trace',
+          kind: entry.kind,
+          node: entry.node,
+          label: `${nodeText} · 会话结束`,
+          detail: `${statusText} · 耗时 ${entry.durationMs}ms${entry.willRetry ? '（待重试）' : ''}`,
+          durationMs: entry.durationMs,
+          depth: 0,
+          tone: entry.outcome === 'ok' ? 'ok' : 'bad',
+        },
+      });
+      continue;
+    }
+
+    if (entry.kind === 'turn.start') {
+      if (endedTurns.has(`${entry.runId}:${entry.turnIndex}`)) continue;
+      rows.push({
+        order: order++,
+        item: {
+          id,
+          ts: entry.ts,
+          source: 'trace',
+          kind: entry.kind,
+          node: entry.node,
+          label: `${nodeText} · 回合 #${entry.turnIndex}`,
+          detail: '进行中',
+          depth: 0,
+          tone: 'dim',
+        },
+      });
+      continue;
+    }
+
+    if (entry.kind === 'turn.end') {
+      rows.push({
+        order: order++,
+        item: {
+          id,
+          ts: entry.ts,
+          source: 'trace',
+          kind: entry.kind,
+          node: entry.node,
+          label: `${nodeText} · 回合 #${entry.turnIndex}`,
+          detail: `耗时 ${entry.durationMs}ms · 工具结果 ${entry.toolResultCount} 项${entry.isError ? ' · 出错' : ''}`,
+          durationMs: entry.durationMs,
+          depth: 0,
+          tone: entry.isError ? 'bad' : 'dim',
+        },
+      });
+      continue;
+    }
+
+    if (entry.kind === 'tool.start') {
+      const key = `${entry.runId}:${entry.toolCallId}`;
+      if (endedTools.has(key)) continue;
+      rows.push({
+        order: order++,
+        item: {
+          id,
+          ts: entry.ts,
+          source: 'trace',
+          kind: entry.kind,
+          node: entry.node,
+          label: `${nodeText} · 工具 ${entry.toolName}`,
+          detail: `调用中 · 参数 ${formatBytes(entry.argsBytes)}`,
+          depth: depthOf(entry.runId, entry.parentToolCallId),
+          tone: 'dim',
+        },
+      });
+      continue;
+    }
+
+    if (entry.kind === 'tool.end') {
+      const key = `${entry.runId}:${entry.toolCallId}`;
+      const startMeta = toolStartMeta.get(key);
+      const parts: string[] = [];
+      if (!entry.executed) {
+        parts.push('未执行（已被拦截）');
+      } else if (entry.durationMs !== undefined) {
+        parts.push(`耗时 ${entry.durationMs}ms`);
+      }
+      if (startMeta !== undefined && startMeta.argKeys.length > 0) {
+        parts.push(`参数键 ${startMeta.argKeys.join(', ')}`);
+      }
+      parts.push(`结果 ${formatBytes(entry.resultBytes)}`);
+      if (entry.isError) parts.push('失败');
+      rows.push({
+        order: order++,
+        item: {
+          id,
+          ts: entry.ts,
+          source: 'trace',
+          kind: entry.kind,
+          node: entry.node,
+          label: `${nodeText} · 工具 ${entry.toolName}`,
+          detail: parts.join(' · '),
+          ...(entry.durationMs === undefined ? {} : { durationMs: entry.durationMs }),
+          depth: depthOf(entry.runId, entry.parentToolCallId),
+          tone: !entry.executed ? 'warn' : entry.isError ? 'bad' : 'ok',
+        },
+      });
+      continue;
+    }
+
+    if (entry.kind === 'policy.blocked') {
+      const subject = entry.toolName ?? (entry.target === 'llm' ? '模型调用' : '工具调用');
+      rows.push({
+        order: order++,
+        item: {
+          id,
+          ts: entry.ts,
+          source: 'trace',
+          kind: entry.kind,
+          node: entry.node,
+          label: `${nodeText} · 策略拦截`,
+          detail: `${subject}（${entry.code}）：${entry.reason}`,
+          depth: depthOf(entry.runId, entry.parentToolCallId),
+          tone: 'warn',
+        },
+      });
+      continue;
+    }
+
+    if (entry.kind === 'request.start') {
+      if (endedRequests.has(`${entry.runId}:${entry.attemptId}`)) continue;
+      rows.push({
+        order: order++,
+        item: {
+          id,
+          ts: entry.ts,
+          source: 'trace',
+          kind: entry.kind,
+          node: entry.node,
+          label: `${nodeText} · 模型请求`,
+          detail: `${entry.modelId} · 预估输入 ${entry.estimatedInputTokens} tokens`,
+          depth: 0,
+          tone: 'dim',
+        },
+      });
+      continue;
+    }
+
+    if (entry.kind === 'request.end') {
+      const statusText =
+        entry.status === 'ok' ? '成功' : entry.status === 'aborted' ? '取消' : '失败';
+      const tags: string[] = [];
+      if (entry.usageEstimated === true) tags.push('保守估算');
+      if (entry.overrun === true) tags.push('超预扣');
+      rows.push({
+        order: order++,
+        item: {
+          id,
+          ts: entry.ts,
+          source: 'trace',
+          kind: entry.kind,
+          node: entry.node,
+          label: `${nodeText} · 模型请求`,
+          detail: `${entry.modelId} · ${statusText} · 耗时 ${entry.durationMs}ms${tags.length > 0 ? `（${tags.join('、')}）` : ''}`,
+          durationMs: entry.durationMs,
+          depth: 0,
+          tone: entry.status === 'ok' && entry.overrun !== true ? 'ok' : entry.overrun === true ? 'warn' : 'bad',
+        },
+      });
+      continue;
+    }
+
+    if (entry.kind === 'request.blocked') {
+      const dim = BUDGET_DIMENSION_LABEL[entry.dimension] ?? entry.dimension;
+      rows.push({
+        order: order++,
+        item: {
+          id,
+          ts: entry.ts,
+          source: 'trace',
+          kind: entry.kind,
+          node: entry.node,
+          label: `${nodeText} · 预算拦截`,
+          detail: `${entry.modelId} · 触发${dim}（上限 ${entry.limit}）`,
+          depth: 0,
+          tone: 'bad',
+        },
+      });
+      continue;
+    }
+
+    if (entry.kind === 'request.retry') {
+      rows.push({
+        order: order++,
+        item: {
+          id,
+          ts: entry.ts,
+          source: 'trace',
+          kind: entry.kind,
+          node: entry.node,
+          label: `${nodeText} · 请求重试`,
+          detail: `第 ${entry.attempt}/${entry.maxAttempts} 次 · 等待 ${entry.delayMs}ms${entry.reason ? ` · ${entry.reason}` : ''}`,
+          depth: 0,
+          tone: 'warn',
+        },
+      });
+      continue;
+    }
+
+    if (entry.kind === 'compaction.start') {
+      if (endedCompactions.has(`${entry.runId}:${entry.source}`)) continue;
+      rows.push({
+        order: order++,
+        item: {
+          id,
+          ts: entry.ts,
+          source: 'trace',
+          kind: entry.kind,
+          node: entry.node,
+          label: `${nodeText} · 上下文压缩`,
+          detail: `${COMPACTION_SOURCE_LABEL[entry.source] ?? entry.source}（${COMPACTION_REASON_LABEL[entry.reason] ?? entry.reason}）`,
+          depth: 0,
+          tone: 'dim',
+        },
+      });
+      continue;
+    }
+
+    if (entry.kind === 'compaction.end') {
+      const parts = [
+        `${COMPACTION_SOURCE_LABEL[entry.source] ?? entry.source}（${COMPACTION_REASON_LABEL[entry.reason] ?? entry.reason}）`,
+      ];
+      if (entry.tokensBefore !== undefined && entry.tokensAfter !== undefined) {
+        parts.push(`${entry.tokensBefore} → ${entry.tokensAfter} tokens`);
+      }
+      if (entry.compactedCount !== undefined) {
+        parts.push(`清理 ${entry.compactedCount} 条`);
+      }
+      if (entry.aborted) parts.push('已中止');
+      else if (entry.isError) parts.push('失败');
+      rows.push({
+        order: order++,
+        item: {
+          id,
+          ts: entry.ts,
+          source: 'trace',
+          kind: entry.kind,
+          node: entry.node,
+          label: `${nodeText} · 上下文压缩`,
+          detail: parts.join(' · '),
+          depth: 0,
+          tone: entry.isError || entry.aborted ? 'warn' : 'dim',
+        },
+      });
+    }
+  }
+
+  return rows
+    .sort((left, right) => left.item.ts.localeCompare(right.item.ts) || left.order - right.order)
+    .map((row) => row.item);
 }
 
 /** 极简 Markdown 渲染（标题/引用/表格行），不为一个函数引解析器（R-SIM-07）。 */
