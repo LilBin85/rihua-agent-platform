@@ -41,7 +41,7 @@
 | S3 | 24 | `tests/panel-server.test.ts` | M | `D7866689D0AB211CC6EF4E04F74A39DFAFCC058B6D1358D336F525FC15A8A179` |
 | S3 | 25 | `tests/panel-story.test.ts` | M | `2101DD1D367931C07AF48D5EE2BE6A026BC4FBCA71A22B48BF39FEBFE6C8B42F` |
 | S4 | 26 | `docs/M7-6-delivery-record.md` | A | —（新建） |
-| S4 | 27 | `AGENTS.md` | M | `5EBE2403D8F4819DAB68BDB84C4FB0126F57E21DDE222D89F7C19D56B905EA4` |
+| S4 | 27 | `AGENTS.md` | M | `5EBE2403D8F4819DAB68BDB84C4FB0126F57E21DDE222D89F7C19D56B0905EA4` |
 | S4 | 28 | `CODING-DISCIPLINE.md` | M | `7EC62BC17D7AD98EA69E53933BA3E22269A000CAB3200910085A0F86AE573B56` |
 
 ## 2. 已改
@@ -74,7 +74,7 @@
   - `App.tsx` 主流 `StepFlow` 不变，坏行提示可见，在 `UsageStrip` 下新增默认收起的 `<details className="runtime-details">`「运行轨迹与节点会话」，展开后渲染合并时间线并按需调用 `fetchTaskSessions(taskId)`（绝不对 `sessions/*.jsonl` 调 `fetchArtifact`）。
 - 测试：`tests/inspect.test.ts`、`tests/panel-server.test.ts`、`tests/panel-story.test.ts` 补齐双事实源快照、独立坏行计数、老任务兼容、`readTaskSessions` 隐私与 symlink 拒绝、SSE 仅追加 `trace.jsonl` 推帧、`buildRuntimeTimeline` 嵌套深度与孤儿回退测试。
 
-### (3) S4：交付记录与状态同步（3 文件，Commit C3）
+### (3) S4：交付记录与状态同步（3 文件，Commit C3 `b70fcc4`）
 
 - `docs/M7-6-delivery-record.md`（本文件）、`AGENTS.md`（同步 M7-6 实现完成待签字）、`CODING-DISCIPLINE.md`（v2.7，仅更新状态行与变更记录，严格 400 行）。
 
@@ -132,4 +132,5 @@ CLEANED { rihuaExists: false, chatbiExists: false, sessionExists: false }
 |---|---|---|---|
 | 1 | `m7-6-trace` C1 | `bee451b223d074f996b4a73d2af408a59d800ea4` | `feat(m7-6): add Pi runtime trace schema, recorder and node instrumentation`（16 文件） |
 | 2 | `m7-6-trace` C2 | `5bf75d062ad227b7cdb117c6f158251e048bcdd8` | `feat(m7-6): project dual event-trace timeline and session metadata in panel`（9 文件） |
-| 3 | `m7-6-trace` C3 | 本文件所在文档提交 | `docs(m7-6): archive delivery record and sync phase status`（3 文件） |
+| 3 | `m7-6-trace` C3 | `b70fcc471ef10f166ed5282bb3752fb111bd7635` | `docs(m7-6): archive delivery record and sync phase status`（3 文件） |
+| 4 | `main` | 快进合并基线 `b70fcc471ef10f166ed5282bb3752fb111bd7635`；最终 `HEAD` 以 `git rev-parse HEAD` 为准（`docs(m7-6): record delivery commit metadata`） | 快进合并 `m7-6-trace` 并回填交付提交元数据（未 push，待用户签字） |
