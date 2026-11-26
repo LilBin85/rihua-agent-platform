@@ -5,9 +5,15 @@ import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { RIHUA_LAYOUT } from '../src/pipelines/rihua/constants.js';
 import { Blackboard } from '../src/core/blackboard.js';
-import { ROUTE_NODE_BUDGET } from '../src/core/constants.js';
+import { ROUTE_NODE_BUDGET, SESSION_CONVERSATION_FILE } from '../src/core/constants.js';
 import { createDeterministicHarnessRuntime } from '../src/core/harness/model-runtime.js';
 import { Ledger } from '../src/core/ledger.js';
+import {
+  SESSIONS_DIR,
+  SessionBusyError,
+  acquireSessionLockSync,
+  readSessionTurns,
+} from '../src/core/session.js';
 import {
   ROUTE_DECISION_FILE,
   ROUTE_LAYOUT,
@@ -521,5 +527,62 @@ describe('M7-4 意图路由 Pi AgentSession 与 RequestBudget 合约测试', () 
     // 不传 --dry-run 重入同一 taskId，应直接从 state.json + route/decision.json 返回，无需 API key 也不发模型调用
     const resumed = await bootstrapAsk(['--input', '帮我看看这个', '--task-id', clarifyId]);
     expect(resumed).toEqual(first);
+  });
+});
+
+describe('M7-5 会话锁与业务轮次（bootstrapAsk）', () => {
+  const createdTaskIds: string[] = [];
+  const createdSessionIds: string[] = [];
+  // index.ts 的 TASKS_ROOT 是 process.cwd()/tasks，测试必须用同一个根取锁
+  const tasksRoot = path.resolve(process.cwd(), 'tasks');
+
+  afterEach(() => {
+    while (createdTaskIds.length > 0) {
+      const id = createdTaskIds.pop();
+      if (id !== undefined) fs.rmSync(path.join(tasksRoot, id), { recursive: true, force: true });
+    }
+    while (createdSessionIds.length > 0) {
+      const id = createdSessionIds.pop();
+      if (id !== undefined) {
+        fs.rmSync(path.join(tasksRoot, SESSIONS_DIR, id), { recursive: true, force: true });
+      }
+    }
+  });
+
+  it('意图不确定：只出澄清，不写业务 turn、不生成 conversation 文件', async () => {
+    const taskId = `m7-5-ask-clarify-${randomUUID()}`;
+    const sessionId = `m7-5-session-${randomUUID()}`;
+    createdTaskIds.push(taskId);
+    createdSessionIds.push(sessionId);
+
+    const outcome = await bootstrapAsk([
+      '--input',
+      '帮我看看这个',
+      '--session',
+      sessionId,
+      '--task-id',
+      taskId,
+      '--dry-run',
+    ]);
+
+    expect(outcome?.kind).toBe('clarification');
+    expect(readSessionTurns(tasksRoot, sessionId)).toEqual([]);
+    expect(
+      fs.existsSync(path.join(tasksRoot, SESSIONS_DIR, sessionId, SESSION_CONVERSATION_FILE)),
+    ).toBe(false);
+  });
+
+  it('会话已被其他进程持锁：bootstrapAsk 立即 busy，不进入路由与流水线', async () => {
+    const sessionId = `m7-5-busy-${randomUUID()}`;
+    createdSessionIds.push(sessionId);
+
+    const scope = acquireSessionLockSync(tasksRoot, sessionId);
+    try {
+      await expect(
+        bootstrapAsk(['--input', '帮我看看这个', '--session', sessionId, '--dry-run']),
+      ).rejects.toBeInstanceOf(SessionBusyError);
+    } finally {
+      scope.lock.release();
+    }
   });
 });

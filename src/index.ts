@@ -27,12 +27,20 @@ import {
   type RouteIntent,
 } from './core/routing.js';
 import {
-  appendSessionTurn,
+  SessionBusyError,
+  beginSessionTurn,
+  commitSessionTurn,
   isValidSessionId,
   readSessionTurns,
+  releaseSessionScope,
   renderSessionBlock,
+  resolveSessionScopeSync,
+  type ResolvedSessionScope,
+  type SessionScope,
   type SessionTurn,
+  type SessionTurnDraft,
 } from './core/session.js';
+import { TaskLockError } from './core/harness/task-lock.js';
 import { deriveTaskId } from './core/task-id.js';
 import { writeRouteClarification, recordRoute, routeInput } from './ask.js';
 import { listReviews as queryReviews } from './mcp/rihua-data/data-source.js';
@@ -189,83 +197,134 @@ function readRuntimeAgentSettings(): RuntimeAgentSettings {
   return RuntimeSettingsSchema.parse(raw);
 }
 
-/**
- * M5.5-3：读本会话上文（`--session <id>`）。没有该参数时返回 undefined，
- * 两条流水线的行为与 M5 完全一致（缺省 = 独立单轮任务）。
- */
-function readSession(argv: readonly string[]): { sessionId: string; turns: SessionTurn[] } | undefined {
-  const sessionId = readFlag(argv, '--session');
-  if (sessionId === undefined || sessionId.length === 0) return undefined;
-  if (!isValidSessionId(sessionId)) throw new Error(`非法的会话标识：${sessionId}`);
-  return { sessionId, turns: readSessionTurns(TASKS_ROOT, sessionId) };
+/** M7-5：一次运行持有的会话上下文（锁 + 历史投影）。 */
+interface OpenSession {
+  sessionId: string;
+  turns: SessionTurn[];
+  resolved: ResolvedSessionScope;
 }
 
 /**
- * 追加一轮会话记录。会话是增强不是主链：写入失败只提示，不改变任务终态（R-MEM-06 同源）。
+ * 会话锁与历史的唯一入口：有 `--session` 时先取锁再读历史。
+ * 下游收到 existingScope 时复用同一锁上下文（owned=false，不二次加锁、也不释放）。
  */
-function appendTurnSafely(record: Parameters<typeof appendSessionTurn>[1]): void {
+function openSessionForRun(
+  argv: readonly string[],
+  existing?: SessionScope,
+): OpenSession | undefined {
+  const sessionId = readFlag(argv, '--session');
+  if (sessionId === undefined || sessionId.length === 0) return undefined;
+  if (!isValidSessionId(sessionId)) throw new Error(`非法的会话标识：${sessionId}`);
+  const resolved = resolveSessionScopeSync(TASKS_ROOT, sessionId, existing);
   try {
-    appendSessionTurn(TASKS_ROOT, record);
+    const turns = readSessionTurns(TASKS_ROOT, sessionId);
+    return { sessionId, turns, resolved };
+  } catch (error) {
+    // 历史不可读时不能把锁留在原地（owned=false 时 releaseSessionScope 是空操作）
+    releaseSessionScope(resolved);
+    throw error;
+  }
+}
+
+/**
+ * 终态后提交业务轮次。会话是增强不是主链：写入失败只提示，不改变任务终态（R-MEM-06 同源）；
+ * 摘要缺失时落可见的 `summary_unavailable`，说明重跑同一 taskId 可重试。
+ */
+function commitSessionTurnSafely(
+  sessionId: string,
+  taskId: string,
+  draft: SessionTurnDraft,
+): void {
+  try {
+    commitSessionTurn(TASKS_ROOT, sessionId, { taskId, draft });
+    // 续跑已提交过 final 轮次时，即使当前产物缺失也不该重复告警（commit 已幂等忽略）。
+    const alreadyCommitted = hasCommittedTurn(sessionId, taskId);
+    if (draft.status === 'summary_unavailable' && !alreadyCommitted) {
+      process.stderr.write(
+        `会话摘要未生成（summary_unavailable，重跑同一 taskId 可重试）：${draft.gaps.join('；')}\n`,
+      );
+    }
   } catch (error) {
     const message = error instanceof Error ? error.message : String(error);
     process.stderr.write(`会话记录写入失败（不影响本次结果）：${message}\n`);
   }
 }
 
-export async function bootstrap(argv: readonly string[]): Promise<TaskState | null> {
+function hasCommittedTurn(sessionId: string, taskId: string): boolean {
+  try {
+    return readSessionTurns(TASKS_ROOT, sessionId).some((turn) => turn.taskId === taskId);
+  } catch {
+    return false;
+  }
+}
+
+export async function bootstrap(
+  argv: readonly string[],
+  existingScope?: SessionScope,
+): Promise<TaskState | null> {
   const topic = readFlag(argv, '--topic');
   // 空命题在 CLI 层直接拒绝：不再让下游 Zod 校验兜底后留下空任务目录
   if (topic === undefined || topic.trim().length === 0) return null;
 
-  // --dry-run：用确定性 provider 跑通链路，不联网、零成本（门禁演示与自检用）
-  const dryRun = argv.includes('--dry-run');
-  if (!dryRun) loadLocalEnv();
-  const provider = dryRun ? createDryRunProvider() : createZhipuProvider(loadZhipuConfig(process.env));
-
-  // M5.5-3：会话上文（确定性文本块 + 跨轮推断出的品类线索）
-  const session = readSession(argv);
-  const sessionContext = session === undefined ? undefined : renderSessionBlock(session.turns) ?? undefined;
-  // 品类线索跨轮、跨流水线找：调研定过品类、或查数按品类筛过、或原话提过，都算已知
-  const priorCategory = session === undefined ? undefined : inferPriorCategory(session.turns);
-  const sessionMeta =
-    session === undefined
-      ? {}
-      : { sessionId: session.sessionId, turn: session.turns.length + 1 };
-
-  const settings = readRuntimeAgentSettings();
-  // M2.5：Plan 召回与 DONE 后写入共用同一个 store（tasks/_memory/rihua/，运行期目录，缺省为空）
-  const memoryStore = new MemoryStore(TASKS_ROOT, 'rihua');
+  // M7-5：有 --session 时从读历史开始持锁，直到本轮业务轮次提交
+  const session = openSessionForRun(argv, existingScope);
   // M5.5-1：调研接数据中台（Analyst 取固定指标集；DW 不可用时降级为缺口）
   const market = createMarketQuery();
   let mcpManager: McpToolManager | undefined;
-  if (!dryRun && settings.mcpServers.some((server) => server.enabled)) {
-    mcpManager = await createMcpToolManager(settings.mcpServers);
-  }
-  const customFor = (node: (typeof settings.skills)[number]['nodes'][number]) => settings.skills.filter((skill) => skill.nodes.includes(node));
-  const datasetToolset = createDatasetToolset();
-  const scoutToolset: ScoutToolset = {
-    ...datasetToolset,
-    ...(mcpManager === undefined ? {} : {
-      externalTools: mcpManager.tools,
-      initialGaps: mcpManager.gaps,
-      callExternalTool: (name, args) => mcpManager!.call(name, args),
-    }),
-  };
-  const nodes: NodeDefinition[] = [
-    createPlanNode({
-      provider,
-      memoryStore,
-      customSkills: customFor('plan'),
-      ...(priorCategory === undefined ? {} : { priorCategory }),
-    }),
-    createScoutNode({ provider, toolset: scoutToolset, customSkills: customFor('scout') }),
-    createAnalystNode({ provider, market: market.query, customSkills: customFor('analyst') }),
-    createDesignerNode({ provider, customSkills: customFor('designer') }),
-    createCriticNode({ provider, customSkills: customFor('critic') }),
-  ];
-
-  const taskId = readFlag(argv, '--task-id') ?? deriveTaskId(topic, session?.sessionId);
   try {
+    // --dry-run：用确定性 provider 跑通链路，不联网、零成本（门禁演示与自检用）
+    const dryRun = argv.includes('--dry-run');
+    if (!dryRun) loadLocalEnv();
+    const provider = dryRun ? createDryRunProvider() : createZhipuProvider(loadZhipuConfig(process.env));
+
+    // M5.5-3：会话上文（确定性文本块 + 跨轮推断出的品类线索）
+    const sessionContext = session === undefined ? undefined : renderSessionBlock(session.turns) ?? undefined;
+    // 品类线索跨轮、跨流水线找：调研定过品类、或查数按品类筛过、或原话提过，都算已知
+    const priorCategory = session === undefined ? undefined : inferPriorCategory(session.turns);
+
+    const settings = readRuntimeAgentSettings();
+    // M2.5：Plan 召回与 DONE 后写入共用同一个 store（tasks/_memory/rihua/，运行期目录，缺省为空）
+    const memoryStore = new MemoryStore(TASKS_ROOT, 'rihua');
+    if (!dryRun && settings.mcpServers.some((server) => server.enabled)) {
+      mcpManager = await createMcpToolManager(settings.mcpServers);
+    }
+    const customFor = (node: (typeof settings.skills)[number]['nodes'][number]) => settings.skills.filter((skill) => skill.nodes.includes(node));
+    const datasetToolset = createDatasetToolset();
+    const scoutToolset: ScoutToolset = {
+      ...datasetToolset,
+      ...(mcpManager === undefined ? {} : {
+        externalTools: mcpManager.tools,
+        initialGaps: mcpManager.gaps,
+        callExternalTool: (name, args) => mcpManager!.call(name, args),
+      }),
+    };
+    const nodes: NodeDefinition[] = [
+      createPlanNode({
+        provider,
+        memoryStore,
+        customSkills: customFor('plan'),
+        ...(priorCategory === undefined ? {} : { priorCategory }),
+      }),
+      createScoutNode({ provider, toolset: scoutToolset, customSkills: customFor('scout') }),
+      createAnalystNode({ provider, market: market.query, customSkills: customFor('analyst') }),
+      createDesignerNode({ provider, customSkills: customFor('designer') }),
+      createCriticNode({ provider, customSkills: customFor('critic') }),
+    ];
+
+    const taskId = readFlag(argv, '--task-id') ?? deriveTaskId(topic, session?.sessionId);
+    // M7-5：执行前先落 pending（同 taskId 续跑复用原轮次，不重分配）
+    const sessionMeta =
+      session === undefined
+        ? {}
+        : (() => {
+            const { turn } = beginSessionTurn(TASKS_ROOT, session.sessionId, {
+              taskId,
+              pipeline: 'rihua',
+              input: topic,
+            });
+            return { sessionId: session.sessionId, turn };
+          })();
+
     const state = await runResearch({
       rootDir: TASKS_ROOT,
       taskId,
@@ -275,22 +334,16 @@ export async function bootstrap(argv: readonly string[]): Promise<TaskState | nu
       ...(sessionContext === undefined ? {} : { sessionContext }),
       ...sessionMeta,
     });
+    // M7-5：终态后按校验过的产物提交业务轮次；缺产物只落可见的 summary_unavailable
     if (session !== undefined) {
       const blackboard = Blackboard.open(TASKS_ROOT, taskId, RIHUA_LAYOUT);
-      const summary = summarizeRiHuaTurn(blackboard, state);
-      appendTurnSafely({
-        sessionId: session.sessionId,
-        taskId,
-        pipeline: 'rihua',
-        input: topic,
-        summary: summary.summary,
-        facts: summary.facts,
-      });
+      commitSessionTurnSafely(session.sessionId, taskId, summarizeRiHuaTurn(blackboard, state));
     }
     return state;
   } finally {
     market.close();
     await mcpManager?.close();
+    if (session !== undefined) releaseSessionScope(session.resolved);
   }
 }
 
@@ -298,52 +351,62 @@ export async function bootstrap(argv: readonly string[]): Promise<TaskState | nu
  * chatbi 入口（M4-5）：`pnpm chatbi --ask "<问题>" [--dry-run]`。
  * 数据源在装配层打开并注入，流水线节点只依赖 ChatbiToolset 接口。
  */
-export async function bootstrapChatbi(argv: readonly string[]): Promise<ChatbiResult | null> {
+export async function bootstrapChatbi(
+  argv: readonly string[],
+  existingScope?: SessionScope,
+): Promise<ChatbiResult | null> {
   const question = readFlag(argv, '--ask');
   if (question === undefined || question.trim().length === 0) return null;
 
-  const dryRun = argv.includes('--dry-run');
-  if (!dryRun) loadLocalEnv();
-
-  // M5.5-3：追问（如「那华南呢」）靠这份上文继承上一轮的口径
-  const session = readSession(argv);
-  const sessionContext = session === undefined ? undefined : renderSessionBlock(session.turns) ?? undefined;
-  const sessionMeta =
-    session === undefined
-      ? {}
-      : { sessionId: session.sessionId, turn: session.turns.length + 1 };
-
-  const dataSource = await DwDataSource.create();
+  // M7-5：与 bootstrap 同一把会话锁；下游收到 existingScope 时不二次加锁
+  const session = openSessionForRun(argv, existingScope);
+  let dataSource: DwDataSource | undefined;
   try {
-    const catalog = dataSource.searchMetrics().metrics;
+    const dryRun = argv.includes('--dry-run');
+    if (!dryRun) loadLocalEnv();
+
+    // M5.5-3：追问（如「那华南呢」）靠这份上文继承上一轮的口径
+    const sessionContext = session === undefined ? undefined : renderSessionBlock(session.turns) ?? undefined;
+
+    const source = await DwDataSource.create();
+    dataSource = source;
+    const catalog = source.searchMetrics().metrics;
     const provider = dryRun
       ? createChatbiDryRunProvider(catalog)
       : createZhipuProvider(loadZhipuConfig(process.env));
     const taskId = readFlag(argv, '--task-id') ?? deriveTaskId(question, session?.sessionId);
+    // M7-5：执行前先落 pending（同 taskId 续跑复用原轮次，不重分配）
+    const sessionMeta =
+      session === undefined
+        ? {}
+        : (() => {
+            const { turn } = beginSessionTurn(TASKS_ROOT, session.sessionId, {
+              taskId,
+              pipeline: 'chatbi',
+              input: question,
+            });
+            return { sessionId: session.sessionId, turn };
+          })();
+
     const result = await runChatbi({
       rootDir: TASKS_ROOT,
       taskId,
       question,
       provider,
-      toolset: createDwToolset(dataSource),
+      toolset: createDwToolset(source),
       catalog,
       ...(sessionContext === undefined ? {} : { sessionContext }),
       ...sessionMeta,
     });
+    // M7-5：终态后只接受校验过的 answer/result.json 作为摘要来源
     if (session !== undefined) {
-      const summary = summarizeChatbiTurn(result);
-      appendTurnSafely({
-        sessionId: session.sessionId,
-        taskId,
-        pipeline: 'chatbi',
-        input: question,
-        summary: summary.summary,
-        facts: summary.facts,
-      });
+      const blackboard = Blackboard.open(TASKS_ROOT, taskId, CHATBI_LAYOUT);
+      commitSessionTurnSafely(session.sessionId, taskId, summarizeChatbiTurn(blackboard));
     }
     return result;
   } finally {
-    dataSource.close();
+    dataSource?.close();
+    if (session !== undefined) releaseSessionScope(session.resolved);
   }
 }
 
@@ -384,131 +447,147 @@ export async function bootstrapAsk(argv: readonly string[]): Promise<RoutedOutco
   if (sessionId !== undefined && !isValidSessionId(sessionId)) {
     throw new Error(`非法的会话标识：${sessionId}`);
   }
-  const taskId = readFlag(argv, '--task-id') ?? deriveTaskId(input, sessionId);
+  // M7-5：从读历史开始持锁（含意图判断），下游复用同一锁上下文
+  const session = openSessionForRun(argv);
+  try {
+    const taskId = readFlag(argv, '--task-id') ?? deriveTaskId(input, sessionId);
+    const downstreamScope = session === undefined ? undefined : session.resolved.scope;
 
-  // M7-4 断点续跑幂等检查：已有路由结论时直接按状态恢复或续跑，零额外模型分类调用
-  if (fs.existsSync(path.join(TASKS_ROOT, taskId, STATE_FILE))) {
-    const existingBoard = Blackboard.open(TASKS_ROOT, taskId, ROUTE_LAYOUT);
-    const existingState = existingBoard.loadState();
-    if (existingState?.route !== undefined) {
-      const parsedDecision = RouteDecisionSchema.safeParse(existingState.route);
-      if (existingState.pipeline === 'route' && existingState.state === 'CLARIFYING') {
-        const storedFile = StoredRouteFileSchema.safeParse(
-          existingBoard.readJsonOf('route', ROUTE_DECISION_FILE),
-        );
-        const decision = storedFile.success
-          ? storedFile.data.route
-          : parsedDecision.success
-            ? parsedDecision.data
-            : RouteDecisionSchema.parse(existingState.route);
-        const clarification =
-          storedFile.success && storedFile.data.clarification !== undefined
-            ? storedFile.data.clarification
-            : buildRouteClarification(input, decision.reason);
-        return { taskId, kind: 'clarification', decision, clarification };
-      }
-      if (
-        parsedDecision.success &&
-        (parsedDecision.data.intent === 'research' || parsedDecision.data.intent === 'chatbi')
-      ) {
-        const research = parsedDecision.data.intent === 'research';
-        const forwarded = [research ? '--topic' : '--ask', input, '--task-id', taskId];
-        if (dryRun) forwarded.push('--dry-run');
-        if (sessionId !== undefined) forwarded.push('--session', sessionId);
-        if (research) await bootstrap(forwarded);
-        else await bootstrapChatbi(forwarded);
-        return { taskId, kind: research ? 'research' : 'chatbi', decision: parsedDecision.data };
+    // M7-4 断点续跑幂等检查：已有路由结论时直接按状态恢复或续跑，零额外模型分类调用
+    if (fs.existsSync(path.join(TASKS_ROOT, taskId, STATE_FILE))) {
+      const existingBoard = Blackboard.open(TASKS_ROOT, taskId, ROUTE_LAYOUT);
+      const existingState = existingBoard.loadState();
+      if (existingState?.route !== undefined) {
+        const parsedDecision = RouteDecisionSchema.safeParse(existingState.route);
+        if (existingState.pipeline === 'route' && existingState.state === 'CLARIFYING') {
+          const storedFile = StoredRouteFileSchema.safeParse(
+            existingBoard.readJsonOf('route', ROUTE_DECISION_FILE),
+          );
+          const decision = storedFile.success
+            ? storedFile.data.route
+            : parsedDecision.success
+              ? parsedDecision.data
+              : RouteDecisionSchema.parse(existingState.route);
+          const clarification =
+            storedFile.success && storedFile.data.clarification !== undefined
+              ? storedFile.data.clarification
+              : buildRouteClarification(input, decision.reason);
+          return { taskId, kind: 'clarification', decision, clarification };
+        }
+        if (
+          parsedDecision.success &&
+          (parsedDecision.data.intent === 'research' || parsedDecision.data.intent === 'chatbi')
+        ) {
+          const research = parsedDecision.data.intent === 'research';
+          const forwarded = [research ? '--topic' : '--ask', input, '--task-id', taskId];
+          if (dryRun) forwarded.push('--dry-run');
+          if (sessionId !== undefined) forwarded.push('--session', sessionId);
+          if (research) await bootstrap(forwarded, downstreamScope);
+          else await bootstrapChatbi(forwarded, downstreamScope);
+          return { taskId, kind: research ? 'research' : 'chatbi', decision: parsedDecision.data };
+        }
       }
     }
-  }
 
-  if (!dryRun) loadLocalEnv();
-  // 路由分类只在真实模式下调模型：演示模式零成本、确定性（关键词不唯一即转澄清）。
-  const provider = dryRun ? undefined : createZhipuProvider(loadZhipuConfig(process.env));
+    if (!dryRun) loadLocalEnv();
+    // 路由分类只在真实模式下调模型：演示模式零成本、确定性（关键词不唯一即转澄清）。
+    const provider = dryRun ? undefined : createZhipuProvider(loadZhipuConfig(process.env));
 
-  // M5.5-3：同一会话的追问沿用它上一轮所属的流水线（"那华南呢"没有意图词，但意图明确）
-  const sessionTurnsForHint = sessionId === undefined ? undefined : readSessionTurns(TASKS_ROOT, sessionId);
-  const hint: RouteIntent | undefined =
-    sessionId === undefined
-      ? undefined
-      : (() => {
-          const last = sessionTurnsForHint?.at(-1);
-          return last === undefined
-            ? undefined
-            : last.pipeline === 'chatbi'
-              ? 'chatbi'
-              : last.pipeline === 'rihua'
-                ? 'research'
-                : undefined;
-        })();
-  // 路由用最近几轮上文判断追问的真实目标（"为什么最高"要从取数改判为归因）
-  const sessionContext =
-    sessionTurnsForHint === undefined ? undefined : renderSessionBlock(sessionTurnsForHint) ?? undefined;
+    // M5.5-3：同一会话的追问沿用它上一轮所属的流水线（"那华南呢"没有意图词，但意图明确）
+    const hint: RouteIntent | undefined =
+      session === undefined
+        ? undefined
+        : (() => {
+            const last = session.turns.at(-1);
+            return last === undefined
+              ? undefined
+              : last.pipeline === 'chatbi'
+                ? 'chatbi'
+                : last.pipeline === 'rihua'
+                  ? 'research'
+                  : undefined;
+          })();
+    // 路由用最近几轮上文判断追问的真实目标（"为什么最高"要从取数改判为归因）
+    const sessionContext =
+      session === undefined ? undefined : renderSessionBlock(session.turns) ?? undefined;
 
-  // M7-4 按需开账：仅当真实模式且归因/关键词均未命中（确需 LLM 分类）时才在当前 taskId 建账
-  const deterministicPreview =
-    !dryRun && provider !== undefined ? await routeInput(input) : undefined;
-  const needsLlmClassification =
-    !dryRun &&
-    provider !== undefined &&
-    deterministicPreview !== undefined &&
-    deterministicPreview.decision.intent === 'uncertain';
+    // M7-4 按需开账：仅当真实模式且归因/关键词均未命中（确需 LLM 分类）时才在当前 taskId 建账
+    const deterministicPreview =
+      !dryRun && provider !== undefined ? await routeInput(input) : undefined;
+    const needsLlmClassification =
+      !dryRun &&
+      provider !== undefined &&
+      deterministicPreview !== undefined &&
+      deterministicPreview.decision.intent === 'uncertain';
 
-  const outcome =
-    deterministicPreview !== undefined && !needsLlmClassification
-      ? deterministicPreview
-      : await routeInput(input, {
-          ...(provider === undefined ? {} : { provider }),
-          ...(hint === undefined ? {} : { sessionHint: hint }),
-          ...(sessionContext === undefined ? {} : { sessionContext }),
-          ...(needsLlmClassification
-            ? (() => {
-                const routeBoard = Blackboard.open(TASKS_ROOT, taskId, ROUTE_LAYOUT);
-                const routeLedger = new Ledger(routeBoard, systemClock, { route: ROUTE_NODE_BUDGET });
-                return { accounting: { blackboard: routeBoard, ledger: routeLedger } };
-              })()
-            : {}),
-        });
+    const outcome =
+      deterministicPreview !== undefined && !needsLlmClassification
+        ? deterministicPreview
+        : await routeInput(input, {
+            ...(provider === undefined ? {} : { provider }),
+            ...(hint === undefined ? {} : { sessionHint: hint }),
+            ...(sessionContext === undefined ? {} : { sessionContext }),
+            ...(needsLlmClassification
+              ? (() => {
+                  const routeBoard = Blackboard.open(TASKS_ROOT, taskId, ROUTE_LAYOUT);
+                  const routeLedger = new Ledger(routeBoard, systemClock, { route: ROUTE_NODE_BUDGET });
+                  return { accounting: { blackboard: routeBoard, ledger: routeLedger } };
+                })()
+              : {}),
+          });
 
-  const { decision, usage, settledInLedger } = outcome;
+    const { decision, usage, settledInLedger } = outcome;
 
-  if (decision.intent === 'uncertain') {
-    // 真实模式在当前 taskId 保留已记录的模型账单；演示模式保留澄清专用 id
-    const clarifyTaskId = dryRun
-      ? (readFlag(argv, '--task-id') ?? deriveTaskId(input, `route:${sessionId ?? ''}`))
-      : taskId;
-    const clarification = writeRouteClarification({
+    if (decision.intent === 'uncertain') {
+      // 真实模式在当前 taskId 保留已记录的模型账单；演示模式保留澄清专用 id
+      const clarifyTaskId = dryRun
+        ? (readFlag(argv, '--task-id') ?? deriveTaskId(input, `route:${sessionId ?? ''}`))
+        : taskId;
+      const clarification = writeRouteClarification({
+        rootDir: TASKS_ROOT,
+        taskId: clarifyTaskId,
+        input,
+        decision,
+        ...(sessionId === undefined ? {} : { sessionId }),
+      });
+      return { taskId: clarifyTaskId, kind: 'clarification', decision, clarification };
+    }
+
+    const research = decision.intent === 'research';
+    // M7-5：确定 intent 后才分配业务轮次；意图澄清不生成任何业务 turn
+    const turn =
+      session === undefined
+        ? undefined
+        : beginSessionTurn(TASKS_ROOT, session.sessionId, {
+            taskId,
+            pipeline: research ? 'rihua' : 'chatbi',
+            input,
+          }).turn;
+
+    recordRoute({
       rootDir: TASKS_ROOT,
-      taskId: clarifyTaskId,
+      taskId,
       input,
+      pipeline: research ? 'rihua' : 'chatbi',
+      layout: research ? RIHUA_LAYOUT : CHATBI_LAYOUT,
       decision,
+      usage,
+      ...(settledInLedger === true ? { settledInLedger: true } : {}),
       ...(sessionId === undefined ? {} : { sessionId }),
+      ...(turn === undefined ? {} : { turn }),
     });
-    return { taskId: clarifyTaskId, kind: 'clarification', decision, clarification };
+
+    const forwarded = [research ? '--topic' : '--ask', input, '--task-id', taskId];
+    if (dryRun) forwarded.push('--dry-run');
+    // M5.5-3：会话必须透传，否则统一入口自己读了上文又被下游丢掉
+    if (sessionId !== undefined) forwarded.push('--session', sessionId);
+    if (research) await bootstrap(forwarded, downstreamScope);
+    else await bootstrapChatbi(forwarded, downstreamScope);
+
+    return { taskId, kind: research ? 'research' : 'chatbi', decision };
+  } finally {
+    if (session !== undefined) releaseSessionScope(session.resolved);
   }
-
-  const research = decision.intent === 'research';
-  recordRoute({
-    rootDir: TASKS_ROOT,
-    taskId,
-    input,
-    pipeline: research ? 'rihua' : 'chatbi',
-    layout: research ? RIHUA_LAYOUT : CHATBI_LAYOUT,
-    decision,
-    usage,
-    ...(settledInLedger === true ? { settledInLedger: true } : {}),
-    ...(sessionId === undefined ? {} : { sessionId }),
-    ...(sessionTurnsForHint === undefined ? {} : { turn: sessionTurnsForHint.length + 1 }),
-  });
-
-  const forwarded = [research ? '--topic' : '--ask', input, '--task-id', taskId];
-  if (dryRun) forwarded.push('--dry-run');
-  // M5.5-3：会话必须透传，否则统一入口自己读了上文又被下游丢掉
-  if (sessionId !== undefined) forwarded.push('--session', sessionId);
-  if (research) await bootstrap(forwarded);
-  else await bootstrapChatbi(forwarded);
-
-  return { taskId, kind: research ? 'research' : 'chatbi', decision };
 }
 
 
@@ -552,6 +631,9 @@ if (isDirectRun()) {
     }
   } catch (error) {
     if (error instanceof ProviderNotConfiguredError) {
+      process.stderr.write(`${error.message}\n`);
+      process.exitCode = 1;
+    } else if (error instanceof SessionBusyError || error instanceof TaskLockError) {
       process.stderr.write(`${error.message}\n`);
       process.exitCode = 1;
     } else {

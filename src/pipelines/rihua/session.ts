@@ -1,20 +1,18 @@
 import type { Blackboard } from '../../core/blackboard.js';
-import type { SessionTurn } from '../../core/session.js';
+import type { SessionTurn, SessionTurnDraft } from '../../core/session.js';
 import { RIHUA_CATEGORIES } from './clarify.js';
 import { INSIGHTS_FILE, PLAN_FILE } from './constants.js';
 import { ResearchPlanSchema } from './types.js';
 
 /**
- * rihua 的会话轮次摘要（M5.5-3）：把本轮调研压缩成"品类 + 前两条洞察"。
+ * rihua 的会话轮次摘要（M5.5-3 / M7-5）：把本轮调研压缩成"品类 + 前两条洞察"。
  *
  * 为什么要摘要而不是引用整份报告：下一轮的 prompt 预算有限，
  * 且报告正文动辄数千字，塞进下一轮只会把关键信息挤出去（确定性取舍，R-MEM-07 同源）。
+ *
+ * M7-5：DONE 轮必须由校验过的产物支撑（plan.json + insights.md），
+ * 缺产物只落 `summary_unavailable`（可见、可重试），不生成空成功轮。
  */
-
-export interface RiHuaTurnSummary {
-  summary: string;
-  facts: Record<string, string | number>;
-}
 
 const INSIGHT_LINE = /^-\s+\*\*([^*]+)\*\*\s*(?:（[^）]*）)?\s*(.*?)\s*—— 引用：/;
 
@@ -32,24 +30,50 @@ function firstInsights(markdown: string, limit: number): string[] {
 export function summarizeRiHuaTurn(
   blackboard: Blackboard,
   state: { state: string },
-): RiHuaTurnSummary {
-  const plan = ResearchPlanSchema.safeParse(blackboard.readJsonOf('plan', PLAN_FILE));
+): SessionTurnDraft {
+  const planText = blackboard.readFile('plan', PLAN_FILE);
+  let planJson: unknown = null;
+  let planMalformed = false;
+  if (planText !== null) {
+    try {
+      planJson = JSON.parse(planText) as unknown;
+    } catch {
+      planMalformed = true;
+    }
+  }
+  const plan = ResearchPlanSchema.safeParse(planJson);
   const category = plan.success ? plan.data.scope.category : '';
+  const insights = blackboard.readFile('analyst', INSIGHTS_FILE);
+  const statements = insights === null ? [] : firstInsights(insights, 2);
+
+  // DONE 必须能引用校验过的产物；缺什么就记进 gaps，绝不写空成功轮
+  if (state.state === 'DONE') {
+    const gaps: string[] = [];
+    if (!plan.success) {
+      gaps.push(
+        planText === null
+          ? `缺少 ${PLAN_FILE}`
+          : planMalformed
+            ? `${PLAN_FILE} 不是合法 JSON`
+            : `${PLAN_FILE} 不符合 ResearchPlanSchema`,
+      );
+    }
+    if (insights === null) gaps.push(`缺少 ${INSIGHTS_FILE}`);
+    else if (statements.length === 0) gaps.push(`${INSIGHTS_FILE} 中没有可解析的洞察行`);
+    if (gaps.length > 0) return { status: 'summary_unavailable', gaps };
+  }
+
   const facts: Record<string, string | number> = {};
   if (category.length > 0) facts.category = category;
   if (state.state !== 'DONE') facts.status = state.state;
 
-  // 澄清/失败轮：没有洞察可摘，只记品类与状态（下一轮仍能据此避免重复澄清）
-  const insights = blackboard.readFile('analyst', INSIGHTS_FILE);
-  const statements = insights === null ? [] : firstInsights(insights, 2);
+  // 澄清/失败轮没有洞察可摘，只记品类与状态（下一轮仍能据此避免重复澄清）
   const summary =
     statements.length > 0
       ? `调研「${category}」：${statements.join('；')}`
-      : state.state === 'DONE'
-        ? `调研「${category}」已完成，未提取到洞摘要`
-        : `调研「${category}」未完成（${state.state}）`;
+      : `调研「${category}」未完成（${state.state}）`;
 
-  return { summary: summary.slice(0, 400), facts };
+  return { status: 'ok', summary: summary.slice(0, 400), facts };
 }
 
 function knownCategory(value: unknown): string | undefined {

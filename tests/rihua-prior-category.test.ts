@@ -6,10 +6,10 @@ import { z } from 'zod';
 import { Blackboard } from '../src/core/blackboard.js';
 import type { SessionTurn } from '../src/core/session.js';
 import { RIHUA_CATEGORIES } from '../src/pipelines/rihua/clarify.js';
-import { PLAN_FILE, REVIEWS_FILE, RIHUA_LAYOUT } from '../src/pipelines/rihua/constants.js';
+import { INSIGHTS_FILE, PLAN_FILE, REVIEWS_FILE, RIHUA_LAYOUT } from '../src/pipelines/rihua/constants.js';
 import { createDryRunProvider } from '../src/pipelines/rihua/models.js';
 import { createPlanNode } from '../src/pipelines/rihua/nodes/plan.js';
-import { inferPriorCategory } from '../src/pipelines/rihua/session.js';
+import { inferPriorCategory, summarizeRiHuaTurn } from '../src/pipelines/rihua/session.js';
 import {
   PlanNodeOutputSchema,
   ReviewSchema,
@@ -18,6 +18,7 @@ import {
 } from '../src/pipelines/rihua/types.js';
 import { runResearch, type NodeDefinition } from '../src/pipelines/rihua/state-machine.js';
 import { createStubAnalystNode, createStubCriticNode, createStubDesignerNode } from './helpers/stub-nodes.js';
+import { fakeClock } from './helpers/clock.js';
 
 /**
  * 跨轮、跨流水线的品类继承：调研追问（"为什么最高"）不再重复问已经定过的品类。
@@ -143,5 +144,84 @@ describe('调研追问沿用跨轮品类（plan 节点衔接）', () => {
       nodes: nodes(),
     });
     expect(state.state).toBe('CLARIFYING');
+  });
+});
+
+describe('rihua 会话摘要（M7-5：DONE 必须由校验过的产物支撑）', () => {
+  let rootDir: string;
+
+  const PLAN = {
+    topic: '洗衣凝珠的用户痛点',
+    scope: { category: '洗衣凝珠', region: '华东', audience: '家庭用户' },
+    dataSources: ['dataset'],
+    targetReviewCount: 150,
+    deliverables: ['洞察报告'],
+  };
+
+  beforeEach(() => {
+    rootDir = fs.mkdtempSync(path.join(os.tmpdir(), 'rihua-summary-'));
+  });
+
+  afterEach(() => {
+    fs.rmSync(rootDir, { recursive: true, force: true });
+  });
+
+  function board(): Blackboard {
+    return Blackboard.open(rootDir, 'task-1', RIHUA_LAYOUT, fakeClock());
+  }
+
+  it('DONE + 合法 plan.json + insights.md → ok，facts 带品类、不带 status', () => {
+    const blackboard = board();
+    blackboard.writeJson('plan', PLAN_FILE, PLAN);
+    blackboard.writeFile(
+      'analyst',
+      INSIGHTS_FILE,
+      [
+        '- **洞察** 包装破损是差评主因 —— 引用：jd-001',
+        '- **洞察** 香味浓度偏弱 —— 引用：tmall-002',
+        '',
+      ].join('\n'),
+    );
+
+    const draft = summarizeRiHuaTurn(blackboard, { state: 'DONE' });
+    expect(draft.status).toBe('ok');
+    if (draft.status !== 'ok') return;
+    expect(draft.summary).toContain('洗衣凝珠');
+    expect(draft.summary).toContain('包装破损是差评主因');
+    expect(draft.facts).toMatchObject({ category: '洗衣凝珠' });
+    expect(draft.facts?.status).toBeUndefined();
+  });
+
+  it('DONE 缺 insights.md → summary_unavailable 且 gaps 指出缺什么', () => {
+    const blackboard = board();
+    blackboard.writeJson('plan', PLAN_FILE, PLAN);
+
+    const draft = summarizeRiHuaTurn(blackboard, { state: 'DONE' });
+    expect(draft.status).toBe('summary_unavailable');
+    if (draft.status !== 'summary_unavailable') return;
+    expect(draft.gaps.join('；')).toContain(INSIGHTS_FILE);
+  });
+
+  it('DONE 且 plan.json 不是合法 JSON → summary_unavailable（不抛出）', () => {
+    const blackboard = board();
+    blackboard.writeFile('plan', PLAN_FILE, '{"broken":\n');
+    blackboard.writeFile(
+      'analyst',
+      INSIGHTS_FILE,
+      '- **洞察** 包装破损是差评主因 —— 引用：jd-001\n',
+    );
+
+    const draft = summarizeRiHuaTurn(blackboard, { state: 'DONE' });
+    expect(draft.status).toBe('summary_unavailable');
+    if (draft.status !== 'summary_unavailable') return;
+    expect(draft.gaps.join('；')).toContain('不是合法 JSON');
+  });
+
+  it('FAILED → ok，facts.status 记录终态（不要求 insights）', () => {
+    const blackboard = board();
+    blackboard.writeJson('plan', PLAN_FILE, PLAN);
+
+    const draft = summarizeRiHuaTurn(blackboard, { state: 'FAILED' });
+    expect(draft).toMatchObject({ status: 'ok', facts: { category: '洗衣凝珠', status: 'FAILED' } });
   });
 });

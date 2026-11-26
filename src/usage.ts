@@ -2,7 +2,9 @@
  * 对话级用量统计（只读）：按 taskId / sessionId / 全局聚合账本，打印中文表格。
  *
  * 数据来源唯一：`tasks/<taskId>/ledger.jsonl`（R-BUD-01，一次调用一行）。
- * 会话由 `tasks/_sessions/<sessionId>/turns.jsonl` 把多轮 taskId 串起来（M5.5-3）。
+ * 会话由 `tasks/_sessions/<sessionId>/conversation.jsonl` 把多轮 taskId 串起来
+ * （M7-5；旧 `turns.jsonl` 只作只读回退）。未结算轮次（pending / summary_unavailable）
+ * 以一行可见脚注标出数量与状态（R-ERR-03：不静默）。
  *
  * 缓存命中率口径（写死在这里，输出脚注同步说明）：
  *   cacheHitRate = cacheRead / (inputTokens + cacheRead)
@@ -27,7 +29,7 @@ import type { z } from 'zod';
 import { LEDGER_FILE, REQUESTS_FILE } from './core/constants.js';
 import { hitRateOf, listTasks } from './core/inspect.js';
 import { projectTaskAccounting } from './core/ledger.js';
-import { readSessionTurns } from './core/session.js';
+import { readSessionPendings, readSessionTurns, type SessionTurnPending } from './core/session.js';
 import {
   LedgerLineSchema,
   RequestJournalEntrySchema,
@@ -196,6 +198,22 @@ export function sessionUsage(rootDir: string, sessionId: string): UsageStats {
   return finalize(stats);
 }
 
+/**
+ * 未结算轮次脚注（M7-5）：`pending` / `summary_unavailable` 是可重试的可见状态。
+ * 没有未结算轮次时返回空串（不输出空提示）。
+ */
+export function renderSessionPendings(pendings: readonly SessionTurnPending[]): string {
+  if (pendings.length === 0) return '';
+  const statuses = pendings.map((pending) => pending.status);
+  const first = statuses[0]!;
+  const detail = statuses.every((status) => status === first)
+    ? first
+    : [...new Set(statuses)]
+        .map((status) => `${status} ${statuses.filter((item) => item === status).length}`)
+        .join(' / ');
+  return `待补摘要：${pendings.length} 轮（${detail}）`;
+}
+
 /** 全局：所有有 state.json 的任务之和，以及按成本排序的 Top N。 */
 export function globalUsage(rootDir: string): { stats: UsageStats; topTasks: TaskCost[] } {
   const stats = emptyStats();
@@ -333,12 +351,22 @@ if (isDirectRun()) {
       process.stdout.write(`${renderStats(`单次问答：${taskId}`, stats)}\n\n${HIT_RATE_FOOTNOTE}\n`);
     }
   } else if (sessionId !== undefined) {
-    const stats = sessionUsage(rootDir, sessionId);
-    const title =
-      stats.taskIds.length === 0
-        ? `单段对话：${sessionId}（无记录）`
-        : `单段对话：${sessionId}（${stats.taskIds.length} 轮任务）`;
-    process.stdout.write(`${renderStats(title, stats)}\n\n${HIT_RATE_FOOTNOTE}\n`);
+    try {
+      const stats = sessionUsage(rootDir, sessionId);
+      const pendings = readSessionPendings(rootDir, sessionId);
+      const title =
+        stats.taskIds.length === 0
+          ? `单段对话：${sessionId}（无记录）`
+          : `单段对话：${sessionId}（${stats.taskIds.length} 轮任务）`;
+      const blocks = [renderStats(title, stats), HIT_RATE_FOOTNOTE];
+      const pendingLine = renderSessionPendings(pendings);
+      if (pendingLine.length > 0) blocks.push(pendingLine);
+      process.stdout.write(`${blocks.join('\n\n')}\n`);
+    } catch (error) {
+      const message = error instanceof Error ? error.message : String(error);
+      process.stderr.write(`读取会话用量失败（${sessionId}）：${message}\n`);
+      process.exitCode = 1;
+    }
   } else {
     const { stats, topTasks } = globalUsage(rootDir);
     process.stdout.write(

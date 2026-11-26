@@ -3,11 +3,12 @@ import os from 'node:os';
 import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { Blackboard } from '../src/core/blackboard.js';
-import { appendSessionTurn } from '../src/core/session.js';
+import { appendSessionTurn, beginSessionTurn, commitSessionTurn, readSessionPendings } from '../src/core/session.js';
 import { RIHUA_LAYOUT } from '../src/pipelines/rihua/constants.js';
 import {
   aggregateLines,
   globalUsage,
+  renderSessionPendings,
   renderStats,
   sessionUsage,
   taskUsage,
@@ -106,6 +107,40 @@ describe('用量聚合（src/usage）', () => {
     expect(stats.totalTokens).toBe(300);
     expect(stats.inputTokens).toBe(230);
     expect(stats.costCNY).toBeCloseTo(0.3);
+  });
+
+  it('sessionUsage：begin/commit 语义下同一 taskId 续跑不重复计入', () => {
+    seedTask('task-a', [line({ tokens: 100, costCNY: 0.1 })]);
+    seedTask('task-b', [line({ tokens: 200, costCNY: 0.2 })]);
+    beginSessionTurn(rootDir, 's2', { taskId: 'task-a', pipeline: 'rihua', input: '一' });
+    commitSessionTurn(rootDir, 's2', { taskId: 'task-a', draft: { status: 'ok', summary: '一' } });
+    beginSessionTurn(rootDir, 's2', { taskId: 'task-b', pipeline: 'rihua', input: '二' });
+    commitSessionTurn(rootDir, 's2', { taskId: 'task-b', draft: { status: 'ok', summary: '二' } });
+
+    // 同 taskId 重入：复用原轮次，不追加成功轮
+    expect(beginSessionTurn(rootDir, 's2', { taskId: 'task-b', pipeline: 'rihua', input: '二' }).turn).toBe(2);
+    expect(
+      commitSessionTurn(rootDir, 's2', { taskId: 'task-b', draft: { status: 'ok', summary: '重复' } }),
+    ).toEqual({ written: false, turn: 2 });
+
+    const stats = sessionUsage(rootDir, 's2');
+    expect(stats.taskIds).toEqual(['task-a', 'task-b']);
+    expect(stats.totalTokens).toBe(300);
+    expect(stats.costCNY).toBeCloseTo(0.3);
+  });
+
+  it('sessionUsage：summary_unavailable 的未结算轮次可见（数量与状态）', () => {
+    beginSessionTurn(rootDir, 's3', { taskId: 'task-pending', pipeline: 'rihua', input: '调研洗衣凝珠' });
+    commitSessionTurn(rootDir, 's3', {
+      taskId: 'task-pending',
+      draft: { status: 'summary_unavailable', gaps: ['缺少 analysis/insights.md'] },
+    });
+
+    const pendings = readSessionPendings(rootDir, 's3');
+    expect(pendings).toHaveLength(1);
+    expect(pendings[0]).toMatchObject({ turn: 1, status: 'summary_unavailable' });
+    expect(renderSessionPendings(pendings)).toBe('待补摘要：1 轮（summary_unavailable）');
+    expect(renderSessionPendings([])).toBe('');
   });
 
   it('globalUsage：总量累加 + Top N 按成本降序', () => {
