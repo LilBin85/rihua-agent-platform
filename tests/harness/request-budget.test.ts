@@ -289,6 +289,16 @@ describe('M7-1 Request Budget 包装器、跨进程短锁与三点崩溃恢复',
       'dispatching',
       'settled',
     ]);
+    const trace = blackboard.readTraceEntries();
+    const reqStart = trace.find((e) => e.kind === 'request.start');
+    const reqEnd = trace.find((e) => e.kind === 'request.end');
+    expect(reqStart).toMatchObject({ attemptId: lines[0]?.attemptId, modelId: 'glm-5.3-flash' });
+    expect(reqEnd).toMatchObject({
+      attemptId: lines[0]?.attemptId,
+      modelId: 'glm-5.3-flash',
+      status: 'ok',
+      usageEstimated: false,
+    });
   });
 
   it('预算不足时在派发前直接拒绝：零底层请求、零账本行，并返回不可重试 out of budget 错误流', async () => {
@@ -324,6 +334,13 @@ describe('M7-1 Request Budget 包装器、跨进程短锁与三点崩溃恢复',
     expect(blackboard.readLedgerLines()).toHaveLength(0);
     expect(blackboard.readRequestJournalEntries()).toHaveLength(0);
     expect(records[0]?.status).toBe('rejected_budget');
+    const blockedTrace = blackboard.readTraceEntries().filter((e) => e.kind === 'request.blocked');
+    expect(blockedTrace).toHaveLength(1);
+    expect(blockedTrace[0]).toMatchObject({
+      attemptId: records[0]?.attemptId,
+      dimension: 'tokens',
+      limit: 50,
+    });
   });
 
   it('并发争抢最后一份剩余额度：在途预扣占住水位，仅放行 1 个请求进入底层派发', async () => {

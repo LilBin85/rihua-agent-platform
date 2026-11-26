@@ -7,6 +7,7 @@ import {
   REQUESTS_FILE,
   SESSIONS_DIR,
   STATE_FILE,
+  TRACE_FILE,
   type Budget,
 } from './constants.js';
 import type { PipelineLayout } from './pipeline.js';
@@ -19,6 +20,8 @@ import {
   RequestJournalEntrySchema,
   type TaskState,
   TaskStateSchema,
+  type TraceEntry,
+  TraceEntrySchema,
   EventSchema,
 } from './types.js';
 
@@ -40,11 +43,13 @@ export const systemClock: Clock = {
  * 不含任何业务判断。
  */
 export class Blackboard {
+  readonly taskId: string;
   readonly taskDir: string;
   private readonly clock: Clock;
   private readonly layout: PipelineLayout;
 
-  private constructor(taskDir: string, clock: Clock, layout: PipelineLayout) {
+  private constructor(taskId: string, taskDir: string, clock: Clock, layout: PipelineLayout) {
+    this.taskId = taskId;
     this.taskDir = taskDir;
     this.clock = clock;
     this.layout = layout;
@@ -62,7 +67,7 @@ export class Blackboard {
     for (const sub of layout.taskSubdirs) {
       fs.mkdirSync(path.join(taskDir, sub), { recursive: true });
     }
-    return new Blackboard(taskDir, clock, layout);
+    return new Blackboard(taskId, taskDir, clock, layout);
   }
 
   /**
@@ -137,6 +142,10 @@ export class Blackboard {
     return path.join(this.taskDir, EVENTS_FILE);
   }
 
+  get tracePath(): string {
+    return path.join(this.taskDir, TRACE_FILE);
+  }
+
   get requestsPath(): string {
     return path.join(this.taskDir, REQUESTS_FILE);
   }
@@ -189,6 +198,16 @@ export class Blackboard {
 
   readEvents(): PlatformEvent[] {
     return this.readLines(this.eventsPath).map((line) => EventSchema.parse(JSON.parse(line)));
+  }
+
+  /** M7-6：追加一条受控运行时轨迹记录至 trace.jsonl（与 events.jsonl / ledger.jsonl 物理分离）。 */
+  appendTrace(entry: TraceEntry): void {
+    this.appendLine(this.tracePath, TraceEntrySchema.parse(entry));
+  }
+
+  /** M7-6：读取当前任务的全部运行时轨迹记录；文件不存在时返回空数组且不创建空文件。 */
+  readTraceEntries(): TraceEntry[] {
+    return this.readLines(this.tracePath).map((line) => TraceEntrySchema.parse(JSON.parse(line)));
   }
 
   /** 续跑入口：没有 state.json 时返回 null，由编排层初始化（架构 §8.2）。 */

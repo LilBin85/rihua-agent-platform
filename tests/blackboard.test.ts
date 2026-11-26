@@ -86,5 +86,36 @@ describe('blackboard 目录布局与落盘（架构 §8.1/§8.2）', () => {
     expect(events[0]?.v).toBe(1);
     expect(events[0]?.from).toBe('INIT');
     expect(fs.existsSync(blackboard.ledgerPath)).toBe(false);
+    expect(fs.existsSync(blackboard.tracePath)).toBe(false);
+  });
+
+  it('M7-6：blackboard 暴露 taskId，appendTrace/readTraceEntries 往返且与 events/ledger 物理隔离', () => {
+    expect(blackboard.taskId).toBe('task-1');
+    expect(blackboard.readTraceEntries()).toEqual([]);
+    expect(fs.existsSync(blackboard.tracePath)).toBe(false);
+
+    blackboard.appendTrace({
+      schemaVersion: 1,
+      ts: new Date(1_700_000_000_000).toISOString(),
+      taskId: blackboard.taskId,
+      node: 'plan',
+      runId: 'run-bb-1',
+      round: 1,
+      kind: 'agent.start',
+      modelId: 'glm-5.3-flash',
+      thinkingLevel: 'low',
+    });
+
+    const entries = blackboard.readTraceEntries();
+    expect(entries).toHaveLength(1);
+    expect(entries[0]).toMatchObject({
+      schemaVersion: 1,
+      taskId: 'task-1',
+      node: 'plan',
+      runId: 'run-bb-1',
+      kind: 'agent.start',
+    });
+    expect(fs.existsSync(blackboard.eventsPath)).toBe(false);
+    expect(fs.existsSync(blackboard.ledgerPath)).toBe(false);
   });
 });

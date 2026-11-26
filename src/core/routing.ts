@@ -16,6 +16,10 @@ import {
   createHarnessSettingsManager,
   type HarnessRetrySettingsOverride,
 } from './harness/structured-turn.js';
+import {
+  attachSessionTraceRecorder,
+  type SessionTraceRecorderHandle,
+} from './harness/trace-recorder.js';
 import type { BudgetExceededError, Ledger } from './ledger.js';
 import { calculateCnyCost } from './llm-provider.js';
 import type { PipelineLayout } from './pipeline.js';
@@ -256,12 +260,22 @@ export async function classifyByLlm(
   });
 
   let budgetRejected: BudgetExceededError | undefined;
+  let trace: SessionTraceRecorderHandle | undefined;
   if (accounting !== undefined) {
+    trace = attachSessionTraceRecorder(session, {
+      blackboard: accounting.blackboard,
+      clock,
+      node: 'route',
+      runId,
+      round: 1,
+      getRequestId: () => `${runId}-route-1`,
+    });
     session.agent.streamFunction = wrapAgentStreamWithBudget(session.agent.streamFunction, {
       ledger: accounting.ledger,
       clock,
       node: 'route',
       runId,
+      round: 1,
       getRequestId: () => `${runId}-route-1`,
       operationName: 'route.classify',
       requestedMaxOutputTokens: ROUTE_MAX_OUTPUT_TOKENS,
@@ -326,6 +340,7 @@ export async function classifyByLlm(
   } catch {
     return null;
   } finally {
+    trace?.unsubscribe();
     session.dispose();
   }
 }

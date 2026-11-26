@@ -71,6 +71,13 @@ describe('Pi AgentSession ChatBI Query', () => {
     expect(env.search).not.toHaveBeenCalled();
     expect(env.toolReservations()).toHaveLength(1);
     expect(env.toolLines()).toMatchObject([{ name: 'query_metric', status: 'ok' }]);
+    const sessionDir = path.join(env.board.taskDir, 'sessions', 'query');
+    const sessionFiles = fs.readdirSync(sessionDir).filter((file) => /^r1-.+\.jsonl$/.test(file));
+    expect(sessionFiles).toHaveLength(1);
+    const trace = env.board.readTraceEntries();
+    expect(trace.some((e) => e.kind === 'tool.end' && e.toolName === 'query_metric' && e.executed)).toBe(true);
+    expect(trace.some((e) => e.kind === 'policy.blocked' && e.code === 'batch_stopped')).toBe(true);
+    expect(env.board.readEvents()).toEqual([]);
   });
 
   it('enforces the six-turn limit', async () => {
@@ -94,12 +101,17 @@ describe('Pi AgentSession ChatBI Query', () => {
   });
 
   it.each(['sql', 'rawSql', 'query'])('audits %s even when schema rejection skips the policy hook', async (key) => {
-    const env = environment((turn) => turn === 1 ? [tool('q', 'query_metric', { [key]: 'fixture' })] : []);
+    const env = environment((turn) => turn === 1 ? [tool('q', 'query_metric', { [key]: 'SELECT * FROM secret_table' })] : []);
     expect(await env.run()).toMatchObject({ rawSqlRejected: 1, gaps: expect.arrayContaining(['拒绝裸 SQL 工具调用']) });
     expect(env.prepare).not.toHaveBeenCalled();
     expect(env.execute).not.toHaveBeenCalled();
     expect(env.toolReservations()).toEqual([]);
     expect(env.toolLines()).toEqual([]);
+    const rawTrace = fs.readFileSync(env.board.tracePath, 'utf8');
+    expect(rawTrace).not.toContain('SELECT * FROM secret_table');
+    const blocked = env.board.readTraceEntries().filter((e) => e.kind === 'policy.blocked');
+    expect(blocked).toHaveLength(1);
+    expect(blocked[0]).toMatchObject({ toolName: 'query_metric', code: 'raw_sql_rejected' });
   });
 
   it('skips a schema-invalid sibling, admits one valid sibling and refuses the next over quota', async () => {
@@ -134,6 +146,7 @@ describe('Pi AgentSession ChatBI Query', () => {
     expect(env.responder).not.toHaveBeenCalled();
     expect(env.board.readRequestJournalEntries()).toEqual([]);
     expect(env.board.readLedgerLines()).toEqual([]);
+    expect(env.board.readTraceEntries().some((e) => e.kind === 'request.blocked' && e.dimension === 'llmCalls')).toBe(true);
   });
 
   it('settles a transient LLM attempt separately from the retry', async () => {

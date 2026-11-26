@@ -301,3 +301,140 @@ export const EventSchema = z.object({
   reason: z.string().optional(),
 });
 export type PlatformEvent = z.infer<typeof EventSchema>;
+
+/**
+ * 运行时轨迹公共基类（M7-6）：落 tasks/{id}/trace.jsonl，严格 allowlist，
+ * 仅记录受控关联键与统计元数据，严禁写入 prompt 正文、思考正文、工具原始参数/结果或实付费用。
+ */
+export const TraceBaseSchema = z.object({
+  schemaVersion: z.literal(1),
+  ts: z.string().min(1),
+  taskId: z.string().min(1),
+  node: NodeNameSchema,
+  runId: z.string().min(1),
+  round: z.number().int().positive().optional(),
+});
+export type TraceBase = z.infer<typeof TraceBaseSchema>;
+
+const TraceBudgetDimensionSchema = z.enum(['tokens', 'toolCalls', 'llmCalls', 'wallclockMs']);
+const TraceCompactionReasonSchema = z.enum(['manual', 'threshold', 'overflow']);
+const TraceCompactionSourceSchema = z.enum(['pi_native', 'deterministic']);
+
+/** M7-6：版本化运行时轨迹判别联合（覆盖 7 域 14 种全小写点分 kind）。 */
+export const TraceEntrySchema = z.discriminatedUnion('kind', [
+  TraceBaseSchema.extend({
+    kind: z.literal('agent.start'),
+    modelId: z.string().min(1).optional(),
+    thinkingLevel: z.string().min(1).optional(),
+  }),
+  TraceBaseSchema.extend({
+    kind: z.literal('agent.end'),
+    durationMs: z.number().int().nonnegative(),
+    willRetry: z.boolean(),
+    outcome: z.enum(['ok', 'error', 'aborted']),
+  }),
+  TraceBaseSchema.extend({
+    kind: z.literal('turn.start'),
+    turnIndex: z.number().int().positive(),
+    requestId: z.string().min(1).optional(),
+  }),
+  TraceBaseSchema.extend({
+    kind: z.literal('turn.end'),
+    turnIndex: z.number().int().positive(),
+    requestId: z.string().min(1).optional(),
+    durationMs: z.number().int().nonnegative(),
+    toolResultCount: z.number().int().nonnegative(),
+    stopReason: z.string().min(1).optional(),
+    isError: z.boolean(),
+  }),
+  TraceBaseSchema.extend({
+    kind: z.literal('message.end'),
+    role: z.enum(['user', 'assistant', 'toolResult', 'custom']),
+    byteLength: z.number().int().nonnegative(),
+    toolCallCount: z.number().int().nonnegative().optional(),
+    hasThinking: z.boolean().optional(),
+    modelId: z.string().min(1).optional(),
+    stopReason: z.string().min(1).optional(),
+    isError: z.boolean().optional(),
+  }),
+  TraceBaseSchema.extend({
+    kind: z.literal('tool.start'),
+    toolCallId: z.string().min(1),
+    parentToolCallId: z.string().min(1).optional(),
+    toolName: z.string().min(1),
+    argKeys: z.array(z.string()).max(32),
+    argsBytes: z.number().int().nonnegative(),
+    argsSha256: z.string().length(64),
+  }),
+  TraceBaseSchema.extend({
+    kind: z.literal('tool.end'),
+    toolCallId: z.string().min(1),
+    parentToolCallId: z.string().min(1).optional(),
+    toolName: z.string().min(1),
+    executed: z.boolean(),
+    durationMs: z.number().int().nonnegative().optional(),
+    isError: z.boolean(),
+    resultBytes: z.number().int().nonnegative(),
+  }),
+  TraceBaseSchema.extend({
+    kind: z.literal('policy.blocked'),
+    target: z.enum(['tool', 'llm']),
+    toolName: z.string().min(1).optional(),
+    toolCallId: z.string().min(1).optional(),
+    parentToolCallId: z.string().min(1).optional(),
+    code: z.string().min(1),
+    reason: z.string().min(1).max(200),
+  }),
+  TraceBaseSchema.extend({
+    kind: z.literal('request.start'),
+    requestId: z.string().min(1),
+    attemptId: z.string().min(1),
+    modelId: z.string().min(1),
+    estimatedInputTokens: z.number().int().nonnegative(),
+    maxOutputTokens: z.number().int().positive(),
+  }),
+  TraceBaseSchema.extend({
+    kind: z.literal('request.end'),
+    requestId: z.string().min(1),
+    attemptId: z.string().min(1),
+    modelId: z.string().min(1),
+    status: z.enum(['ok', 'failed', 'aborted']),
+    durationMs: z.number().int().nonnegative(),
+    usageEstimated: z.boolean().optional(),
+    overrun: z.boolean().optional(),
+  }),
+  TraceBaseSchema.extend({
+    kind: z.literal('request.blocked'),
+    requestId: z.string().min(1),
+    attemptId: z.string().min(1),
+    modelId: z.string().min(1),
+    dimension: TraceBudgetDimensionSchema,
+    limit: z.number().int().nonnegative(),
+    estimatedInputTokens: z.number().int().nonnegative(),
+  }),
+  TraceBaseSchema.extend({
+    kind: z.literal('request.retry'),
+    source: z.enum(['agent', 'summarization']),
+    attempt: z.number().int().positive(),
+    maxAttempts: z.number().int().nonnegative(),
+    delayMs: z.number().int().nonnegative(),
+    reason: z.string().max(200).optional(),
+  }),
+  TraceBaseSchema.extend({
+    kind: z.literal('compaction.start'),
+    source: TraceCompactionSourceSchema,
+    reason: TraceCompactionReasonSchema,
+  }),
+  TraceBaseSchema.extend({
+    kind: z.literal('compaction.end'),
+    source: TraceCompactionSourceSchema,
+    reason: TraceCompactionReasonSchema,
+    tokensBefore: z.number().int().nonnegative().optional(),
+    tokensAfter: z.number().int().nonnegative().optional(),
+    compactedCount: z.number().int().nonnegative().optional(),
+    aborted: z.boolean(),
+    willRetry: z.boolean(),
+    isError: z.boolean(),
+  }),
+]);
+export type TraceEntry = z.infer<typeof TraceEntrySchema>;

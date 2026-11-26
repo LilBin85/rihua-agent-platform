@@ -13,6 +13,10 @@ import { TimeoutError, withTimeout } from '../../../core/retry.js';
 import { applySkills, type CustomSkillInjection } from '../skills.js';
 import { createHarnessSettingsManager } from '../../../core/harness/structured-turn.js';
 import { wrapAgentStreamWithBudget } from '../../../core/harness/request-budget.js';
+import {
+  attachSessionTraceRecorder,
+  type PolicyBlockedInput,
+} from '../../../core/harness/trace-recorder.js';
 import type { NodeContext, NodeDefinition } from '../state-machine.js';
 import { ResearchPlanSchema, ReviewSchema, type NodeOutput, type Review } from '../types.js';
 
@@ -235,20 +239,55 @@ export function createScoutNode(options: ScoutNodeOptions): NodeDefinition {
         summaries.set(callId, outcome.summary);
         return { text: outcome.text, isError: outcome.isError };
       };
+      const policyHook: { record?: (input: PolicyBlockedInput) => void } = {};
       const tools = createScoutTools(externalTools, runTool);
       const policy: ExtensionFactory = (pi) => {
-        pi.on('tool_call', async ({ toolName, toolCallId, input }) => {
-          if (closingReason !== null || fatalError !== undefined) return { block: true, reason: '采集已进入收尾。' };
+        pi.on('tool_call', async ({ toolName, toolCallId, parentToolCallId, input }) => {
+          if (closingReason !== null || fatalError !== undefined) {
+            policyHook.record?.({
+              target: 'tool',
+              toolName,
+              toolCallId,
+              ...(parentToolCallId !== undefined ? { parentToolCallId } : {}),
+              code: 'closing_phase',
+              reason: '采集已进入收尾阶段，阻断工具调用',
+            });
+            return { block: true, reason: '采集已进入收尾。' };
+          }
           if (toolName === 'list_reviews' && !ListReviewsArgsSchema.safeParse(input).success) {
             gaps.push('工具 list_reviews 的业务参数校验失败');
+            policyHook.record?.({
+              target: 'tool',
+              toolName,
+              toolCallId,
+              ...(parentToolCallId !== undefined ? { parentToolCallId } : {}),
+              code: 'invalid_args',
+              reason: '工具 list_reviews 的业务参数校验失败',
+            });
             return { block: true, reason: '工具参数不符合 Scout 业务约束。' };
           }
           if (toolName === 'save_batch' && !SaveBatchArgsSchema.safeParse(input).success) {
             gaps.push('工具 save_batch 的业务参数校验失败');
+            policyHook.record?.({
+              target: 'tool',
+              toolName,
+              toolCallId,
+              ...(parentToolCallId !== undefined ? { parentToolCallId } : {}),
+              code: 'invalid_args',
+              reason: '工具 save_batch 的业务参数校验失败',
+            });
             return { block: true, reason: '工具参数不符合 Scout 业务约束。' };
           }
           if (toolName !== 'list_reviews' && toolName !== 'save_batch' && (!validExternalNames.has(toolName) || toolset.callExternalTool === undefined)) {
             gaps.push(`工具 ${toolName} 不在只读白名单中`);
+            policyHook.record?.({
+              target: 'tool',
+              toolName,
+              toolCallId,
+              ...(parentToolCallId !== undefined ? { parentToolCallId } : {}),
+              code: 'tool_not_allowed',
+              reason: `工具 ${toolName} 不在只读白名单中`,
+            });
             return { block: true, reason: '工具不在只读白名单中。' };
           }
           try {
@@ -260,9 +299,25 @@ export function createScoutNode(options: ScoutNodeOptions): NodeDefinition {
           } catch (error) {
             if (error instanceof BudgetExceededError) {
               gaps.push(`工具额度已耗尽（${error.dimension}）`);
+              policyHook.record?.({
+                target: 'tool',
+                toolName,
+                toolCallId,
+                ...(parentToolCallId !== undefined ? { parentToolCallId } : {}),
+                code: 'tool_budget_exhausted',
+                reason: `工具额度已耗尽（${error.dimension}）`,
+              });
               return { block: true, reason: `工具额度已耗尽（${error.dimension}）。` };
             }
             fatalError = error;
+            policyHook.record?.({
+              target: 'tool',
+              toolName,
+              toolCallId,
+              ...(parentToolCallId !== undefined ? { parentToolCallId } : {}),
+              code: 'tool_admission_failed',
+              reason: '工具准入失败',
+            });
             return { block: true, reason: '工具准入失败。' };
           }
         });
@@ -280,13 +335,23 @@ export function createScoutNode(options: ScoutNodeOptions): NodeDefinition {
         tools: tools.map((tool) => tool.name), customTools: tools, resourceLoader, settingsManager,
         sessionManager: SessionManager.open(sessionFile, sessionDir, cwd),
       });
+      const trace = attachSessionTraceRecorder(session, {
+        blackboard: ctx.blackboard,
+        clock: ctx.clock,
+        taskId: ctx.taskId,
+        node: 'scout',
+        runId,
+        round: ctx.round,
+        getRequestId: () => `${runId}-turn-${turns + 1}`,
+      });
+      policyHook.record = trace.recordPolicyBlocked;
 
       try {
         await session.bindExtensions({});
         session.agent.toolExecution = 'sequential';
         session.setAutoCompactionEnabled(false);
         session.agent.streamFunction = wrapAgentStreamWithBudget(session.agent.streamFunction, {
-          ledger: ctx.ledger, clock: ctx.clock, node: 'scout', runId, deadlineMs,
+          ledger: ctx.ledger, clock: ctx.clock, node: 'scout', runId, round: ctx.round, deadlineMs,
           getRequestId: () => `${runId}-turn-${turns + 1}`,
           onBudgetRejected: (error) => gaps.push(`模型预算耗尽（${error.dimension}）`),
         });
@@ -301,6 +366,12 @@ export function createScoutNode(options: ScoutNodeOptions): NodeDefinition {
             node: 'scout', round: turns, from: 'COLLECTING', to: 'COLLECTING',
             guards: { status: true, budget: true, schema: true, wallclock: true },
             reason: `上下文压缩：清理 ${compaction.compactedToolResults} 条工具结果，估算 ${compaction.beforeTokens} → ${compaction.afterTokens} tokens`,
+          });
+          trace.recordDeterministicCompaction({
+            reason: 'threshold',
+            tokensBefore: compaction.beforeTokens,
+            tokensAfter: compaction.afterTokens,
+            compactedCount: compaction.compactedToolResults,
           });
           return compaction.messages as AgentMessage[];
         };
@@ -339,6 +410,7 @@ export function createScoutNode(options: ScoutNodeOptions): NodeDefinition {
         if (fatalError !== undefined) throw fatalError;
         if (session.agent.state.errorMessage && gaps.length === 0) gaps.push('Scout 模型请求失败或已取消');
       } finally {
+        trace.unsubscribe();
         session.dispose();
         for (const [id, reservation] of admitted) await ctx.ledger.releaseAttempt(reservation, `tool ${id} did not dispatch`);
       }

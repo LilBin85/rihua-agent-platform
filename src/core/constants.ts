@@ -58,6 +58,8 @@ export const STATE_FILE = 'state.json';
 export const LEDGER_FILE = 'ledger.jsonl';
 /** 事件日志（纪律 §14 裁决 #10）：与账本分文件，保证 ledger 行数 == 调用次数。 */
 export const EVENTS_FILE = 'events.jsonl';
+/** 运行时轨迹日志（M7-6）：仅记录受控元数据，与状态事件及成本账本物理分离。 */
+export const TRACE_FILE = 'trace.jsonl';
 /** 请求预扣与结算状态日志（M7-1）：持久化在途额度占用与崩溃恢复凭据。 */
 export const REQUESTS_FILE = 'requests.jsonl';
 /** 单任务跨进程排他短锁文件名（M7-1）：仅包裹毫秒级检查与单行追加，不跨网络持有。 */

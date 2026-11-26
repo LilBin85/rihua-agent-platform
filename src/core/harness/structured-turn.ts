@@ -23,6 +23,7 @@ import {
   wrapAgentStreamWithBudget,
   type RequestBudgetAttemptRecord,
 } from './request-budget.js';
+import { attachSessionTraceRecorder } from './trace-recorder.js';
 
 /**
  * 基于真实 Pi AgentSession 的结构化单节点执行器（M7-1 §8.1 / §8.2 / §8.4）：
@@ -198,6 +199,18 @@ export async function runHarnessStructuredTurn<T>(
   const failureStatus = options.onCallOrBudgetFailure ?? 'failed';
 
   if (ledger.hasNodeOverrun(node)) {
+    blackboard.appendTrace({
+      schemaVersion: 1,
+      ts: new Date(clock.now()).toISOString(),
+      taskId: blackboard.taskId,
+      node,
+      runId,
+      round,
+      kind: 'policy.blocked',
+      target: 'llm',
+      code: 'node_budget_gate',
+      reason: '节点已发生预算超支（overrun），拒绝发起新的模型请求',
+    });
     return {
       node,
       status: failureStatus,
@@ -239,6 +252,18 @@ export async function runHarnessStructuredTurn<T>(
   };
 
   if (ladder.finish) {
+    blackboard.appendTrace({
+      schemaVersion: 1,
+      ts: new Date(clock.now()).toISOString(),
+      taskId: blackboard.taskId,
+      node,
+      runId,
+      round,
+      kind: 'policy.blocked',
+      target: 'llm',
+      code: 'node_budget_gate',
+      reason: '节点预算已耗尽，前置拦截模型请求',
+    });
     return envelope(failureStatus, undefined, [
       failureStatus === 'degraded'
         ? '预算已耗尽：本次未发起模型调用，直接以部分结果收尾'
@@ -306,6 +331,15 @@ export async function runHarnessStructuredTurn<T>(
   let currentRequestId = `${runId}-turn-1`;
   let pendingClockSleepMs = 0;
 
+  const trace = attachSessionTraceRecorder(session, {
+    blackboard,
+    clock,
+    node,
+    runId,
+    round,
+    getRequestId: () => currentRequestId,
+  });
+
   const unsubscribe = session.subscribe((event) => {
     if (event.type === 'auto_retry_start') {
       if (delegateBackoffToClock) {
@@ -329,6 +363,7 @@ export async function runHarnessStructuredTurn<T>(
     clock,
     node,
     runId,
+    round,
     getRequestId: () => currentRequestId,
     deadlineMs: options.deadlineMs,
     minOutputTokens: options.minOutputTokens,
@@ -440,6 +475,7 @@ export async function runHarnessStructuredTurn<T>(
       `LLM 输出连续 ${HARNESS_SELF_CORRECT_MAX} 次未通过 schema 校验（最后一次：${lastValidationError}）`,
     ]);
   } finally {
+    trace.unsubscribe();
     unsubscribe();
     session.dispose();
   }

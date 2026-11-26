@@ -2,6 +2,10 @@ import { randomUUID } from 'node:crypto';
 import { DefaultResourceLoader, SessionManager, createAgentSession } from '@earendil-works/pi-coding-agent';
 import { createHarnessSettingsManager } from '../../../core/harness/structured-turn.js';
 import { wrapAgentStreamWithBudget } from '../../../core/harness/request-budget.js';
+import {
+  attachSessionTraceRecorder,
+  type PolicyBlockedInput,
+} from '../../../core/harness/trace-recorder.js';
 import type { Clock } from '../../../core/blackboard.js';
 import type { Ledger } from '../../../core/ledger.js';
 import type { LlmProvider } from '../../../core/types.js';
@@ -33,10 +37,14 @@ export interface QueryAgentResult {
 export async function runQueryAgent(options: QueryAgentOptions): Promise<QueryAgentResult> {
   const { provider, toolset, ledger, clock, cwd } = options;
   const runId = randomUUID();
+  const round = (options.correction?.round ?? 0) + 1;
   const deadlineMs = clock.now() + ledger.limitOf('query').wallclockMs;
   const binding = await provider.createHarnessRuntime?.({ node: 'query' });
   if (binding === undefined) throw new Error('provider 未提供 Query harness runtime');
-  const calls = createQueryTools(toolset, ledger, runId, deadlineMs);
+  const policyHook: { record?: (input: PolicyBlockedInput) => void } = {};
+  const calls = createQueryTools(toolset, ledger, runId, deadlineMs, (input) => {
+    policyHook.record?.(input);
+  });
   const settingsManager = createHarnessSettingsManager();
   const resourceLoader = new DefaultResourceLoader({
     cwd, agentDir: cwd, settingsManager,
@@ -48,14 +56,24 @@ export async function runQueryAgent(options: QueryAgentOptions): Promise<QueryAg
     }],
   });
   await resourceLoader.reload();
+  const { sessionDir, sessionFile } = ledger.blackboard.sessionFileFor('query', round, runId);
   const { session } = await createAgentSession({
     cwd, modelRuntime: binding.modelRuntime, ...binding.getModelForTier('strong'),
     tools: [...CHATBI_TOOL_NAMES], customTools: calls.tools,
-    resourceLoader, settingsManager, sessionManager: SessionManager.inMemory(cwd),
+    resourceLoader, settingsManager, sessionManager: SessionManager.open(sessionFile, sessionDir, cwd),
   });
+  let turns = 0;
+  const trace = attachSessionTraceRecorder(session, {
+    blackboard: ledger.blackboard,
+    clock,
+    node: 'query',
+    runId,
+    round,
+    getRequestId: () => `${runId}-turn-${turns + 1}`,
+  });
+  policyHook.record = trace.recordPolicyBlocked;
   try {
     session.agent.toolExecution = 'sequential';
-    let turns = 0;
     const finishTurn = session.agent.finishTurn;
     session.agent.finishTurn = async (turn, signal) => {
       const decision = await finishTurn?.(turn, signal);
@@ -72,7 +90,7 @@ export async function runQueryAgent(options: QueryAgentOptions): Promise<QueryAg
       return decision ?? undefined;
     };
     session.agent.streamFunction = wrapAgentStreamWithBudget(session.agent.streamFunction, {
-      ledger, clock, node: 'query', runId, deadlineMs,
+      ledger, clock, node: 'query', runId, round, deadlineMs,
       getRequestId: () => `${runId}-turn-${turns + 1}`,
       onBudgetRejected: (error) => calls.outcome.gaps.push(`模型预算耗尽（${error.dimension}）`),
     });
@@ -93,6 +111,7 @@ export async function runQueryAgent(options: QueryAgentOptions): Promise<QueryAg
     const { result, denied, ...rest } = calls.outcome;
     return { ...rest, ...(result === undefined ? {} : { result }), ...(denied === undefined ? {} : { denied }) };
   } finally {
+    trace.unsubscribe();
     session.dispose();
     await calls.releasePending();
   }

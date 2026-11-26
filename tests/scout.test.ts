@@ -264,6 +264,9 @@ describe('Scout 死循环四道闸（本包实现两道）', () => {
     expect(collected[0]?.text).toContain('[已脱敏]');
     expect(raw[0]?.text).toContain('[已脱敏]');
     expect(JSON.stringify(provider.requests)).not.toMatch(/13812345678|user@example\.com|11010519491231002X/);
+    const rawTrace = fs.readFileSync(env.blackboard.tracePath, 'utf8');
+    expect(rawTrace).not.toMatch(/13812345678|user@example\.com|11010519491231002X/);
+    expect(rawTrace).not.toContain('留香持久');
   });
 
   it('save_batch 写盘失败留下 failed 工具账并释放会话', async () => {
@@ -338,6 +341,11 @@ describe('Scout 死循环四道闸（本包实现两道）', () => {
       expect(toolset.listCalls).toBe(0);
       expect(budgetEnv.blackboard.readLedgerLines().filter((line) => line.type === 'tool')).toEqual([]);
       expect(budgetEnv.blackboard.readRequestJournalEntries().filter((entry) => 'kind' in entry && entry.kind === 'tool')).toEqual([]);
+      expect(
+        budgetEnv.blackboard
+          .readTraceEntries()
+          .some((e) => e.kind === 'policy.blocked' && e.code === 'tool_budget_exhausted'),
+      ).toBe(true);
     } finally {
       fs.rmSync(budgetRoot, { recursive: true, force: true });
     }
@@ -437,6 +445,11 @@ describe('Scout 工作记忆压缩（M2.5-1 / 架构 §8.4）', () => {
     // 压缩不发生调用：账本里只有 LLM 与 tool 行，没有压缩行（R-BUD-02 口径不破）
     const ledger = env.blackboard.readLedgerLines();
     expect(ledger.every((line) => line.type === 'llm' || line.type === 'tool')).toBe(true);
+    const traceCompactions = env.blackboard
+      .readTraceEntries()
+      .filter((e) => e.kind === 'compaction.end' && e.source === 'deterministic');
+    expect(traceCompactions.length).toBeGreaterThanOrEqual(1);
+    expect(fs.readFileSync(env.blackboard.tracePath, 'utf8')).not.toContain('差'.repeat(20));
   });
 });
 

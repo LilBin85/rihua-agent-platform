@@ -385,6 +385,12 @@ describe('M7-4 意图路由 Pi AgentSession 与 RequestBudget 合约测试', () 
     expect(routeLines[0]?.attemptId).toBe(journal[0]?.attemptId);
     expect(routeLines[0]?.budgetTokens).toBeGreaterThan(0);
     expect(provider.dispatches).toHaveLength(1);
+    const routeTrace = blackboard.readTraceEntries();
+    expect(
+      routeTrace.some(
+        (e) => e.kind === 'request.end' && e.attemptId === routeLines[0]?.attemptId && e.status === 'ok',
+      ),
+    ).toBe(true);
   });
 
   it('低置信或非法 JSON 转 writeRouteClarification 时：同一 taskId 完整保留已派发账单', async () => {
@@ -514,6 +520,11 @@ describe('M7-4 意图路由 Pi AgentSession 与 RequestBudget 合约测试', () 
     expect(provider.dispatches).toHaveLength(0);
     expect(blackboard.readRequestJournalEntries()).toHaveLength(0);
     expect(blackboard.readLedgerLines()).toHaveLength(ROUTE_NODE_BUDGET.llmCalls);
+    expect(
+      blackboard
+        .readTraceEntries()
+        .some((e) => e.kind === 'request.blocked' && e.node === 'route' && e.dimension === 'llmCalls'),
+    ).toBe(true);
   });
 
   it('bootstrapAsk 断点续跑幂等：CLARIFYING 复跑直接复用决策且零模型/配置依赖', async () => {

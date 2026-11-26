@@ -1,5 +1,6 @@
 import { defineTool, type ExtensionFactory } from '@earendil-works/pi-coding-agent';
 import { Type } from 'typebox';
+import type { PolicyBlockedInput } from '../../core/harness/trace-recorder.js';
 import { BudgetExceededError, type AttemptReservation, type Ledger } from '../../core/ledger.js';
 import { ChatbiToolError, type ChatbiToolset, type QueryToolResult } from './types.js';
 
@@ -23,7 +24,13 @@ function containsSql(value: unknown): boolean {
   );
 }
 
-export function createQueryTools(toolset: ChatbiToolset, ledger: Ledger, runId: string, deadlineMs: number) {
+export function createQueryTools(
+  toolset: ChatbiToolset,
+  ledger: Ledger,
+  runId: string,
+  deadlineMs: number,
+  onPolicyBlocked?: (input: PolicyBlockedInput) => void,
+) {
   const outcome = {
     result: undefined as QueryToolResult | undefined,
     denied: undefined as { code: string; message: string } | undefined,
@@ -83,6 +90,14 @@ export function createQueryTools(toolset: ChatbiToolset, ledger: Ledger, runId: 
       rawSqlCalls.add(event.toolCallId);
       outcome.rawSqlRejected++;
       outcome.gaps.push('拒绝裸 SQL 工具调用');
+      onPolicyBlocked?.({
+        target: 'tool',
+        toolName: event.toolName,
+        toolCallId: event.toolCallId,
+        ...(event.parentToolCallId !== undefined ? { parentToolCallId: event.parentToolCallId } : {}),
+        code: 'raw_sql_rejected',
+        reason: '拒绝裸 SQL 工具调用',
+      });
     });
     pi.on('tool_execution_end', (event) => {
       if (event.isError && event.durationMs === undefined && !audited.has(event.toolCallId)) {
@@ -91,9 +106,33 @@ export function createQueryTools(toolset: ChatbiToolset, ledger: Ledger, runId: 
       audited.delete(event.toolCallId);
       rawSqlCalls.delete(event.toolCallId);
     });
-    pi.on('tool_call', async ({ toolName, toolCallId, input }) => {
+    pi.on('tool_call', async ({ toolName, toolCallId, parentToolCallId, input }) => {
       audited.add(toolCallId);
-      if (stop() || rawSqlCalls.has(toolCallId) || containsSql(input)) return { block: true, reason: '查询已停止或参数被策略拒绝。' };
+      if (rawSqlCalls.has(toolCallId)) {
+        return { block: true, reason: '查询已停止或参数被策略拒绝。' };
+      }
+      if (containsSql(input)) {
+        onPolicyBlocked?.({
+          target: 'tool',
+          toolName,
+          toolCallId,
+          ...(parentToolCallId !== undefined ? { parentToolCallId } : {}),
+          code: 'raw_sql_rejected',
+          reason: '拒绝裸 SQL 工具调用',
+        });
+        return { block: true, reason: '查询已停止或参数被策略拒绝。' };
+      }
+      if (stop()) {
+        onPolicyBlocked?.({
+          target: 'tool',
+          toolName,
+          toolCallId,
+          ...(parentToolCallId !== undefined ? { parentToolCallId } : {}),
+          code: 'batch_stopped',
+          reason: '前序调用已结束本轮查询，跳过后续工具',
+        });
+        return { block: true, reason: '查询已停止或参数被策略拒绝。' };
+      }
       try {
         let run: () => unknown;
         if (toolName === 'query_metric') {
@@ -105,6 +144,14 @@ export function createQueryTools(toolset: ChatbiToolset, ledger: Ledger, runId: 
           const args = typeof input.keyword === 'string' ? { keyword: input.keyword } : {};
           run = () => toolset.searchMetrics(args);
         } else {
+          onPolicyBlocked?.({
+            target: 'tool',
+            toolName,
+            toolCallId,
+            ...(parentToolCallId !== undefined ? { parentToolCallId } : {}),
+            code: 'tool_not_allowed',
+            reason: '工具不在白名单',
+          });
           return { block: true, reason: '工具不在白名单。' };
         }
         const reservation = await ledger.reserveToolAttempt({ node: 'query', runId, toolCallId, name: toolName, deadlineMs });
@@ -112,6 +159,25 @@ export function createQueryTools(toolset: ChatbiToolset, ledger: Ledger, runId: 
         return undefined;
       } catch (error) {
         recordError(error, toolName);
+        if (error instanceof ChatbiToolError) {
+          onPolicyBlocked?.({
+            target: 'tool',
+            toolName,
+            toolCallId,
+            ...(parentToolCallId !== undefined ? { parentToolCallId } : {}),
+            code: error.code,
+            reason: `语义治理或参数校验拒绝（${error.code}）`,
+          });
+        } else if (error instanceof BudgetExceededError) {
+          onPolicyBlocked?.({
+            target: 'tool',
+            toolName,
+            toolCallId,
+            ...(parentToolCallId !== undefined ? { parentToolCallId } : {}),
+            code: 'tool_budget_exhausted',
+            reason: `工具额度已耗尽（${error.dimension}）`,
+          });
+        }
         return { block: true, reason: '语义校验或工具额度拒绝。' };
       }
     });

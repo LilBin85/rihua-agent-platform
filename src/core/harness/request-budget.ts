@@ -51,6 +51,7 @@ export interface WrapAgentStreamBudgetDeps {
   readonly clock: Clock;
   readonly node: NodeName;
   readonly runId: string;
+  readonly round?: number;
   readonly operationName?: string;
   readonly getRequestId?: () => string;
   readonly deadlineMs?: number;
@@ -196,6 +197,14 @@ export function wrapAgentStreamWithBudget(
     const modelMaxOutputTokens =
       model.maxTokens > 0 ? model.maxTokens : FALLBACK_MODEL_MAX_TOKENS;
     const requestedMaxOutputTokens = options?.maxTokens ?? deps.requestedMaxOutputTokens;
+    const traceBase = () => ({
+      schemaVersion: 1 as const,
+      ts: new Date(deps.clock.now()).toISOString(),
+      taskId: deps.ledger.blackboard.taskId,
+      node: deps.node,
+      runId: deps.runId,
+      ...(deps.round !== undefined ? { round: deps.round } : {}),
+    });
 
     let reservation: AttemptReservation;
     try {
@@ -214,6 +223,16 @@ export function wrapAgentStreamWithBudget(
       });
     } catch (error) {
       if (error instanceof BudgetExceededError) {
+        deps.ledger.blackboard.appendTrace({
+          ...traceBase(),
+          kind: 'request.blocked',
+          requestId,
+          attemptId,
+          modelId: model.id,
+          dimension: error.dimension,
+          limit: error.limit,
+          estimatedInputTokens,
+        });
         deps.onBudgetRejected?.(error);
         deps.onAttemptComplete?.({
           attemptId,
@@ -232,6 +251,15 @@ export function wrapAgentStreamWithBudget(
 
     if (options?.signal?.aborted) {
       await deps.ledger.releaseAttempt(reservation, 'aborted before dispatch');
+      deps.ledger.blackboard.appendTrace({
+        ...traceBase(),
+        kind: 'request.end',
+        requestId,
+        attemptId,
+        modelId: model.id,
+        status: 'aborted',
+        durationMs: 0,
+      });
       deps.onAttemptComplete?.({
         attemptId,
         requestId,
@@ -255,6 +283,17 @@ export function wrapAgentStreamWithBudget(
     if (deps.afterDispatching !== undefined) {
       await deps.afterDispatching(reservation);
     }
+
+    const dispatchedAtMs = deps.clock.now();
+    deps.ledger.blackboard.appendTrace({
+      ...traceBase(),
+      kind: 'request.start',
+      requestId,
+      attemptId,
+      modelId: model.id,
+      estimatedInputTokens,
+      maxOutputTokens: reservation.maxOutputTokens,
+    });
 
     const outer = createAssistantMessageEventStream();
     let settlementStarted = false;
@@ -292,6 +331,17 @@ export function wrapAgentStreamWithBudget(
                 ? () => deps.afterLedgerAppend!(reservation)
                 : undefined,
           });
+          deps.ledger.blackboard.appendTrace({
+            ...traceBase(),
+            kind: 'request.end',
+            requestId,
+            attemptId,
+            modelId: model.id,
+            status: 'ok',
+            durationMs: Math.max(0, deps.clock.now() - dispatchedAtMs),
+            usageEstimated: false,
+            ...(line.overrun === true ? { overrun: true } : {}),
+          });
           deps.onAttemptComplete?.({
             attemptId,
             requestId,
@@ -322,6 +372,19 @@ export function wrapAgentStreamWithBudget(
             deps.afterLedgerAppend !== undefined
               ? () => deps.afterLedgerAppend!(reservation)
               : undefined,
+        });
+        const traceStatus: 'ok' | 'failed' | 'aborted' =
+          finalMessage?.stopReason === 'aborted' ? 'aborted' : ledgerStatus;
+        deps.ledger.blackboard.appendTrace({
+          ...traceBase(),
+          kind: 'request.end',
+          requestId,
+          attemptId,
+          modelId: model.id,
+          status: traceStatus,
+          durationMs: Math.max(0, deps.clock.now() - dispatchedAtMs),
+          usageEstimated: true,
+          ...(line.overrun === true ? { overrun: true } : {}),
         });
         deps.onAttemptComplete?.({
           attemptId,
