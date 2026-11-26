@@ -10,7 +10,7 @@
 | 前置基线 | `main` @ `b45b3a0c56e2cd444778e70e528932f4df50d3e3` |
 | 工作分支 | `feat/m7-2-chatbi-query` |
 | 实施提交 | `f11c776` |
-| 合并提交 / main HEAD | Fast-forward（无额外 merge commit；最终 `main` HEAD 由合并后核验记录） |
+| 合并后 main HEAD | `fd8f10af9ae373526ea6a0a8136d8c46ed9eb1c6`（M7-2 实现与首份交付记录快进后；本次 HEAD 字段修订另有文档提交） |
 | 提交信息 | `feat(m7-2): migrate ChatBI Query to Pi AgentSession` |
 | 变更规模 | `19 files changed, 666 insertions(+), 614 deletions(-)`；含 1 项旧 runner 删除 |
 
