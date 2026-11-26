@@ -36,6 +36,24 @@ export const SCOUT_COMPACT_KEEP_TURNS = 2;
 export const SESSION_MAX_TURNS = 3;
 export const SESSION_MAX_CHARS = 1_200;
 
+/**
+ * 跨任务业务会话存储（M7-5）：Pi v3 conversation 文件与单写者锁。
+ * 与任务内节点 transcript（`SESSIONS_DIR = 'sessions'`）物理隔离，禁止混用。
+ */
+export const SESSION_CONVERSATION_FILE = 'conversation.jsonl';
+/** 首次写入旧会话时的临时文件前缀（同目录原子发布）。 */
+export const SESSION_CONVERSATION_TEMP_PREFIX = 'conversation.jsonl.tmp-';
+/**
+ * 新文件初始化用的固定 synthetic user marker（Pi 1.5.2 只有 user/assistant message 才落盘）。
+ * 不含用户/业务原文，也不进入任何模型上下文（该文件不交给 AgentSession）。
+ */
+export const SESSION_CONVERSATION_MARKER = '会话索引占位（系统生成，不是用户消息）';
+/** 业务会话单写者锁文件名（放在 `_sessions/<sessionId>/` 下）。 */
+export const SESSION_LOCK_FILE = '.session.lock';
+/** 业务轮次 custom entry 类型：pending 先于 turn 写入，二者都不进入 prompt。 */
+export const SESSION_CUSTOM_TYPE_TURN = 'harness.turn';
+export const SESSION_CUSTOM_TYPE_PENDING = 'harness.turn.pending';
+
 export const STATE_FILE = 'state.json';
 export const LEDGER_FILE = 'ledger.jsonl';
 /** 事件日志（纪律 §14 裁决 #10）：与账本分文件，保证 ledger 行数 == 调用次数。 */

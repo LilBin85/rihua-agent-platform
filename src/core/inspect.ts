@@ -334,12 +334,19 @@ export function readTaskSnapshot(rootDir: string, taskId: string): TaskSnapshot 
 /**
  * 读取任务目录内的产物。路径必须落在任务目录内（本地单用户也拒绝 `..`：
  * 面板是 HTTP 面，路径参数就是真实的外部输入，R-SIM-01 三问全部成立）。
+ *
+ * M7-5：任务内节点 transcript（`sessions/**`，原文上下文）不作为产物预览；
+ * 与业务会话存储（`_sessions/**`）无关，其它产物读取不受影响。
  */
 export function readArtifact(
   rootDir: string,
   taskId: string,
   relativePath: string,
 ): { content: string; sizeBytes: number } {
+  const normalized = path.posix.normalize(relativePath.replace(/\\/g, '/'));
+  if (normalized.split('/')[0] === 'sessions') {
+    throw new ArtifactPathError(`原始 transcript 不提供预览：${relativePath}`);
+  }
   const taskDir = path.resolve(rootDir, taskId);
   const target = path.resolve(taskDir, relativePath);
   if (!target.startsWith(taskDir + path.sep)) {

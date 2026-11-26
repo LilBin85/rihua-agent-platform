@@ -3,15 +3,17 @@ import { randomUUID } from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import { parse } from 'yaml';
+import { SESSIONS_DIR } from '../core/constants.js';
 import { deriveTaskId } from '../core/task-id.js';
 import { RESERVED_DIRS } from '../core/inspect.js';
+import { sessionDirectoryOf } from '../core/session.js';
 
 /**
  * 工作台读模型（M5）：发起任务 / 删除任务 / 数据中台。
  *
  * - 发起 = spawn 现有 CLI（node --import tsx src/index.ts），参数数组传参、不经 shell，
  *   面板与流水线保持进程解耦（R-LAY-09：不 import pipelines，靠进程边界）；
- * - 删除 = 手写递归删除（见 removeDirRecursive 注释里的实测原因）；
+ * - 删除 = lstat/readdir/unlink/rmdir 手写递归 + 拒绝符号链接（见 removePathWithin 注释）；
  * - 数据中台 = panel 自行只读解析语义层 YAML 与 DuckDB，不 import mcp/*。
  */
 
@@ -64,45 +66,101 @@ export function dispatchTask(request: DispatchRequest): DispatchHandle {
 }
 
 // ---------------------------------------------------------------------------
-// 删除任务
+// 删除任务 / 会话（硬化：边界校验 + 拒符号链接 + 手写递归）
 // ---------------------------------------------------------------------------
 
-/**
- * 递归删除目录树。
- *
- * 为什么不用 fs.rmSync(recursive)：本机 Node 24 + Windows 对**含中文的路径**
- * 执行 rmSync 会静默失败——不抛错，目录仍在（实测：`tasks\测试中文删除_xxx` 删除后
- * exists 仍为 true；加 maxRetries 同样无效）。taskId 由命题派生、几乎必含中文，
- * 因此这里必须逐个文件删：lstat 判断类型 → readdir 递归 → unlink/rmdir。
- */
-function removeDirRecursive(target: string): void {
-  const stat = fs.lstatSync(target);
-  if (stat.isDirectory()) {
-    for (const entry of fs.readdirSync(target)) {
-      removeDirRecursive(path.join(target, entry));
-    }
-    fs.rmdirSync(target);
-    return;
-  }
-  fs.unlinkSync(target);
-}
-
-/**
- * 删除一个任务目录。校验边界（面板是 HTTP 面，taskId 是外部输入）：
- * 不允许路径分隔符/上溯、不允许保留目录（RESERVED_DIRS：_memory / _sessions），必须落在任务根目录的直接子级。
- */
-export function deleteTask(rootDir: string, taskId: string): void {
+/** 任务目录边界校验：面板是 HTTP 面，taskId 是外部输入，必须落在任务根目录的直接子级。 */
+function resolveTaskDirectory(rootDir: string, taskId: string): { root: string; taskDir: string } {
   if (taskId.length === 0 || RESERVED_DIRS.has(taskId) || /[/\\]/.test(taskId) || taskId.includes('..')) {
     throw new Error(`非法的任务标识：${taskId}`);
   }
   const root = path.resolve(rootDir);
-  const target = path.resolve(root, taskId);
-  if (path.dirname(target) !== root) throw new Error(`任务不在任务根目录下：${taskId}`);
-  if (!fs.existsSync(target) || !fs.statSync(target).isDirectory()) {
+  const taskDir = path.resolve(root, taskId);
+  if (path.dirname(taskDir) !== root) throw new Error(`任务不在任务根目录下：${taskId}`);
+  return { root, taskDir };
+}
+
+/** 任务内节点 transcript 目录（tasks/<taskId>/sessions，core/constants.ts 的 SESSIONS_DIR）。 */
+export function taskTranscriptsDirOf(rootDir: string, taskId: string): string {
+  return path.join(resolveTaskDirectory(rootDir, taskId).taskDir, SESSIONS_DIR);
+}
+
+/**
+ * 删除路径预检（只读）：目标必须 resolve 在 rootDir 内，整棵树逐项 lstat，
+ * 遇到符号链接一律抛错（fail closed）。目标不存在返回 false。
+ */
+export function assertRemovablePath(rootDir: string, target: string): boolean {
+  const root = path.resolve(rootDir);
+  const resolved = path.resolve(target);
+  if (!resolved.startsWith(root + path.sep)) throw new Error(`删除路径越界：${target}`);
+  let stat: fs.Stats;
+  try {
+    stat = fs.lstatSync(resolved);
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === 'ENOENT') return false;
+    throw error;
+  }
+  if (stat.isSymbolicLink()) throw new Error(`拒绝删除符号链接：${target}`);
+  if (stat.isDirectory()) {
+    for (const entry of fs.readdirSync(resolved)) assertRemovablePath(root, path.join(resolved, entry));
+  }
+  return true;
+}
+
+/**
+ * 递归删除 rootDir 内的路径：先整树预检（symlink/越界一律拒绝，不删任何东西），
+ * 再逐项 lstat → readdir 递归 → unlink/rmdir。
+ *
+ * 为什么不用 Node 的 rmSync 递归模式：本机 Node 24 + Windows 对**含中文的路径**
+ * 执行 rmSync 会静默失败——不抛错，目录仍在（实测：`tasks\测试中文删除_xxx` 删除后
+ * exists 仍为 true；加 maxRetries 同样无效）。taskId 由命题派生、几乎必含中文，
+ * 因此这里必须逐个文件删：lstat 判断类型 → readdir 递归 → unlink/rmdir。
+ */
+export function removePathWithin(rootDir: string, target: string): void {
+  const root = path.resolve(rootDir);
+  assertRemovablePath(root, target);
+  const walk = (current: string): void => {
+    const stat = fs.lstatSync(current);
+    if (stat.isSymbolicLink()) throw new Error(`拒绝删除符号链接：${current}`);
+    if (stat.isDirectory()) {
+      for (const entry of fs.readdirSync(current)) walk(path.join(current, entry));
+      fs.rmdirSync(current);
+      return;
+    }
+    fs.unlinkSync(current);
+  };
+  walk(path.resolve(target));
+}
+
+/** 删除一个任务目录（含产物与 transcript）。 */
+export function deleteTask(rootDir: string, taskId: string): void {
+  const { root, taskDir } = resolveTaskDirectory(rootDir, taskId);
+  if (!fs.existsSync(taskDir) || !fs.statSync(taskDir).isDirectory()) {
     throw new Error(`任务不存在：${taskId}`);
   }
-  removeDirRecursive(target);
-  if (fs.existsSync(target)) throw new Error(`删除未生效（目录仍存在）：${taskId}`);
+  removePathWithin(root, taskDir);
+  if (fs.existsSync(taskDir)) throw new Error(`删除未生效（目录仍存在）：${taskId}`);
+}
+
+/** 只删除任务的节点 transcript 子树（tasks/<taskId>/sessions）；不存在/不是目录返回 false。 */
+export function deleteTaskTranscripts(rootDir: string, taskId: string): boolean {
+  const { root, taskDir } = resolveTaskDirectory(rootDir, taskId);
+  const target = path.join(taskDir, SESSIONS_DIR);
+  if (!fs.existsSync(target) || !fs.statSync(target).isDirectory()) return false;
+  removePathWithin(root, target);
+  return true;
+}
+
+/**
+ * 删除整段业务会话存储（tasks/_sessions/<sessionId>，含 conversation.jsonl / turns.jsonl /
+ * 临时文件 / .session.lock）；不存在返回 false。删除时锁文件可能正被本进程持有——
+ * 锁文件句柄已关闭，删除允许；随后 release 因文件不存在而无操作。
+ */
+export function deleteConversationStore(rootDir: string, sessionId: string): boolean {
+  const dir = sessionDirectoryOf(rootDir, sessionId);
+  if (!fs.existsSync(dir)) return false;
+  removePathWithin(path.resolve(rootDir), dir);
+  return true;
 }
 
 // ---------------------------------------------------------------------------

@@ -62,6 +62,8 @@ export interface TaskLockOptions {
   readonly pid?: number;
   readonly now?: () => number;
   readonly isProcessAlive?: (pid: number) => ProcessLiveness;
+  /** 锁文件名（默认 `.task.lock`）；M7-5 业务会话复用同一算法但使用 `.session.lock`。 */
+  readonly lockFileName?: string;
 }
 
 /** 同机进程存活探测：`EPERM` 仍视为进程存在，仅 `ESRCH` 确证进程已退出。 */
@@ -134,10 +136,11 @@ function tryAcquireOnce(
     readonly pid: number;
     readonly now: () => number;
     readonly isProcessAlive: (pid: number) => ProcessLiveness;
+    readonly lockFileName: string;
   },
 ): AcquireAttempt {
   fs.mkdirSync(taskDir, { recursive: true });
-  const lockPath = path.join(taskDir, TASK_LOCK_FILE);
+  const lockPath = path.join(taskDir, resolved.lockFileName);
   const token = randomUUID();
   const metadata: TaskLockMetadata = {
     pid: resolved.pid,
@@ -252,6 +255,7 @@ function normalizeOptions(options: TaskLockOptions = {}) {
     pid: options.pid ?? process.pid,
     now: options.now ?? (() => Date.now()),
     isProcessAlive: options.isProcessAlive ?? detectProcessLiveness,
+    lockFileName: options.lockFileName ?? TASK_LOCK_FILE,
   };
 }
 
@@ -277,7 +281,7 @@ export function acquireTaskLockSync(taskDir: string, options: TaskLockOptions = 
     if (elapsed >= resolved.timeoutMs) {
       throw new TaskLockError(
         'LOCK_TIMEOUT',
-        `获取任务锁超时（>${resolved.timeoutMs}ms）：${path.join(taskDir, TASK_LOCK_FILE)}`,
+        `获取任务锁超时（>${resolved.timeoutMs}ms）：${path.join(taskDir, resolved.lockFileName)}`,
       );
     }
     const stepMs = Math.min(resolved.retryMs, resolved.timeoutMs - elapsed);
@@ -323,7 +327,7 @@ export async function acquireTaskLock(
     if (elapsed >= resolved.timeoutMs) {
       throw new TaskLockError(
         'LOCK_TIMEOUT',
-        `获取任务锁超时（>${resolved.timeoutMs}ms）：${path.join(taskDir, TASK_LOCK_FILE)}`,
+        `获取任务锁超时（>${resolved.timeoutMs}ms）：${path.join(taskDir, resolved.lockFileName)}`,
       );
     }
     const stepMs = Math.min(resolved.retryMs, resolved.timeoutMs - elapsed);

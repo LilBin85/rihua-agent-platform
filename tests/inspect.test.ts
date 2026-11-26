@@ -91,6 +91,24 @@ describe('任务观测读模型（core/inspect）', () => {
     expect(() => readArtifact(rootDir, 'task-1', 'missing.json')).toThrow(ArtifactPathError);
   });
 
+  it('原始 transcript（sessions/**）不作为产物预览，其它产物仍可读', () => {
+    blackboard.initState('task-1', { pipeline: 'rihua' });
+    blackboard.writeFile('plan', 'plan.json', '{"ok":true}\n');
+    const { sessionFile } = blackboard.sessionFileFor('scout', 1, 'x');
+    fs.writeFileSync(sessionFile, '{"role":"user"}\n', 'utf8');
+
+    const transcript = path.relative(path.join(rootDir, 'task-1'), sessionFile).replace(/\\/g, '/');
+    expect(transcript).toBe('sessions/scout/r1-x.jsonl');
+    expect(() => readArtifact(rootDir, 'task-1', transcript)).toThrow(ArtifactPathError);
+    expect(() => readArtifact(rootDir, 'task-1', 'sessions')).toThrow(ArtifactPathError);
+    // Windows 分隔符与 ./ 前缀同样按 transcript 处理
+    expect(() => readArtifact(rootDir, 'task-1', 'sessions\\scout\\r1-x.jsonl')).toThrow(ArtifactPathError);
+    expect(() => readArtifact(rootDir, 'task-1', './sessions/scout/r1-x.jsonl')).toThrow(ArtifactPathError);
+
+    // 非 sessions 首段的产物不受影响
+    expect(readArtifact(rootDir, 'task-1', 'plan.json').content).toContain('"ok"');
+  });
+
   it('快照暴露输入/输出 tokens、cacheRead 与缓存命中率', () => {
     blackboard.initState('task-1', { pipeline: 'rihua' });
     blackboard.appendLedgerLine({

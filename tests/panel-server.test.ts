@@ -7,7 +7,7 @@ import type http from 'node:http';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { Blackboard } from '../src/core/blackboard.js';
 import { ROUTE_LAYOUT } from '../src/core/routing.js';
-import { appendSessionTurn, readSessionTurns } from '../src/core/session.js';
+import { acquireSessionLockSync, appendSessionTurn, readSessionTurns } from '../src/core/session.js';
 import { NODE_BUDGETS, RIHUA_LAYOUT } from '../src/pipelines/rihua/constants.js';
 import { createPanelServer, startPanelServer } from '../src/panel/server.js';
 import { fakeClock } from './helpers/clock.js';
@@ -108,6 +108,12 @@ describe('panel 后端（M5-5）', () => {
 
     const traversal = await fetch(`${baseUrl}/api/tasks/task-1/artifact?path=../../package.json`);
     expect(traversal.status).toBe(400);
+
+    // M7-5：任务内原始 transcript 不作为产物预览（HTTP 400，不是 404/500）
+    const transcript = await fetch(
+      `${baseUrl}/api/tasks/task-1/artifact?path=${encodeURIComponent('sessions/scout/r1-x.jsonl')}`,
+    );
+    expect(transcript.status).toBe(400);
   });
 
   it('未知任务返回 404，未构建前端给出指引', async () => {
@@ -272,9 +278,43 @@ describe('panel 后端（M5-5）', () => {
     expect(args).not.toContain('--dry-run');
   });
 
+  it('发起任务：同一会话持锁时拒绝派发（409）且不 spawn，释放后恢复', async () => {
+    const sessionId = 'dispatch-busy';
+    const spawnCalls = vi.mocked(spawn).mock.calls.length;
+    const scope = acquireSessionLockSync(rootDir, sessionId);
+    try {
+      const busy = await fetch(`${baseUrl}/api/dispatch`, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ input: '同一会话并发追问', sessionId, dryRun: true }),
+      });
+      expect(busy.status).toBe(409);
+      expect(((await busy.json()) as { error: string }).error).toContain('会话正忙');
+      expect(vi.mocked(spawn).mock.calls.length).toBe(spawnCalls);
+    } finally {
+      scope.lock.release();
+    }
+
+    const ok = (await (await fetch(`${baseUrl}/api/dispatch`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ input: '同一会话并发追问', sessionId, dryRun: true }),
+    })).json()) as { taskId: string; sessionId: string };
+    expect(ok.sessionId).toBe(sessionId);
+    expect(ok.taskId).toMatch(/-\w{8}$/);
+  });
+
   it('会话任务沿用会话 ID，旧任务获得稳定的独立对话 ID', async () => {
     const later = Blackboard.open(rootDir, 'task-2', RIHUA_LAYOUT, fakeClock());
     later.initState('task-2', { pipeline: 'rihua', sessionId: 'conversation-1' });
+    // M7-5：只有会话 store 仍存在的任务才归到该会话，先造出真实 store。
+    appendSessionTurn(rootDir, {
+      taskId: 'task-2',
+      sessionId: 'conversation-1',
+      pipeline: 'rihua',
+      input: '第一个问题',
+      summary: '已处理',
+    });
     const list = async () => (await (await fetch(`${baseUrl}/api/tasks`)).json()) as {
       tasks: { taskId: string; conversationId: string; sessionId: string | null }[];
     };
@@ -464,19 +504,57 @@ describe('panel 后端（M5-5）', () => {
     }
   });
 
-  it('删除整段对话：所有任务和注入用的会话记录都消失，其他对话不受影响', async () => {
+  it('删除整段对话：只清理会话存储与任务 transcript，任务目录和业务产物保留', async () => {
     const sessionId = 'conversation-delete';
     const ids = ['turn-1', 'turn-2'];
     for (const taskId of ids) {
       const task = Blackboard.open(rootDir, taskId, RIHUA_LAYOUT, fakeClock());
       const state = task.initState(taskId, { pipeline: 'rihua', sessionId });
       task.saveState({ ...state, state: 'DONE' });
+      fs.mkdirSync(path.join(rootDir, taskId, 'answer'), { recursive: true });
+      fs.writeFileSync(path.join(rootDir, taskId, 'answer', 'result.json'), '{"metric":"gmv"}\n', 'utf8');
+      // 每个任务都有节点 transcript（tasks/<id>/sessions/<node>/r1-*.jsonl）
+      const { sessionFile } = task.sessionFileFor('scout', 1, 'r1');
+      fs.writeFileSync(sessionFile, '{"role":"user","content":"原文"}\n', 'utf8');
       appendSessionTurn(rootDir, { taskId, sessionId, pipeline: 'rihua', input: taskId, summary: '已完成' });
     }
+    // 另一段对话（任务 + store）必须不受影响
+    const other = Blackboard.open(rootDir, 'other-task', RIHUA_LAYOUT, fakeClock());
+    other.saveState({
+      ...other.initState('other-task', { pipeline: 'rihua', sessionId: 'conversation-keep' }),
+      state: 'DONE',
+    });
+    appendSessionTurn(rootDir, {
+      taskId: 'other-task',
+      sessionId: 'conversation-keep',
+      pipeline: 'rihua',
+      input: '保留',
+      summary: '保留',
+    });
+
     const response = await fetch(`${baseUrl}/api/conversations/${sessionId}`, { method: 'DELETE' });
     expect(response.status).toBe(200);
-    for (const taskId of ids) expect(fs.existsSync(path.join(rootDir, taskId))).toBe(false);
+    expect(await response.json()).toEqual({ deleted: sessionId });
+
+    // 会话目录与任务内 transcript 消失，会话读取回空
+    expect(fs.existsSync(path.join(rootDir, '_sessions', sessionId))).toBe(false);
     expect(readSessionTurns(rootDir, sessionId)).toEqual([]);
+    for (const taskId of ids) {
+      expect(fs.existsSync(path.join(rootDir, taskId, 'sessions'))).toBe(false);
+      // 任务目录与业务产物保留；store 删掉后任务回退为单任务 legacy 会话
+      expect(fs.existsSync(path.join(rootDir, taskId, 'state.json'))).toBe(true);
+      expect(fs.existsSync(path.join(rootDir, taskId, 'answer', 'result.json'))).toBe(true);
+    }
+    const listed = (await (await fetch(`${baseUrl}/api/tasks`)).json()) as {
+      tasks: { taskId: string; conversationId: string }[];
+    };
+    for (const taskId of ids) {
+      expect(listed.tasks.find((task) => task.taskId === taskId)?.conversationId).toMatch(/^legacy-[0-9a-f]{40}$/);
+    }
+
+    // 其他对话与无关任务不受影响
+    expect(readSessionTurns(rootDir, 'conversation-keep')).toHaveLength(1);
+    expect(fs.existsSync(path.join(rootDir, 'other-task'))).toBe(true);
     expect(fs.existsSync(path.join(rootDir, 'task-1'))).toBe(true);
   });
 
@@ -486,10 +564,71 @@ describe('panel 后端（M5-5）', () => {
       const task = Blackboard.open(rootDir, taskId, RIHUA_LAYOUT, fakeClock());
       task.saveState({ ...task.initState(taskId, { pipeline: 'rihua', sessionId }), state });
     }
+    // M7-5：分组以 store 是否存在为准，先造出 store 才能命中该对话。
+    appendSessionTurn(rootDir, {
+      taskId: 'completed',
+      sessionId,
+      pipeline: 'rihua',
+      input: '已完成',
+      summary: '已完成',
+    });
     const response = await fetch(`${baseUrl}/api/conversations/${sessionId}`, { method: 'DELETE' });
     expect(response.status).toBe(409);
     expect(fs.existsSync(path.join(rootDir, 'completed'))).toBe(true);
     expect(fs.existsSync(path.join(rootDir, 'running'))).toBe(true);
+    expect(fs.existsSync(path.join(rootDir, '_sessions', sessionId, 'conversation.jsonl'))).toBe(true);
+  });
+
+  it('会话正忙时拒绝删除（409），锁释放后可删', async () => {
+    const sessionId = 'conversation-locked';
+    const task = Blackboard.open(rootDir, 'locked-task', RIHUA_LAYOUT, fakeClock());
+    task.saveState({ ...task.initState('locked-task', { pipeline: 'rihua', sessionId }), state: 'DONE' });
+    appendSessionTurn(rootDir, {
+      taskId: 'locked-task',
+      sessionId,
+      pipeline: 'rihua',
+      input: '锁定中',
+      summary: '已完成',
+    });
+
+    const scope = acquireSessionLockSync(rootDir, sessionId);
+    try {
+      const busy = await fetch(`${baseUrl}/api/conversations/${sessionId}`, { method: 'DELETE' });
+      expect(busy.status).toBe(409);
+      expect(((await busy.json()) as { error: string }).error).toContain('会话正忙');
+    } finally {
+      scope.lock.release();
+    }
+    // 409 时什么都没删
+    expect(fs.existsSync(path.join(rootDir, '_sessions', sessionId, 'conversation.jsonl'))).toBe(true);
+    expect(fs.existsSync(path.join(rootDir, 'locked-task'))).toBe(true);
+
+    const released = await fetch(`${baseUrl}/api/conversations/${sessionId}`, { method: 'DELETE' });
+    expect(released.status).toBe(200);
+    expect(fs.existsSync(path.join(rootDir, '_sessions', sessionId))).toBe(false);
+    expect(fs.existsSync(path.join(rootDir, 'locked-task'))).toBe(true);
+  });
+
+  it('store 已不存在的任务回退为 legacy 单任务会话：删除只清理 transcript', async () => {
+    const taskId = 'orphan-task';
+    const task = Blackboard.open(rootDir, taskId, RIHUA_LAYOUT, fakeClock());
+    task.saveState({
+      ...task.initState(taskId, { pipeline: 'rihua', sessionId: 'gone-session' }),
+      state: 'DONE',
+    });
+    const { sessionFile } = task.sessionFileFor('scout', 1, 'r1');
+    fs.writeFileSync(sessionFile, '{"role":"user"}\n', 'utf8');
+
+    const listed = (await (await fetch(`${baseUrl}/api/tasks`)).json()) as {
+      tasks: { taskId: string; conversationId: string }[];
+    };
+    const conversationId = listed.tasks.find((item) => item.taskId === taskId)?.conversationId ?? '';
+    expect(conversationId).toMatch(/^legacy-[0-9a-f]{40}$/);
+
+    const response = await fetch(`${baseUrl}/api/conversations/${conversationId}`, { method: 'DELETE' });
+    expect(response.status).toBe(200);
+    expect(fs.existsSync(path.join(rootDir, taskId, 'sessions'))).toBe(false);
+    expect(fs.existsSync(path.join(rootDir, taskId))).toBe(true);
   });
 
   it('删除会话：校验边界并真的删掉中文命名的任务目录', async () => {

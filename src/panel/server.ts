@@ -3,16 +3,29 @@ import fs from 'node:fs';
 import http from 'node:http';
 import path from 'node:path';
 import { ArtifactPathError, listTasks, readArtifact, readTaskSnapshot, type TaskSummary } from '../core/inspect.js';
-import { isValidSessionId, SESSIONS_DIR, SESSION_TURNS_FILE } from '../core/session.js';
+import {
+  SessionBusyError,
+  acquireSessionLockSync,
+  hasSessionStore,
+  isValidSessionId,
+  listSessionIds,
+  readSessionTurns,
+  sessionDirectoryOf,
+} from '../core/session.js';
+import { TaskLockError, type TaskLockHandle } from '../core/harness/task-lock.js';
 import { DEFAULT_SETTINGS_FILE, readJsonDocument, writeJsonDocument } from '../core/agent-settings.js';
 import { z } from 'zod';
 import {
+  assertRemovablePath,
+  deleteConversationStore,
   deleteTask,
+  deleteTaskTranscripts,
   dispatchTask,
   readDataOverview,
   readMetricUsage,
   readSemanticDoc,
   readWarehouseStats,
+  taskTranscriptsDirOf,
   type DispatchMode,
 } from './workbench.js';
 
@@ -256,8 +269,23 @@ function serveStatic(res: http.ServerResponse, distDir: string, pathname: string
   res.end(fs.readFileSync(target));
 }
 
-function conversationIdOf(task: TaskSummary): string {
-  return task.sessionId ?? `legacy-${createHash('sha256').update(task.taskId).digest('hex').slice(0, 40)}`;
+/** 对话可删除的前提：其中每个任务都已终态（M7-5，沿用既有口径）。 */
+const TERMINAL_TASK_STATES: ReadonlySet<string> = new Set([
+  'DONE',
+  'FAILED',
+  'CLARIFYING',
+  'DENIED',
+  'CANCELLED',
+]);
+
+/**
+ * 任务的对话分组 ID（M7-5）：只有业务会话存储仍存在的任务才归到该会话；
+ * store 被删除后任务回退为稳定的单任务 legacy 会话（产物保留，不回写历史状态）。
+ */
+function conversationIdOf(task: TaskSummary, sessionIds: ReadonlySet<string>): string {
+  return task.sessionId !== null && sessionIds.has(task.sessionId)
+    ? task.sessionId
+    : `legacy-${createHash('sha256').update(task.taskId).digest('hex').slice(0, 40)}`;
 }
 
 export function createPanelServer(options: PanelServerOptions = {}): http.Server {
@@ -344,10 +372,11 @@ export function createPanelServer(options: PanelServerOptions = {}): http.Server
     }
 
     if (pathname === '/api/tasks') {
+      const sessionIds = new Set(listSessionIds(rootDir));
       const tasks = listTasks(rootDir).map((task) => ({
         ...task,
         // 旧任务没有会话字段；给它稳定的分组 ID，不回写历史状态。
-        conversationId: conversationIdOf(task),
+        conversationId: conversationIdOf(task, sessionIds),
       }));
       sendJson(res, 200, { tasks });
       return;
@@ -372,6 +401,19 @@ export function createPanelServer(options: PanelServerOptions = {}): http.Server
           // M5.5-3：会话 id（可选）。只做格式校验，具体隔离由 CLI 侧同一规则保证。
           const rawSession = (body as { sessionId?: unknown }).sessionId;
           const sessionId = typeof rawSession === 'string' && isValidSessionId(rawSession) ? rawSession : undefined;
+          // M7-5：同一会话单写者。spawn 前先探一次会话锁（失败即 409，不 spawn）；
+          // 锁只覆盖这次准入判断，真正的跨进程互斥由 CLI 侧会话锁保证。
+          if (sessionId !== undefined) {
+            try {
+              acquireSessionLockSync(rootDir, sessionId).lock.release();
+            } catch (error) {
+              if (error instanceof SessionBusyError || error instanceof TaskLockError) {
+                sendJson(res, 409, { error: error.message });
+                return;
+              }
+              throw error;
+            }
+          }
           const handle = dispatchTask({ mode, input, dryRun, ...(sessionId === undefined ? {} : { sessionId }) });
           sendJson(res, 200, { ...handle, mode, dryRun, ...(sessionId === undefined ? {} : { sessionId }) });
         })
@@ -406,31 +448,60 @@ export function createPanelServer(options: PanelServerOptions = {}): http.Server
       return;
     }
 
+    // 工作台：删除整段对话（M7-5）。只清理业务会话存储与该对话已终态任务的 transcript，
+    // 任务目录与业务产物保留；store 不存在时按 legacy 单任务伪会话处理（无锁）。
     const conversationRoute = /^\/api\/conversations\/([A-Za-z0-9_-]{1,64})\/?$/.exec(pathname);
     if (req.method === 'DELETE' && conversationRoute?.[1] !== undefined) {
       const conversationId = conversationRoute[1];
-      const tasks = listTasks(rootDir).filter((task) => conversationIdOf(task) === conversationId);
-      if (tasks.length === 0) {
-        sendJson(res, 404, { error: '对话不存在' });
-        return;
-      }
-      if (tasks.some((task) => !['DONE', 'FAILED', 'CLARIFYING', 'DENIED', 'CANCELLED'].includes(task.state))) {
-        sendJson(res, 409, { error: '对话中还有未结束的任务，暂不能删除' });
-        return;
-      }
+      let lock: TaskLockHandle | null = null;
       try {
-        for (const task of tasks) deleteTask(rootDir, task.taskId);
-        if (tasks.some((task) => task.sessionId === conversationId)) {
-          fs.rmSync(path.join(rootDir, SESSIONS_DIR, conversationId, SESSION_TURNS_FILE), { force: true });
+        const storeExists = hasSessionStore(rootDir, conversationId);
+        if (storeExists) {
+          try {
+            lock = acquireSessionLockSync(rootDir, conversationId).lock;
+          } catch (error) {
+            if (error instanceof SessionBusyError || error instanceof TaskLockError) {
+              sendJson(res, 409, { error: error.message });
+              return;
+            }
+            throw error;
+          }
         }
+
+        // 必须先算 tasks 再删 store（store 一删，任务就回退为 legacy 分组）。
+        const sessionIds = new Set(listSessionIds(rootDir));
+        const tasks = listTasks(rootDir).filter((task) => conversationIdOf(task, sessionIds) === conversationId);
+        if (!storeExists && tasks.length === 0) {
+          sendJson(res, 404, { error: '对话不存在' });
+          return;
+        }
+        if (tasks.some((task) => !TERMINAL_TASK_STATES.has(task.state))) {
+          sendJson(res, 409, { error: '对话中还有未结束的任务，暂不能删除' });
+          return;
+        }
+
+        // 预检（只读）：会话文件必须可校验、全部待删目标不得含符号链接或越界；
+        // 任一不通过就 500 且不删任何东西，绝不删一半。
+        if (storeExists) {
+          readSessionTurns(rootDir, conversationId);
+          assertRemovablePath(rootDir, sessionDirectoryOf(rootDir, conversationId));
+        }
+        for (const task of tasks) {
+          assertRemovablePath(rootDir, taskTranscriptsDirOf(rootDir, task.taskId));
+        }
+
+        for (const task of tasks) deleteTaskTranscripts(rootDir, task.taskId);
+        if (storeExists) deleteConversationStore(rootDir, conversationId);
         sendJson(res, 200, { deleted: conversationId });
       } catch (error) {
         sendJson(res, 500, { error: error instanceof Error ? error.message : String(error) });
+      } finally {
+        lock?.release();
       }
       return;
     }
 
-    // 工作台：删除任务（手写递归删除，见 workbench.removeDirRecursive 的实测原因）。
+    // 工作台：删除任务（lstat/readdir/unlink/rmdir 手写递归，见 workbench.removePathWithin）。
     const deleteRoute = /^\/api\/tasks\/([^/]+)\/?$/.exec(pathname);
     if (deleteRoute !== null && req.method === 'DELETE') {
       try {
