@@ -44,8 +44,13 @@ describe('ChatBI Pi Query 状态机集成', () => {
     const prompts: string[] = [];
     const provider: LlmProvider = {
       ...base,
-      createHarnessRuntime: () => createDeterministicHarnessRuntime({ zeroCostModels: true, responder: async ({ model, context }) => {
-          prompts.push(JSON.stringify(context.messages));
+      createHarnessRuntime: (context) => {
+        // 非 query 节点（如 understand）透传给 base 的确定性运行时
+        if (context?.node !== undefined && context.node !== 'query') {
+          return base.createHarnessRuntime!(context);
+        }
+        return createDeterministicHarnessRuntime({ zeroCostModels: true, responder: async ({ model, context: transcript }) => {
+          prompts.push(JSON.stringify(transcript.messages));
           const stream = createAssistantMessageEventStream();
           const call = {
             type: 'toolCall' as const,
@@ -64,7 +69,8 @@ describe('ChatBI Pi Query 状态机集成', () => {
           stream.push({ type: 'done', reason: 'toolUse', message });
           return stream;
         },
-      }),
+        });
+      },
     };
     let queryCount = 0;
     const toolset: ChatbiToolset = {
@@ -114,7 +120,12 @@ describe('ChatBI Pi Query 状态机集成', () => {
     let queryCount = 0;
     const provider: LlmProvider = {
       ...base,
-      createHarnessRuntime: () => createDeterministicHarnessRuntime({ zeroCostModels: true, responder: async ({ model }) => {
+      createHarnessRuntime: (context) => {
+        // 非 query 节点（如 understand）透传给 base 的确定性运行时
+        if (context?.node !== undefined && context.node !== 'query') {
+          return base.createHarnessRuntime!(context);
+        }
+        return createDeterministicHarnessRuntime({ zeroCostModels: true, responder: async ({ model }) => {
           const stream = createAssistantMessageEventStream();
           const call = {
             type: 'toolCall' as const, id: 'raw-sql', name: 'query_metric',
@@ -131,7 +142,8 @@ describe('ChatBI Pi Query 状态机集成', () => {
           stream.push({ type: 'done', reason: 'toolUse', message });
           return stream;
         },
-      }),
+        });
+      },
     };
     const output = await runChatbi({
       rootDir, taskId: 'task-pi-raw-sql', question: '2025年差评率是多少', provider,
