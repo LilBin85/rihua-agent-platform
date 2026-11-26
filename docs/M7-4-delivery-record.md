@@ -129,11 +129,11 @@
 
 ## 5. 提交记录
 
-> 待合并 `main` 后由整合流程回填最终提交 SHA；临时 `tasks/m7-4-smoke-*` 目录已全部清理。
+> 已快进合并至 `main` 并回填提交元数据；临时 `tasks/m7-4-smoke-*` 目录已全部清理。
 
 | 顺序 | 分支 / 阶段 | 提交 SHA | 说明 |
 |---|---|---|---|
 | 1 | `m7-4-core` | `422e435efaec3d7867d7e5fda85b3ef692656217` | 核心底座、结构化节点迁移与 14 文件测试 |
-| 2 | `m7-4-chatbi` | `b300a52774147ff9cd2550a1d5310e8bdd0a15f6` | ChatBI dry-run 与 4 份测试内联桩适配 |
-| 3 | `m7-4-ready` | `<待提交回填>` | 意图路由与集成归档 7 文件收口 |
-| 4 | `main` | `<待合并回填>` | 最终合并与交付记录回填提交 |
+| 2 | `m7-4-chatbi` | `b300a52774147ff9cd2550a1d5310e8bdd0a15f6`（`main` 线性 cherry-pick：`fc3d843982333367cada0638881913c0e376b01b`、`067f40d239265ce7a551276a97282549de6cf75d`） | ChatBI dry-run 与 4 份测试内联桩适配 |
+| 3 | `m7-4-ready` | `f37cf5edd30afdc0fc91507133367264f48a4c1f` | 意图路由与集成归档 7 文件收口 |
+| 4 | `main` | 快进基线 `f37cf5edd30afdc0fc91507133367264f48a4c1f`；最终 `HEAD` 以 `git rev-parse HEAD` 为准（`docs(m7-4): record delivery commit metadata`） | 最终合并与交付记录回填提交 |
