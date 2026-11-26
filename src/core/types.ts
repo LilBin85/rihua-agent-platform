@@ -176,6 +176,7 @@ export interface ScoutProvider {
   agentRuntime?(tier: ModelTier): AgentRuntimeBinding;
   createHarnessRuntime?(context?: {
     readonly node?: NodeName;
+    readonly isBudgetWarning?: () => boolean;
   }): Promise<HarnessRuntimeBinding> | HarnessRuntimeBinding;
 }
 

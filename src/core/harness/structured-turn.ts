@@ -7,7 +7,7 @@ import {
   createAgentSession,
 } from '@earendil-works/pi-coding-agent';
 import { z } from 'zod';
-import type { Blackboard, Clock } from '../blackboard.js';
+import { systemClock, type Blackboard, type Clock } from '../blackboard.js';
 import { applyBudgetLadder, describeDegradation, evaluateBudget } from '../budget-guard.js';
 import { FIRST_ROUND, LLM_RETRY_DELAYS_MS } from '../constants.js';
 import type { BudgetExceededError, Ledger } from '../ledger.js';
@@ -18,6 +18,7 @@ import type {
   NodeName,
   NodeOutput,
 } from '../types.js';
+import { resolveHarnessRuntimeBinding } from './model-runtime.js';
 import {
   wrapAgentStreamWithBudget,
   type RequestBudgetAttemptRecord,
@@ -69,6 +70,7 @@ export interface HarnessStructuredTurnOptions<T> {
   readonly retrySettings?: HarnessRetrySettingsOverride;
   /** 仅限 provider-level retry 隔离单测显式设为 true；生产路径恒为 false，强制锁死 provider.maxRetries = 0。 */
   readonly allowProviderRetryForTest?: boolean;
+  readonly onCallOrBudgetFailure?: 'failed' | 'degraded';
   readonly onAttemptComplete?: (record: RequestBudgetAttemptRecord) => void;
 }
 
@@ -193,11 +195,12 @@ export async function runHarnessStructuredTurn<T>(
   const cwd = options.cwd ?? blackboard.taskDir;
 
   const usage = (): NodeOutput<T>['usage'] => ledger.usageOf(node, clock.now() - startedMs);
+  const failureStatus = options.onCallOrBudgetFailure ?? 'failed';
 
   if (ledger.hasNodeOverrun(node)) {
     return {
       node,
-      status: 'failed',
+      status: failureStatus,
       usage: usage(),
       gaps: ['节点已发生预算超支（overrun）：拒绝发起新的模型请求'],
     };
@@ -236,18 +239,30 @@ export async function runHarnessStructuredTurn<T>(
   };
 
   if (ladder.finish) {
-    return envelope('failed', undefined, ['预算已耗尽：本次未发起模型调用']);
+    return envelope(failureStatus, undefined, [
+      failureStatus === 'degraded'
+        ? '预算已耗尽：本次未发起模型调用，直接以部分结果收尾'
+        : '预算已耗尽：本次未发起模型调用',
+    ]);
   }
 
   const binding =
-    options.runtimeBinding ?? (await options.provider.createHarnessRuntime?.({ node }));
-  if (binding === undefined) {
-    throw new Error(`Provider "${options.provider.name}" 未配置 createHarnessRuntime 绑定`);
-  }
+    options.runtimeBinding ??
+    (await resolveHarnessRuntimeBinding(options.provider, {
+      node,
+      isBudgetWarning: () =>
+        evaluateBudget(ledger.usedOf(node), ledger.limitOf(node)).level === 'warning',
+    }));
 
   const fullSystemPrompt = buildStructuredSystemPrompt(options.system, schema);
+  const delegateBackoffToClock =
+    clock !== systemClock && options.retrySettings?.baseDelayMs === undefined;
+  const effectiveRetrySettings: HarnessRetrySettingsOverride | undefined =
+    delegateBackoffToClock
+      ? { ...options.retrySettings, baseDelayMs: 0 }
+      : options.retrySettings;
   const settingsManager = createHarnessSettingsManager(
-    options.retrySettings,
+    effectiveRetrySettings,
     options.allowProviderRetryForTest ?? false,
   );
 
@@ -289,9 +304,20 @@ export async function runHarnessStructuredTurn<T>(
   const retryGaps: string[] = [];
   let budgetRejection: BudgetExceededError | undefined;
   let currentRequestId = `${runId}-turn-1`;
+  let pendingClockSleepMs = 0;
 
   const unsubscribe = session.subscribe((event) => {
     if (event.type === 'auto_retry_start') {
+      if (delegateBackoffToClock) {
+        const plannedDelayMs =
+          LLM_RETRY_DELAYS_MS[event.attempt - 1] ??
+          LLM_RETRY_DELAYS_MS[0] * 2 ** Math.max(0, event.attempt - 1);
+        pendingClockSleepMs = plannedDelayMs;
+        retryGaps.push(
+          `模型调用失败（${event.errorMessage}）：${plannedDelayMs}ms 后第 ${event.attempt} 次重试`,
+        );
+        return;
+      }
       retryGaps.push(
         `模型调用失败（${event.errorMessage}）：${event.delayMs}ms 后第 ${event.attempt} 次重试`,
       );
@@ -308,6 +334,15 @@ export async function runHarnessStructuredTurn<T>(
     minOutputTokens: options.minOutputTokens,
     requestedMaxOutputTokens:
       options.requestedMaxOutputTokens ?? DEFAULT_STRUCTURED_MAX_OUTPUT_TOKENS,
+    beforeAttempt: delegateBackoffToClock
+      ? async () => {
+          if (pendingClockSleepMs > 0) {
+            const delayMs = pendingClockSleepMs;
+            pendingClockSleepMs = 0;
+            await clock.sleep(delayMs);
+          }
+        }
+      : undefined,
     onBudgetRejected: (err) => {
       budgetRejection = err;
     },
@@ -324,7 +359,7 @@ export async function runHarnessStructuredTurn<T>(
 
       if (attempt > 1) {
         if (ledger.hasNodeOverrun(node)) {
-          return envelope('failed', undefined, [
+          return envelope(failureStatus, undefined, [
             ...retryGaps,
             '模型实际耗用超出预扣额度（overrun）：终止后续纠错重试',
           ]);
@@ -332,7 +367,7 @@ export async function runHarnessStructuredTurn<T>(
 
         const midBudget = evaluateBudget(ledger.usedOf(node), ledger.limitOf(node));
         if (midBudget.level === 'exceeded') {
-          return envelope('failed', undefined, [
+          return envelope(failureStatus, undefined, [
             ...retryGaps,
             describeDegradation('immediate-finish'),
             `预算在纠错前已耗尽（${midBudget.dimension ?? 'tokens'}）`,
@@ -371,7 +406,7 @@ export async function runHarnessStructuredTurn<T>(
       await session.prompt(promptText, { expandPromptTemplates: false });
 
       if (budgetRejection !== undefined) {
-        return envelope('failed', undefined, [
+        return envelope(failureStatus, undefined, [
           ...retryGaps,
           describeDegradation('immediate-finish'),
           `预算耗尽（${budgetRejection.dimension}，上限 ${budgetRejection.limit}）`,
@@ -380,14 +415,16 @@ export async function runHarnessStructuredTurn<T>(
 
       const lastAssistant = findLatestAssistantMessage(session.messages);
       if (lastAssistant === undefined) {
-        return envelope('failed', undefined, [...retryGaps, '模型会话未产生响应消息']);
+        return envelope(failureStatus, undefined, [...retryGaps, '模型会话未产生响应消息']);
       }
 
       if (lastAssistant.stopReason === 'error' || lastAssistant.stopReason === 'aborted') {
-        return envelope('failed', undefined, [
-          ...retryGaps,
-          `模型调用失败（${lastAssistant.stopReason}）：${lastAssistant.errorMessage ?? '未知错误'}`,
-        ]);
+        const errorMessage = lastAssistant.errorMessage ?? '未知错误';
+        const failureGap =
+          retryGaps.length > 0 && failureStatus === 'degraded'
+            ? `模型调用连续失败（已退避重试 ${retryGaps.length} 次）：${errorMessage}`
+            : `模型调用失败（${lastAssistant.stopReason}）：${errorMessage}`;
+        return envelope(failureStatus, undefined, [...retryGaps, failureGap]);
       }
 
       const validation = validateStructuredMessage(lastAssistant, schema);

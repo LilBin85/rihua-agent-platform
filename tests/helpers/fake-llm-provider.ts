@@ -63,6 +63,25 @@ export interface ScriptedProvider extends LlmProvider {
 
 export type ScriptedRuntimeOverrides = Omit<DeterministicHarnessRuntimeOptions, 'responder'>;
 
+function normalizeRequestMessage(message: Message): Message {
+  if (message.role === 'user' && Array.isArray(message.content)) {
+    const textParts: string[] = [];
+    let onlyText = true;
+    for (const part of message.content) {
+      if (part.type === 'text') {
+        textParts.push(part.text);
+      } else {
+        onlyText = false;
+        break;
+      }
+    }
+    if (onlyText) {
+      return { ...message, content: textParts.join('') };
+    }
+  }
+  return message;
+}
+
 /** 脚本返回文本；返回 Error 表示让底层调用失败（模拟网络瞬态故障）。 */
 export function createScriptedProvider(
   script: (call: number, request: ScoutChatRequest) => string | Error,
@@ -85,11 +104,12 @@ export function createScriptedProvider(
       return createDeterministicHarnessRuntime({
         providerId: 'scripted',
         ...runtimeOverrides,
+        isBudgetWarning: runtimeOverrides?.isBudgetWarning ?? context?.isBudgetWarning,
         responder: (req) => {
           const chatRequest: ScoutChatRequest = {
             tier: req.tier,
             system: req.prompt.system,
-            messages: [...req.prompt.messages],
+            messages: req.prompt.messages.map(normalizeRequestMessage),
             tools: [...req.prompt.tools],
             ...(context?.node === undefined ? {} : { node: context.node }),
           };

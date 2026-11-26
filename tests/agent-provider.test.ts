@@ -90,4 +90,20 @@ describe('Agent provider bindings', () => {
     expect(result.stopReason).toBe('error');
     expect(result.errorMessage).toBe('synthetic failure');
   });
+
+  it('智谱 provider 的 createHarnessRuntime 返回 harness/strong 与 harness/cheap 虚拟模型绑定', async () => {
+    const provider = createZhipuProvider({ apiKey: 'test-key', baseUrl: 'https://example.invalid/v4' });
+    const binding = await provider.createHarnessRuntime?.({ node: 'plan' });
+    expect(binding).toBeDefined();
+    if (binding === undefined) throw new Error('Zhipu Harness runtime 未配置');
+
+    const strong = binding.getModelForTier('strong');
+    const cheap = binding.getModelForTier('cheap');
+    expect(strong.model.provider).toBe('harness');
+    expect(strong.model.id).toBe('strong');
+    expect(cheap.model.provider).toBe('harness');
+    expect(cheap.model.id).toBe('cheap');
+    expect(strong.thinkingLevel).toBe(TIER_CONFIG.strong.reasoning);
+    expect(cheap.thinkingLevel).toBe(TIER_CONFIG.cheap.reasoning);
+  });
 });

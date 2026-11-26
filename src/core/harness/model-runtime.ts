@@ -30,7 +30,7 @@ import {
   type TierConfig,
   type ZhipuConfig,
 } from '../llm-provider.js';
-import type { HarnessRuntimeBinding, ModelTier } from '../types.js';
+import type { HarnessRuntimeBinding, ModelTier, NodeName, ScoutProvider } from '../types.js';
 
 /**
  * Pi ModelRuntime 与 VirtualModel 装配底座（M7-1）：
@@ -238,6 +238,18 @@ export function createNonRetryableBudgetErrorStream(
   return stream;
 }
 
+const NON_RETRYABLE_LIMIT_PATTERN =
+  /out of budget|insufficient_quota|quota exceeded|billing|FreeUsageLimitError|GoUsageLimitError/i;
+const RETRYABLE_TRANSIENT_PATTERN =
+  /network.?error|fetch failed|503|502|504|429|timeout|timed? out|server_busy|unavailable|overloaded|socket hang up/i;
+
+function normalizeTransientErrorMessage(text: string): string {
+  if (NON_RETRYABLE_LIMIT_PATTERN.test(text) || RETRYABLE_TRANSIENT_PATTERN.test(text)) {
+    return text;
+  }
+  return `network error: ${text}`;
+}
+
 function createTransientErrorStream(model: Model<Api>, error: unknown): AssistantMessageEventStream {
   const stream = createAssistantMessageEventStream();
   const text = error instanceof Error ? error.message : String(error);
@@ -256,7 +268,7 @@ function createTransientErrorStream(model: Model<Api>, error: unknown): Assistan
       cost: buildZeroCost(),
     },
     stopReason: 'error',
-    errorMessage: text,
+    errorMessage: normalizeTransientErrorMessage(text),
     timestamp: Date.now(),
   };
 
@@ -559,4 +571,64 @@ export async function createDeterministicHarnessRuntime(
   });
   await modelRuntime.refresh({ allowNetwork: false, providers: [HARNESS_VIRTUAL_PROVIDER_ID] });
   return binding;
+}
+
+/**
+ * 解析节点执行所需的 HarnessRuntimeBinding：
+ * 优先调用 provider.createHarnessRuntime(context)；
+ * 仅当外部测试桩未定义 createHarnessRuntime 时，通过确定性运行时桥接至 provider.chat()。
+ */
+export async function resolveHarnessRuntimeBinding(
+  provider: ScoutProvider,
+  context?: {
+    readonly node?: NodeName;
+    readonly isBudgetWarning?: () => boolean;
+  },
+): Promise<HarnessRuntimeBinding> {
+  if (provider.createHarnessRuntime !== undefined) {
+    return await provider.createHarnessRuntime(context);
+  }
+
+  return await createDeterministicHarnessRuntime({
+    providerId: provider.name || DETERMINISTIC_PROVIDER_ID,
+    zeroCostModels: true,
+    isBudgetWarning: context?.isBudgetWarning,
+    responder: async (req) => {
+      try {
+        const completion = await provider.chat({
+          tier: req.tier,
+          system: req.prompt.system,
+          messages: req.prompt.messages,
+          tools: req.prompt.tools,
+          ...(context?.node !== undefined ? { node: context.node } : {}),
+        });
+        if (
+          completion.message.stopReason === 'error' ||
+          completion.message.stopReason === 'aborted'
+        ) {
+          return new Error(
+            completion.message.errorMessage ?? `模型调用失败（${completion.message.stopReason}）`,
+          );
+        }
+        const text = completion.message.content
+          .flatMap((block) => (block.type === 'text' ? [block.text] : []))
+          .join('');
+        const msgUsage = completion.message.usage;
+        const totalTokens =
+          msgUsage.totalTokens > 0 ? msgUsage.totalTokens : completion.tokens;
+        return {
+          text,
+          usage: {
+            input: msgUsage.input,
+            output: msgUsage.output,
+            cacheRead: msgUsage.cacheRead,
+            cacheWrite: msgUsage.cacheWrite,
+            totalTokens,
+          },
+        };
+      } catch (error) {
+        return error instanceof Error ? error : new Error(String(error));
+      }
+    },
+  });
 }

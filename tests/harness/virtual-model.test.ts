@@ -5,6 +5,7 @@ import { VIRTUAL_MODEL_STATE_ENTRY } from '@earendil-works/pi-coding-agent';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { z } from 'zod';
 import { Blackboard } from '../../src/core/blackboard.js';
+import { evaluateBudget } from '../../src/core/budget-guard.js';
 import type { Budget } from '../../src/core/constants.js';
 import {
   createDeterministicHarnessRuntime,
@@ -266,6 +267,76 @@ describe('M7-1 VirtualModel 物理路由、异常安全、80% 降档保持与显
 
     // 会话文件内落盘了 VirtualModel 降档锁定状态条目
     const { sessionFile } = bb.sessionFileFor('plan', 1, 'run-locked');
+    const sessionContent = fs.readFileSync(sessionFile, 'utf8');
+    expect(sessionContent).toContain(VIRTUAL_MODEL_STATE_ENTRY);
+    expect(sessionContent).toContain('"lockedCheap":true');
+  });
+
+  it('瞬态重试路由分测：reason === retry 且 failed.model.id === glm-5.3，跨过 80% 水位自动降档至 cheap 并持久化 lockedCheap', async () => {
+    const clock = fakeClock();
+    const bb = Blackboard.open(rootDir, 'task-retry-downgrade', TEST_LAYOUT, clock);
+    bb.initState('task-retry-downgrade');
+
+    const planBudget: Budget = {
+      tokens: 10_000,
+      toolCalls: 0,
+      llmCalls: 10,
+      wallclockMs: 60_000,
+    };
+    const ledger = new Ledger(bb, clock, { plan: planBudget });
+    const seedRes = ledger.reserve({
+      node: 'plan',
+      type: 'llm',
+      name: 'plan.seed',
+      tokens: 0,
+      costCNY: 0,
+    });
+    ledger.commit(seedRes, { tokens: 4_000, costCNY: 0.01 });
+
+    const routeHistory: VirtualRouteHookContext[] = [];
+    const captured: DeterministicStreamRequest[] = [];
+    const binding = await createDeterministicHarnessRuntime({
+      tierConfig: DISTINCT_TIERS,
+      isBudgetWarning: () => evaluateBudget(ledger.usedOf('plan'), ledger.limitOf('plan')).level === 'warning',
+      onRoute: (ctx) => {
+        routeHistory.push(ctx);
+      },
+      responder: (req) => {
+        captured.push(req);
+        if (req.callIndex === 1) {
+          return new Error('503 Service Unavailable');
+        }
+        return JSON.stringify({ goal: '重试跨阈值降档成功', steps: 2 });
+      },
+    });
+
+    const output = await runHarnessStructuredTurn({
+      node: 'plan',
+      provider: createDummyProvider(),
+      runtimeBinding: binding,
+      blackboard: bb,
+      ledger,
+      clock,
+      tier: 'strong',
+      runId: 'run-retry-downgrade',
+      requestedMaxOutputTokens: 4_000,
+      system: '测试瞬态重试路由降档',
+      prompt: '生成结构化计划',
+      schema: PlanStubSchema,
+    });
+
+    expect(output.status).toBe('ok');
+    expect(output.data).toEqual({ goal: '重试跨阈值降档成功', steps: 2 });
+    expect(captured.map((c) => c.model.id)).toEqual(['glm-5.3', 'glm-5.3-flash']);
+    expect(captured.map((c) => c.tier)).toEqual(['strong', 'cheap']);
+
+    const retryRoute = routeHistory.find((r) => r.request.reason === 'retry');
+    expect(retryRoute).toBeDefined();
+    expect(retryRoute?.request.failed?.model.id).toBe('glm-5.3');
+    expect(retryRoute?.effectiveTier).toBe('cheap');
+    expect(retryRoute?.targetModel.id).toBe('glm-5.3-flash');
+
+    const { sessionFile } = bb.sessionFileFor('plan', 1, 'run-retry-downgrade');
     const sessionContent = fs.readFileSync(sessionFile, 'utf8');
     expect(sessionContent).toContain(VIRTUAL_MODEL_STATE_ENTRY);
     expect(sessionContent).toContain('"lockedCheap":true');

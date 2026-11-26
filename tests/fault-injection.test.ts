@@ -52,7 +52,10 @@ describe('故障注入 1/3：断网（provider 请求失败）', () => {
     const clock = fakeClock(CLOCK_BASE, sleepLog);
     const blackboard = Blackboard.open(rootDir, 'task-1', RIHUA_LAYOUT, clock);
     blackboard.initState('task-1');
-    const ledger = new Ledger(blackboard, clock, NODE_BUDGETS);
+    const ledger = new Ledger(blackboard, clock, {
+      ...NODE_BUDGETS,
+      plan: { ...NODE_BUDGETS.plan, llmCalls: 4 },
+    });
     const provider = createScriptedProvider(() => new Error('网络不可达'));
 
     const output = await runLlmNode({

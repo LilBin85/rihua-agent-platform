@@ -589,7 +589,7 @@ export class Ledger {
   private projection: TaskAccountingProjection;
 
   constructor(
-    private readonly blackboard: Blackboard,
+    readonly blackboard: Blackboard,
     private readonly clock: Clock,
     budgets: Readonly<Record<NodeName, Budget>>,
     private readonly lockOptions: TaskLockOptions = {},

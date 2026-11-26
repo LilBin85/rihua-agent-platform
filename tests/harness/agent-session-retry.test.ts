@@ -13,6 +13,7 @@ import {
   runHarnessStructuredTurn,
 } from '../../src/core/harness/structured-turn.js';
 import { Ledger } from '../../src/core/ledger.js';
+import { runLlmNode } from '../../src/core/llm-node.js';
 import { createZhipuProvider } from '../../src/core/llm-provider.js';
 import type { PipelineLayout } from '../../src/core/pipeline.js';
 import { systemClock } from '../../src/core/blackboard.js';
@@ -270,5 +271,51 @@ describe('M7-1 真实 Pi AgentSession 双层 Retry 隔离合约测试（本地 l
 
     expect(output.status).toBe('failed');
     expect(stub.received).toHaveLength(1);
+  });
+
+  it('④ runLlmNode 经真实 Pi AgentSession 连接 loopback HTTP stub：首次 503，二次成功且生成 2 个独立 attemptId', async () => {
+    const stub = await startLoopbackOpenAiStub((call, _req, res) => {
+      if (call === 1) {
+        res.writeHead(503, { 'content-type': 'application/json' });
+        res.end(JSON.stringify({ error: { message: '503 Service Unavailable: server_busy' } }));
+        return;
+      }
+      writeSseJsonCompletion(res, JSON.stringify({ title: 'runLlmNode 重试成功', items: 5 }));
+    });
+    activeClosers.push(() => stub.close());
+
+    const blackboard = Blackboard.open(rootDir, 'task-llm-node-retry', TEST_LAYOUT, systemClock);
+    blackboard.initState('task-llm-node-retry');
+    const ledger = new Ledger(blackboard, systemClock, { plan: defaultBudget });
+    const provider = createZhipuProvider({ apiKey: 'stub-key', baseUrl: stub.baseUrl });
+
+    const output = await runLlmNode({
+      node: 'plan',
+      provider,
+      ledger,
+      clock: systemClock,
+      tier: 'strong',
+      system: '你是结构化规划器。',
+      prompt: '请输出研究配置',
+      schema: OutputSchema,
+      retrySettings: {
+        enabled: true,
+        maxRetries: 1,
+        baseDelayMs: 5,
+        provider: { maxRetries: 0 },
+      },
+    });
+
+    expect(output.status).toBe('ok');
+    expect(output.data).toEqual({ title: 'runLlmNode 重试成功', items: 5 });
+    expect(stub.received).toHaveLength(2);
+
+    const lines = blackboard.readLedgerLines();
+    expect(lines).toHaveLength(2);
+    expect(lines[0]?.attemptId).toBeDefined();
+    expect(lines[1]?.attemptId).toBeDefined();
+    expect(lines[0]?.attemptId).not.toBe(lines[1]?.attemptId);
+    expect(lines[0]?.status).toBe('failed');
+    expect(lines[1]?.status).toBe('ok');
   });
 });

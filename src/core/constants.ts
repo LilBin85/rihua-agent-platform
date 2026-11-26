@@ -62,3 +62,12 @@ export const GLOBAL_BUDGET: Budget = {
   llmCalls: 40,
   wallclockMs: 15 * MINUTE_MS,
 };
+
+/** 统一入口路由分类单任务预算上限（单次分类 + 瞬态重试余量，不调用工具）。 */
+export const ROUTE_NODE_BUDGET: Budget = {
+  tokens: 20_000,
+  toolCalls: 0,
+  llmCalls: 4,
+  wallclockMs: MINUTE_MS,
+};
+export const ROUTE_MAX_OUTPUT_TOKENS = 512;

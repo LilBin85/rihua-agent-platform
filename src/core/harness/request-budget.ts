@@ -51,10 +51,12 @@ export interface WrapAgentStreamBudgetDeps {
   readonly clock: Clock;
   readonly node: NodeName;
   readonly runId: string;
+  readonly operationName?: string;
   readonly getRequestId?: () => string;
   readonly deadlineMs?: number;
   readonly minOutputTokens?: number;
   readonly requestedMaxOutputTokens?: number;
+  readonly beforeAttempt?: () => void | Promise<void>;
   readonly onBudgetRejected?: (error: BudgetExceededError) => void;
   readonly onAttemptComplete?: (record: RequestBudgetAttemptRecord) => void;
   /** 测试专用钩子：短锁 1 reserved 落盘释放锁后触发（用于模拟崩溃点 A 或并发争抢）。 */
@@ -185,6 +187,9 @@ export function wrapAgentStreamWithBudget(
   deps: WrapAgentStreamBudgetDeps,
 ): StreamFn {
   return async (model, context, options) => {
+    if (deps.beforeAttempt !== undefined) {
+      await deps.beforeAttempt();
+    }
     const attemptId = randomUUID();
     const requestId = deps.getRequestId?.() ?? randomUUID();
     const estimatedInputTokens = estimateTranscriptInputTokens(context);
@@ -273,7 +278,7 @@ export function wrapAgentStreamWithBudget(
           const costCNY = calculateCnyCost(model.id, usage);
           const line = await deps.ledger.settleAttempt(reservation, {
             status: 'ok',
-            name: `${deps.node}.complete`,
+            name: deps.operationName ?? `${deps.node}.complete`,
             actualUsage: {
               tokens: Math.floor(usage.totalTokens),
               costCNY,
@@ -306,7 +311,7 @@ export function wrapAgentStreamWithBudget(
         const ledgerStatus: 'ok' | 'failed' = isCleanDone ? 'ok' : 'failed';
         const line = await deps.ledger.settleAttempt(reservation, {
           status: ledgerStatus,
-          name: `${deps.node}.complete`,
+          name: deps.operationName ?? `${deps.node}.complete`,
           tokens: partial.tokens,
           costCNY: partial.costCNY,
           ...(partial.inputTokens !== undefined ? { inputTokens: partial.inputTokens } : {}),

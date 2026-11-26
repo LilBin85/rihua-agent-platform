@@ -32,18 +32,19 @@ describe('LLM 节点骨架：校验、纠错重试与记账（架构 §9.3、R-B
     fs.rmSync(rootDir, { recursive: true, force: true });
   });
 
-  function createEnv(): { clock: Clock; blackboard: Blackboard; ledger: Ledger } {
+  function createEnv(budgets = NODE_BUDGETS): { clock: Clock; blackboard: Blackboard; ledger: Ledger } {
     const clock = fakeClock();
     const blackboard = Blackboard.open(rootDir, 'task-1', RIHUA_LAYOUT, clock);
     blackboard.initState('task-1');
-    return { clock, blackboard, ledger: new Ledger(blackboard, clock, NODE_BUDGETS) };
+    return { clock, blackboard, ledger: new Ledger(blackboard, clock, budgets) };
   }
 
   function run(
     provider: ReturnType<typeof createScriptedProvider>,
     tier: 'strong' | 'cheap' = 'strong',
+    budgets = NODE_BUDGETS,
   ): Promise<NodeOutput<TestData>> {
-    const env = createEnv();
+    const env = createEnv(budgets);
     return runLlmNode<TestData>({
       node: 'plan',
       provider,
@@ -64,13 +65,20 @@ describe('LLM 节点骨架：校验、纠错重试与记账（架构 §9.3、R-B
     expect(output.data).toEqual({ topic: '洗衣凝珠', count: 3 });
     expect(provider.calls).toBe(1);
 
-    const ledger = Blackboard.open(rootDir, 'task-1', RIHUA_LAYOUT, fakeClock()).readLedgerLines();
+    const board = Blackboard.open(rootDir, 'task-1', RIHUA_LAYOUT, fakeClock());
+    const ledger = board.readLedgerLines();
     expect(ledger).toHaveLength(1);
     expect(ledger[0]?.node).toBe('plan');
     expect(ledger[0]?.type).toBe('llm');
     expect(ledger[0]?.status).toBe('ok');
     expect(ledger[0]?.tokens).toBeGreaterThan(0);
+    expect(ledger[0]?.attemptId).toBeDefined();
+    expect(ledger[0]?.budgetTokens).toBeGreaterThan(0);
     expect(output.usage.tokens).toBeGreaterThan(0);
+
+    const journal = board.readRequestJournalEntries();
+    expect(journal.map((entry) => entry.state)).toEqual(['reserved', 'dispatching', 'settled']);
+    expect(journal.every((entry) => entry.attemptId === ledger[0]?.attemptId)).toBe(true);
   });
 
   it('非法输出：把校验错误带回给模型，第二次通过', async () => {
@@ -127,7 +135,10 @@ describe('LLM 节点骨架：校验、纠错重试与记账（架构 §9.3、R-B
 
   it('provider 抛错：退避重试 3 次后降级返回（不再上抛），每次调用留一行 failed 审计', async () => {
     const provider = createScriptedProvider(() => new Error('网络不可用'));
-    const output = await run(provider);
+    const output = await run(provider, 'strong', {
+      ...NODE_BUDGETS,
+      plan: { ...NODE_BUDGETS.plan, llmCalls: 4 },
+    });
 
     // M2-8：断网不再抛裸异常，而是退避重试后返回 degraded + 缺口（R-ERR-04）
     expect(output.status).toBe('degraded');
@@ -138,5 +149,67 @@ describe('LLM 节点骨架：校验、纠错重试与记账（架构 §9.3、R-B
     expect(ledger).toHaveLength(4); // 账本行数 == 调用次数
     expect(ledger.every((line) => line.status === 'failed')).toBe(true);
     expect(ledger.every((line) => line.tokens === 0)).toBe(true);
+  });
+
+  it('默认 NODE_BUDGETS.plan（llmCalls=3）下连续断网：第 4 次尝试被 BudgetExceededError 拦截（provider.calls === 3）', async () => {
+    const provider = createScriptedProvider(() => new Error('网络不可用'));
+    const output = await run(provider);
+
+    expect(output.status).toBe('degraded');
+    expect(provider.calls).toBe(3);
+    expect(output.gaps?.some((gap) => gap.includes('预算耗尽（llmCalls，上限 3）'))).toBe(true);
+
+    const board = Blackboard.open(rootDir, 'task-1', RIHUA_LAYOUT, fakeClock());
+    const ledger = board.readLedgerLines();
+    expect(ledger).toHaveLength(3);
+    expect(ledger.every((line) => line.status === 'failed')).toBe(true);
+    expect(ledger.every((line) => line.attemptId !== undefined && (line.budgetTokens ?? 0) > 0)).toBe(true);
+    expect(board.readRequestJournalEntries().filter((entry) => entry.state === 'settled')).toHaveLength(3);
+  });
+
+  it('80% 预算预警降档后：即使前 2 次 Schema 校验失败，第 3 次仍禁止升回 strong（tier 序列 cheap → cheap → cheap）', async () => {
+    const clock = fakeClock();
+    const blackboard = Blackboard.open(rootDir, 'task-warning-lock', RIHUA_LAYOUT, clock);
+    blackboard.initState('task-warning-lock');
+    const budgets = {
+      ...NODE_BUDGETS,
+      plan: { ...NODE_BUDGETS.plan, llmCalls: 10 },
+    };
+    const ledger = new Ledger(blackboard, clock, budgets);
+    const seedRes = ledger.reserve({
+      node: 'plan',
+      type: 'llm',
+      name: 'plan.seed',
+      tokens: 0,
+      costCNY: 0,
+    });
+    // 预置 48,000 / 60,000 = 80% warning 水位
+    ledger.commit(seedRes, { tokens: 48_000, costCNY: 0.01 });
+
+    const provider = createScriptedProvider((call) => (call === 3 ? VALID : INVALID));
+    const output = await runLlmNode<TestData>({
+      node: 'plan',
+      provider,
+      ledger,
+      clock,
+      tier: 'strong',
+      system: '你是测试节点。',
+      prompt: '调研命题：洗衣凝珠',
+      schema: TestSchema,
+    });
+
+    expect(output.status).toBe('degraded');
+    expect(output.data).toEqual({ topic: '洗衣凝珠', count: 3 });
+    expect(output.gaps?.some((gap) => gap.includes('模型降档'))).toBe(true);
+    expect(provider.requests.map((request) => request.tier)).toEqual([
+      'cheap',
+      'cheap',
+      'cheap',
+    ]);
+
+    const lines = blackboard.readLedgerLines().filter((line) => line.name !== 'plan.seed');
+    expect(lines).toHaveLength(3);
+    expect(lines.every((line) => line.attemptId !== undefined && (line.budgetTokens ?? 0) > 0)).toBe(true);
+    expect(blackboard.readRequestJournalEntries().length).toBe(9);
   });
 });

@@ -14,6 +14,7 @@ import type {
   AgentRuntimeBinding,
   HarnessRuntimeBinding,
   ModelTier,
+  NodeName,
   ScoutChatRequest,
   ScoutCompletion,
   ScoutProvider,
@@ -248,8 +249,16 @@ export function createZhipuProvider(config: ZhipuConfig): ScoutProvider {
     agentRuntime(tier: ModelTier): AgentRuntimeBinding {
       return { model: modelOf(tier), streamFn: streamFor(tier) };
     },
-    createHarnessRuntime(): Promise<HarnessRuntimeBinding> {
-      return createZhipuHarnessRuntime(config);
+    createHarnessRuntime(context?: {
+      readonly node?: NodeName;
+      readonly isBudgetWarning?: () => boolean;
+    }): Promise<HarnessRuntimeBinding> {
+      return createZhipuHarnessRuntime({
+        ...config,
+        ...(context?.isBudgetWarning !== undefined
+          ? { isBudgetWarning: context.isBudgetWarning }
+          : {}),
+      });
     },
     async chat(request: ScoutChatRequest): Promise<ScoutCompletion> {
       const tier = TIER_CONFIG[request.tier];
