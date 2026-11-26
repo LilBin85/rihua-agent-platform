@@ -13,7 +13,8 @@
 | 任务包 | M7-3：rihua Scout 迁移到 Pi AgentSession |
 | 前置基线 | `main` @ `f91f4f7694519bdc45694b3101d8457a805735fe` |
 | 工作分支 | `main`（用户 2026-11-26 批准不建临时分支、直接提交） |
-| 实施提交 | 见 §6 提交记录 |
+| 实施提交 | `cfeb2ef`（`feat(m7-3): migrate rihua Scout to Pi AgentSession`） |
+| 提交后 main HEAD | 以 `git rev-parse HEAD` 为准（本记录回填提交见 §5） |
 | 白名单扩包 | 用户批准：`AGENTS.md`、`CODING-DISCIPLINE.md` 仅做 M7 状态同步（v2.3） |
 
 实现前四个白名单文件 SHA-256：
@@ -80,6 +81,6 @@
 
 | 顺序 | 提交 | 内容 |
 |---|---|---|
-| 1 | `feat(m7-3): migrate rihua Scout to Pi AgentSession` | 4 个代码/测试文件 + 本交付记录 + `AGENTS.md` / `CODING-DISCIPLINE.md` 状态同步 |
+| 1 | `cfeb2ef` `feat(m7-3): migrate rihua Scout to Pi AgentSession` | 4 个代码/测试文件 + 本交付记录 + `AGENTS.md` / `CODING-DISCIPLINE.md` 状态同步 |
 | 2 | `docs(m7-3): record delivery commit metadata` | 回填本表提交 SHA 与最终工作区核对 |
 
