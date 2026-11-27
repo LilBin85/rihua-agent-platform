@@ -50,7 +50,7 @@ import { BudgetExceededError, Ledger, type AttemptReservation } from './core/led
 import { loadZhipuConfig } from './core/llm-provider.js';
 import type { PipelineLayout } from './core/pipeline.js';
 import type { HarnessRuntimeBinding, ModelTier, NodeName } from './core/types.js';
-import { createDwToolset } from './index.js';
+import { createDwToolset, loadLocalEnv } from './index.js';
 import { DwDataSource, type DwOptions } from './mcp/dw/data-source.js';
 import { listReviews } from './mcp/rihua-data/data-source.js';
 import { QUERY_AGENT_SYSTEM_PROMPT } from './pipelines/chatbi/constants.js';
@@ -273,6 +273,9 @@ async function createBinding(
       responder: () => TUI_DRY_RUN_REPLY,
     });
   }
+  // 与 pnpm dev / chatbi 同一口径：真实模式先读本地 .env（process.loadEnvFile 不覆盖已存在的变量，
+  // 因此 shell 里显式设置的 ZHIPU_* 与测试桩仍然优先）。
+  loadLocalEnv();
   return await createZhipuHarnessRuntime(loadZhipuConfig(process.env));
 }
 

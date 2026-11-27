@@ -162,8 +162,8 @@ function createDwToolset(dataSource: DwDataSource): ChatbiToolset {  const guard
   };
 }
 
-/** 本地 .env 只在存在时加载；键值由 Node 读进 process.env，不经过仓库（R-ENV-03）。 */
-function loadLocalEnv(): void {
+/** 本地 .env 只在存在时加载；键值由 Node 读进 process.env，不经过仓库（R-ENV-03）。TUI 入口复用同一口径。 */
+export function loadLocalEnv(): void {
   const envPath = path.resolve(process.cwd(), '.env');
   if (fs.existsSync(envPath)) {
     process.loadEnvFile(envPath);

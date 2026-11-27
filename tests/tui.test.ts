@@ -454,6 +454,33 @@ describe('M7-7c TUI（Pi InteractiveMode / runPrintMode 宿主）', () => {
     }
   }, 60_000);
 
+  it('real 模式自动加载本地 .env（不要求 shell 里先导出变量）', async () => {
+    const envDir = fs.mkdtempSync(path.join(tmpDir, 'envdir-'));
+    fs.writeFileSync(
+      path.join(envDir, '.env'),
+      'ZHIPU_API_KEY=from-dotenv\nZHIPU_BASE_URL=http://127.0.0.1:9/v4\n',
+      'utf8',
+    );
+    const originalCwd = process.cwd();
+    // loadLocalEnv 解析 <cwd>/.env；这里临时切到带 .env 的目录，并由 stubEnv(name, undefined) 先清空变量，
+    // 使 .env 成为唯一来源（process.loadEnvFile 不覆盖已存在的变量，故 shell/stub 优先）。
+    vi.stubEnv('ZHIPU_API_KEY', undefined);
+    vi.stubEnv('ZHIPU_BASE_URL', undefined);
+    process.chdir(envDir);
+    try {
+      const runtime = await openRuntime({
+        profile: 'rihua',
+        taskId: 'tui-dotenv',
+        rootDir: envDir,
+        dryRun: false,
+      });
+      expect(runtime.host.session.model?.provider).toBe('harness');
+      expect(runtime.host.session.model?.id).toBe('cheap');
+    } finally {
+      process.chdir(originalCwd);
+    }
+  }, 60_000);
+
   it('M7-10 前压缩被双重关闭（自动压缩关 + session_before_compact 取消）', async () => {
     const { binding } = await createScriptedBinding(() =>
       assistantMessage([{ type: 'text', text: 'ok' }]),
