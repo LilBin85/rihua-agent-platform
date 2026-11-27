@@ -5,7 +5,7 @@
 
 | 项 | 内容 |
 |---|---|
-| 文档状态 | v2.13（M6 已通过；2026-11-25 新增 M7 阶段并完成 M7-0 签字；2026-11-26 完成 M7-1…M7-5 签字通过；2026-11-27 完成 M7-6/M7-7a/M7-7b 签字与设置文件契约层 contracts/ 验收（ADR 0013）；M7-7c…M7-10 未开工） |
+| 文档状态 | v2.14（M6 已通过；2026-11-25 新增 M7 阶段并完成 M7-0 签字；2026-11-26 完成 M7-1…M7-5 签字通过；2026-11-27 完成 M7-6/M7-7a/M7-7b 签字与设置文件契约层 contracts/ 验收（ADR 0013）；M7-7c TUI 已交付待签字（ADR 0014）；M7-8…M7-10 未开工） |
 | 适用范围 | 全仓库、全阶段（M1–M7）；脚手架落地后回填附录 B |
 | 上位文档 | `docs/platform-blueprint.md`（平台级）、`docs/rihua-agent-architecture.md`（应用一） |
 | 规则编号 | `R-<域>-<序号>`；域：ENV/FLOW/LAY/TYP/NOD/BUD/ERR/OBS/TST/DAT/DOC/EXC/SIM/CHG |
@@ -275,8 +275,8 @@
 
 ---
 
-### M7 — Pi SDK 生态迁移（M7-0…M7-7b 已签字通过，M7-7c…M7-10 未开工）
-> **状态：M7-0（2026-11-25）、M7-1…M7-5（2026-11-26）、M7-6 Pi trace + 面板双事实源与 M7-7a rihua Skills→SKILL.md（均 2026-11-27）已签字通过；M7-7b Codemode + MCP Extension（codemode 曝光）已签字通过（2026-11-27）；M7-7c…M7-10 未开工。** M7-2…M7-6 证据分别见 [docs/M7-2-delivery-record.md](docs/M7-2-delivery-record.md)、[docs/M7-3-delivery-record.md](docs/M7-3-delivery-record.md)、[docs/M7-4-delivery-record.md](docs/M7-4-delivery-record.md)、[docs/M7-5-delivery-record.md](docs/M7-5-delivery-record.md) 与 [docs/M7-6-delivery-record.md](docs/M7-6-delivery-record.md)，M7-7a/7b 见 [docs/M7-7a-delivery-record.md](docs/M7-7a-delivery-record.md) 与 [docs/M7-7b-delivery-record.md](docs/M7-7b-delivery-record.md)；治理依据见 [docs/adr/0010-m7-phase-governance.md](docs/adr/0010-m7-phase-governance.md)，M7-7 包序与 7b 落地口径见 [ADR 0011](docs/adr/0011-m7-7-resequence-and-skill-injection.md)、[ADR 0012](docs/adr/0012-m7-7b-codemode-mcp.md)，分包见迁移计划 §8。
+### M7 — Pi SDK 生态迁移（M7-0…M7-7b 已签字通过，M7-7c 已交付待签字，M7-8…M7-10 未开工）
+> **状态：M7-0（2026-11-25）、M7-1…M7-5（2026-11-26）、M7-6 Pi trace + 面板双事实源与 M7-7a rihua Skills→SKILL.md（均 2026-11-27）已签字通过；M7-7b Codemode + MCP Extension（codemode 曝光）已签字通过（2026-11-27）；M7-7c TUI（`pnpm tui --profile chatbi|rihua`，Pi `InteractiveMode`/`runPrintMode` 宿主）已交付、待门禁签字（2026-11-27）；M7-8…M7-10 未开工。** M7-2…M7-6 证据分别见 [docs/M7-2-delivery-record.md](docs/M7-2-delivery-record.md)、[docs/M7-3-delivery-record.md](docs/M7-3-delivery-record.md)、[docs/M7-4-delivery-record.md](docs/M7-4-delivery-record.md)、[docs/M7-5-delivery-record.md](docs/M7-5-delivery-record.md) 与 [docs/M7-6-delivery-record.md](docs/M7-6-delivery-record.md)，M7-7a/7b/7c 见 [docs/M7-7a-delivery-record.md](docs/M7-7a-delivery-record.md)、[docs/M7-7b-delivery-record.md](docs/M7-7b-delivery-record.md) 与 [docs/M7-7c-delivery-record.md](docs/M7-7c-delivery-record.md)；治理依据见 [docs/adr/0010-m7-phase-governance.md](docs/adr/0010-m7-phase-governance.md)，M7-7 包序与 7b/7c 落地口径见 [ADR 0011](docs/adr/0011-m7-7-resequence-and-skill-injection.md)、[ADR 0012](docs/adr/0012-m7-7b-codemode-mcp.md)、[ADR 0014](docs/adr/0014-tui-profiles-and-budget.md)，分包见迁移计划 §8。
 - [ ] M7-0…M7-5（2026-11-26）、M7-6/M7-7a/M7-7b（2026-11-27）已签字通过；M7-7b 的 Windows/批量/只读阻断/预算/脱敏 12 项矩阵见交付记录 §4，设置文件契约层维护包（ADR 0013）同轮验收；M7-7c（TUI）与 M7-8…M7-10 按 ADR 0011/0012 逐包签字；M7-9 可与不依赖 compaction 的包并行但不绕过包验收或 M7 总门禁；M7-10 仅在 M7-9 签字通过后开工。
 ## 13. 破例流程
 
@@ -330,7 +330,7 @@
 | R-CHG-03 | 每个阶段门禁时做一次"纪律 vs 仓库现状"对齐，漂移项按第 13 章登记 | 防止纪律腐化成装饰 | 门禁清单末项是否含对齐动作 |
 | R-CHG-04 | 主册超过 400 行时拆分：共性纪律留主册，评测/面板/记忆分册在 `docs/discipline/` | 单文件超过一屏半即不可读 | `(Get-Content CODING-DISCIPLINE.md).Count` ≤ 400（当前 400 行） |
 
-> 变更记录：2026-11-23 / 用户批准 / v2.0 完成 M6 与纪律分册拆分；2026-11-25 / 用户治理裁决与签字 / v2.1 新增 M7 阶段（ADR 0010）并完成 M7-0 签字；2026-11-26 / 用户签字 / 完成 M7-1 Plan vertical slice 与请求预算恢复验收，当时 M7-2…M7-10 未开工；2026-11-26 / 用户确认 / v2.2 同步 M7-2 ChatBI Query AgentSession 已完成并合入 main，M7-3…M7-10 未开工；2026-11-26 / 用户签字通过 M7-3 并批准 M7-4 扩包 / v2.4 同步 M7-3 签字通过与 M7-4 Structured turns + VirtualModel + 意图路由账本统一实现完成，M7-5…M7-10 未开工；2026-11-26 / 用户签字通过 M7-4 / v2.5 同步 M7-4 签字通过与 M7-5 SessionManager 迁移实现完成（待签字），M7-6…M7-10 未开工；2026-11-26 / 用户签字通过 M7-5 / v2.6 同步 M7-5 签字通过，M7-6…M7-10 未开工；2026-11-27 / M7-6 交付 / v2.7 同步 M7-6 Pi trace 与面板双事实源实现完成（待签字），M7-7a…M7-10 未开工；2026-11-27 / 用户签字通过 M7-6 / v2.8 同步 M7-6 签字通过，M7-7a…M7-10 未开工；2026-11-27 / M7-7a 交付 / v2.9 同步 M7-7a Skills→SKILL.md 实现完成（待签字）与 ADR 0011 包序修订（MCP 顺延 7b），M7-7b…M7-10 未开工；2026-11-27 / 用户签字通过 M7-7a / v2.10 同步 M7-7a 签字通过，M7-7b…M7-10 未开工；2026-11-27 / M7-7b 交付 / v2.11 同步 M7-7b Codemode + MCP Extension（codemode 曝光）实现完成（待签字）与 ADR 0012 落地口径，M7-7c…M7-10 未开工；2026-11-27 / 维护包交付 / v2.12 新增设置文件契约层 contracts/（ADR 0013），面板/运行时/skills 共用同一份 agent-settings 契约，不占 M7 编号、不改 M7-7b 待签字状态；2026-11-27 / 用户签字通过 M7-7b 并同轮验收契约层维护包 / v2.13 同步 M7-7b 签字通过、M7-7c…M7-10 未开工，并按该验收把裁决 #15 的 R-LAY-09 白名单描述同步为「`core/` 与 `contracts/`」（与 docs/discipline/panel.md 一致）。
+> 变更记录：2026-11-23 / 用户批准 / v2.0 完成 M6 与纪律分册拆分；2026-11-25 / 用户治理裁决与签字 / v2.1 新增 M7 阶段（ADR 0010）并完成 M7-0 签字；2026-11-26 / 用户签字 / 完成 M7-1 Plan vertical slice 与请求预算恢复验收，当时 M7-2…M7-10 未开工；2026-11-26 / 用户确认 / v2.2 同步 M7-2 ChatBI Query AgentSession 已完成并合入 main，M7-3…M7-10 未开工；2026-11-26 / 用户签字通过 M7-3 并批准 M7-4 扩包 / v2.4 同步 M7-3 签字通过与 M7-4 Structured turns + VirtualModel + 意图路由账本统一实现完成，M7-5…M7-10 未开工；2026-11-26 / 用户签字通过 M7-4 / v2.5 同步 M7-4 签字通过与 M7-5 SessionManager 迁移实现完成（待签字），M7-6…M7-10 未开工；2026-11-26 / 用户签字通过 M7-5 / v2.6 同步 M7-5 签字通过，M7-6…M7-10 未开工；2026-11-27 / M7-6 交付 / v2.7 同步 M7-6 Pi trace 与面板双事实源实现完成（待签字），M7-7a…M7-10 未开工；2026-11-27 / 用户签字通过 M7-6 / v2.8 同步 M7-6 签字通过，M7-7a…M7-10 未开工；2026-11-27 / M7-7a 交付 / v2.9 同步 M7-7a Skills→SKILL.md 实现完成（待签字）与 ADR 0011 包序修订（MCP 顺延 7b），M7-7b…M7-10 未开工；2026-11-27 / 用户签字通过 M7-7a / v2.10 同步 M7-7a 签字通过，M7-7b…M7-10 未开工；2026-11-27 / M7-7b 交付 / v2.11 同步 M7-7b Codemode + MCP Extension（codemode 曝光）实现完成（待签字）与 ADR 0012 落地口径，M7-7c…M7-10 未开工；2026-11-27 / 维护包交付 / v2.12 新增设置文件契约层 contracts/（ADR 0013），面板/运行时/skills 共用同一份 agent-settings 契约，不占 M7 编号、不改 M7-7b 待签字状态；2026-11-27 / 用户签字通过 M7-7b 并同轮验收契约层维护包 / v2.13 同步 M7-7b 签字通过、M7-7c…M7-10 未开工，并按该验收把裁决 #15 的 R-LAY-09 白名单描述同步为「`core/` 与 `contracts/`」（与 docs/discipline/panel.md 一致）；2026-11-27 / M7-7c 交付 / v2.14 同步 TUI（`pnpm tui --profile chatbi|rihua`，Pi `InteractiveMode`/`runPrintMode` 宿主）实现完成、待门禁签字，落地口径见 ADR 0014；附录 B 把两条 MCP 启动命令合并为一行以守住 400 行上限，M7-8…M7-10 未开工。
 ---
 
 ## 16. 简洁纪律（防过度设计与过度防御）
@@ -388,13 +388,13 @@
 | Lint | `pnpm lint` | 可用（M1-A，R-TYP-01 已落地） |
 | 跑一轮调研 | `pnpm dev --topic "<命题>"` | 可用（M1-D：真 Scout agent loop；**需本地 `.env` 配好 `ZHIPU_API_KEY`/`ZHIPU_BASE_URL`**，空命题在 CLI 层直接拒绝） |
 | 链路自检（零成本） | `pnpm dev --dry-run --topic "<命题>"` | 可用（M1-D：确定性 provider，不联网、不耗 token，用于门禁演示与回归） |
-| 启动 mcp-rihua-data | `pnpm mcp:rihua-data` | 可用（M1-C，stdio，只读） |
+| 启动 MCP server | `pnpm mcp:rihua-data`（M1-C，数据集）/ `pnpm mcp:dw`（M4，语义层三工具） | 可用，stdio 只读 |
 | 查看长期记忆 | `pnpm memory:list [--store <dir>] [--all]` | 可用（M2.5） |
 | 构建问数数仓 | `pnpm dw:build` | 可用（M4，生成 `data/dw/rihua.duckdb`，固定种子可复现） |
 | 问数（真实模型） | `pnpm chatbi --ask "<问题>"` | 可用（M4，需 `.env` 的 `ZHIPU_API_KEY`/`ZHIPU_BASE_URL`） |
 | 问数（零成本自检） | `pnpm chatbi --ask "<问题>" --dry-run` | 可用（M4，确定性规则 provider） |
-| 启动 mcp-dw | `pnpm mcp:dw` | 可用（M4，stdio，只读语义层三工具） |
 | 统一入口（自动识别意图） | `pnpm ask --input "<问题或命题>" [--session <id>] [--dry-run]` | 可用（M5.5，关键词 → 模型 → 澄清） |
 | 对话级用量统计 | `pnpm usage --task <id>` / `pnpm usage --session <id>` / `pnpm usage`（全局 + Top N） | 可用（M5.5 增补） |
+| 交互式终端 | `pnpm tui --profile chatbi\|rihua [--dry-run] [--print "<文本>"]` | 可用（M7-7c：Pi `InteractiveMode`/`runPrintMode` 宿主，产物落 `tasks/_tui-<戳>/`；`--print` 供无 TTY/脚本） |
 
 > 评测命令详见 [docs/discipline/evaluation.md](docs/discipline/evaluation.md)；面板命令详见 [docs/discipline/panel.md](docs/discipline/panel.md)。
