@@ -1,11 +1,12 @@
 # M7-7a 交付记录：rihua Skills 迁移到 SKILL.md + Pi Skill loader
 
-> 状态：已实现，**待验收签字**。实现与本地自动化验收已完成；未调用真实模型、远端 API、`eval:*`；smoke 使用 `--dry-run` 并已清理临时任务/会话目录。最终合并 `main` 的提交以 `git rev-parse HEAD` 为准。
+> 状态：已签字通过（2026-11-27）。实现与本地自动化验收已完成；未调用真实模型、远端 API、`eval:*`；smoke 使用 `--dry-run` 并已清理临时任务/会话目录。最终合并 `main` 的提交以 `git rev-parse HEAD` 为准。
 > 本包范围经 ADR 0011 裁决收窄：**只做 Skills**；MCP Extension 顺延 M7-7b（与 Codemode/Tool Search 同包）。
 
 ## 1. 基线与范围
 
 - 前置基线：`main` @ `1a0e333990f020582985c88a004e421e8f647cdc`（`1a0e333`，M7-6 签字同步提交，干净工作树）。
+- 门禁签字：用户已于 2026-11-27 在会话内确认签字通过 M7-7a（本记录为其交付证据）。
 - 线性工作分支：`m7-7a-skills`（从 `1a0e333` 建出，未创建 worktree）。
 - 治理前置：M7-6 已签字；本包按 `CODING-DISCIPLINE.md` §1.1 四段式、§16 简洁纪律与三条红线执行；包序与注入形态依据 [ADR 0011](adr/0011-m7-7-resequence-and-skill-injection.md)，分包依据 `docs/agh-pi-sdk-refactor-plan.md` §5.4/§8.6。
 - Pi SDK 锁定 `1.5.2`；未新增/升级依赖，未改 `package.json` / `pnpm-lock.yaml`。
@@ -121,8 +122,8 @@ CLEANED { taskExists: false, sessionExists: false }
 |---|---|---|---|
 | 1 | `m7-7a-skills` C1 | `3155294813c22aee6ccedf912773060f18e8c240` | `feat(m7-7a): load rihua skills from SKILL.md via pi skill loader`（11 文件，+273/−177） |
 | 2 | `m7-7a-skills` C2 | `e65f608dbddb76b27d300fc44f1bd82e3916a8c6` | `docs(m7-7a): archive delivery record and resequence mcp to m7-7b`（5 文件） |
-| 3 | `main` | 快进合并 `m7-7a-skills`（本提交，合并基准 `e65f608`） | 回填交付提交元数据（未 push） |
-| 4 | `main` | 签字状态同步提交 | 由验收人签字后单独提交（`docs(m7-7a): record gate signature`），届时纪律升 v2.9 状态为"已签字通过" |
+| 3 | `main` | `31bf3fe47f7533dc615d41398bd01b0e4bc53537` | 快进合并 `m7-7a-skills`（合并基准 `e65f608`）并回填交付提交元数据（未 push） |
+| 4 | `main` | 签字状态同步提交（本提交，`docs(m7-7a): record gate signature`） | 记录 2026-11-27 用户签字通过 M7-7a；纪律 v2.10（未 push） |
 
 ## 6. 遗留与下一步
 
