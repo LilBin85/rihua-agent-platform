@@ -1,6 +1,6 @@
 # M7-7c 交付记录：TUI（Pi `InteractiveMode` / `runPrintMode` 宿主）
 
-> 状态：**已交付、待门禁签字（2026-11-27）**。实现与本地自动化验收完成；未调用真实模型、无出网、未跑 `eval:*`；smoke 使用 `--dry-run` 并已清理临时任务目录。签字前按验收人实机复现返修了一项：真实模式自动加载本地 `.env`（见 §2(5)）。
+> 状态：**已签字通过（2026-11-27）**。实现与本地自动化验收完成；未调用真实模型、无出网、未跑 `eval:*`；smoke 使用 `--dry-run` 并已清理临时任务目录。签字前按验收人实机复现返修了两项：真实模式自动加载本地 `.env`（见 §2(5)）、全仓 `vitest.config.ts` 显式超时（见 §3）。
 > 落地口径见 [ADR 0014](adr/0014-tui-profiles-and-budget.md)；本包不依赖未完成的面板/session 迁移。
 
 ## 1. 基线与范围
@@ -160,6 +160,12 @@ pnpm tui --profile chatbi          # 提一个问题，作答中按 Esc，再 /q
 | 6 | `main` | `4dd72cf` | `fix(m7-7c): load local .env for real-mode tui`（签字前返修：`src/index.ts` export + `src/tui.ts` 调 `loadLocalEnv` + 第 9 例回归，见 §2(5)） |
 | 7 | `main` | `4136ec6` | `docs(m7-7c): record dotenv fix`（本记录 §2(5)/§4/用例表/白名单同步） |
 | 8 | `main` | `f44119c` | `chore(test): set explicit vitest timeouts` + 记录（附随维护：`vitest.config.ts` + 本记录 §3/§4/白名单/提交表，与 flake 收口同轮） |
+| 9 | `main` | `4ed7ae3` | `docs(m7-7c): record gate signature`（状态转签字通过 + §6.1 复跑门禁 + 四份状态文档同步；无代码变更） |
+
+## 6.1 签字时复跑门禁（2026-11-27）
+
+验收人在会话内确认签字后，同轮复跑：`pnpm typecheck` / `pnpm lint` / `pnpm panel:build` 退出码均 `0`；`pnpm test` = `Test Files 59 passed (59)`、`Tests 477 passed (477)`；`git diff --check` 干净；`(Get-Content CODING-DISCIPLINE.md).Count` = `400`。签字提交只改 `docs/**`、`AGENTS.md`、`CODING-DISCIPLINE.md`，无代码变更（`git diff --name-only f44119c -- src/ tests/ vitest.config.ts package.json` 为空）。
+
 ## 7. 遗留与下一步
 
 - 门禁签字后进入 **M7-8 全量回归**（旧 turns fixture、新 SessionManager 会话、events+trace、dry-run 隔离评测、panel/usage 全回归）。
