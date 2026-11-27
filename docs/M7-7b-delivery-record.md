@@ -138,12 +138,12 @@ CLEANED TASK=False SESSION=False
 
 ## 6. 提交记录
 
-| 顺序 | 提交 | 说明 |
-|---|---|---|
-| 1 | `m7-7b-codemode-mcp` C1 | `feat(m7-7b): add codemode batch execution and pi mcp extension for scout`（S0 门禁 + S1 模块 + S2 接线与测试，10 文件） |
-| 2 | `m7-7b-codemode-mcp` C2 | `docs(m7-7b): record codemode and mcp delivery`（ADR 0012 + 本记录 + 状态同步，5 文件） |
-| 3 | `main` | 快进合并 `m7-7b-codemode-mcp` 并回填交付提交元数据（未 push） |
-| 4 | `main` | 签字状态同步提交（`docs(m7-7b): record gate signature`，待验收人签字后执行） |
+| 顺序 | 提交 | SHA | 说明 |
+|---|---|---|---|
+| 1 | `m7-7b-codemode-mcp` C1 | `cf3e0ed4b5c515cd8b67d69a32a37320cde499f5` | `feat(m7-7b): add codemode batch execution and pi mcp extension for scout`（S0 门禁 + S1 模块 + S2 接线与测试，9 文件，+1303/−359） |
+| 2 | `m7-7b-codemode-mcp` C2 | `e88ecefedcedaba57cb45c753c0dad11c318cd07` | `docs(m7-7b): record codemode and mcp delivery`（ADR 0012 + 本记录 + 状态同步，4 文件） |
+| 3 | `main` | `e88ecef` | 快进合并 `m7-7b-codemode-mcp`（合并基准 `7f54eb8`）并回填交付提交元数据（未 push） |
+| 4 | `main` | 待验收人签字后执行 | 签字状态同步提交（`docs(m7-7b): record gate signature`） |
 
 > 代码与文档分两次提交：C1 单独即可通过 `pnpm typecheck/lint/test`，C2 只动文档与状态行。
 
