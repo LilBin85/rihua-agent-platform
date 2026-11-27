@@ -10,8 +10,18 @@ import {
   readTaskSessions,
   readTaskSnapshot,
 } from '../src/core/inspect.js';
+import { Ledger } from '../src/core/ledger.js';
+import { createDeterministicHarnessRuntime } from '../src/core/harness/model-runtime.js';
+import { runHarnessStructuredTurn } from '../src/core/harness/structured-turn.js';
+import { buildRuntimeTimeline } from '../src/panel/ui/story.js';
 import { RIHUA_LAYOUT, NODE_BUDGETS } from '../src/pipelines/rihua/constants.js';
+import { createScoutNode } from '../src/pipelines/rihua/nodes/scout.js';
+import { createRihuaMcpExtension } from '../src/mcp/client-manager.js';
+import { taskUsage } from '../src/usage.js';
+import { createAssistantMessageEventStream, type AssistantMessage, type JsonObject, type ToolCall } from '@earendil-works/pi-ai';
+import { z } from 'zod';
 import { fakeClock } from './helpers/clock.js';
+import { FakeMcpTransport } from './helpers/fake-mcp-transport.js';
 
 /** 观测读模型（M5-1）：只读、坏行不炸页、路径穿越拒绝、预算余量可算。 */
 
@@ -368,5 +378,203 @@ describe('任务观测读模型（core/inspect）', () => {
     } finally {
       spy.mockRestore();
     }
+  });
+
+  it('M7-8：真实 Scout Codemode 落盘经 inspect 与 buildRuntimeTimeline 保留嵌套深度', async () => {
+    const clock = fakeClock();
+    const state = blackboard.initState('task-1', { pipeline: 'rihua' });
+    blackboard.saveBudgets(NODE_BUDGETS);
+    blackboard.writeJson('plan', 'plan.json', {
+      topic: '洗衣凝珠在年轻家庭市场的产品机会',
+      scope: { category: '洗衣凝珠', region: '全国', audience: '年轻家庭' },
+      subQuestions: ['核心差评点是什么'],
+      dataSources: ['dataset'],
+      targetReviewCount: 200,
+      deliverables: ['insights'],
+    });
+    blackboard.appendEvent({
+      v: 1,
+      ts: state.startedAt,
+      name: 'state.transition',
+      taskId: 'task-1',
+      from: 'PLANNING',
+      to: 'COLLECTING',
+      guards: { status: true, budget: true, schema: true, wallclock: true },
+      reason: '进入采集',
+    });
+
+    const dataset = [
+      { sourceId: 'jd-2024-0001', platform: 'jd' as const, category: '洗衣凝珠', rating: 5, text: '留香持久' },
+      { sourceId: 'jd-2024-0002', platform: 'jd' as const, category: '洗衣凝珠', rating: 2, text: '外膜没化' },
+      { sourceId: 'tmall-2024-0003', platform: 'tmall' as const, category: '洗衣凝珠', rating: 1, text: '包装破损' },
+      { sourceId: 'tmall-2024-0004', platform: 'tmall' as const, category: '洗衣凝珠', rating: 3, text: '香味太浓' },
+    ];
+    const transport = new FakeMcpTransport();
+    const mcp = createRihuaMcpExtension({
+      servers: [{ name: 'fixture', type: 'stdio', command: 'unused', enabled: true }],
+      logPath: path.join(rootDir, 'mcp.log'),
+      transportFactory: () => transport,
+    });
+
+    let calls = 0;
+    const msg = (content: AssistantMessage['content'], stopReason: AssistantMessage['stopReason'] = 'toolUse'): AssistantMessage => ({
+      role: 'assistant',
+      content,
+      api: 'openai-completions',
+      provider: 'fake',
+      model: 'fake-model',
+      usage: { input: 80, output: 20, cacheRead: 0, cacheWrite: 0, totalTokens: 100, cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 } },
+      stopReason,
+      timestamp: clock.now(),
+    });
+    const tc = (id: string, name: string, args: JsonObject): ToolCall => ({ type: 'toolCall', id, name, arguments: args });
+
+    const provider = {
+      name: 'fake',
+      createHarnessRuntime: async () => createDeterministicHarnessRuntime({
+        providerId: 'inspect-codemode',
+        zeroCostModels: true,
+        responder: () => {
+          calls += 1;
+          const out =
+            calls === 1
+              ? msg([
+                  tc('call-batch', 'codemode', {
+                    code: [
+                      'const [a, b] = await Promise.all([',
+                      "  tools.list_reviews({ category: '洗衣凝珠', limit: 2, offset: 0 }),",
+                      "  tools.list_reviews({ category: '洗衣凝珠', limit: 2, offset: 2 }),",
+                      ']);',
+                      'const items = [...JSON.parse(a).items, ...JSON.parse(b).items];',
+                      'const saved = await tools.save_batch({ sourceIds: items.map((i) => i.sourceId) });',
+                      'let blocked = "";',
+                      'try { await tools.mcp__fixture__write_file({}); } catch (e) { blocked = String(e); }',
+                      'return `${saved}:${blocked}`;',
+                    ].join('\n'),
+                  }),
+                ])
+              : msg([{ type: 'text', text: '采集完成' }], 'stop');
+          const stream = createAssistantMessageEventStream();
+          queueMicrotask(() => {
+            stream.push({ type: 'start', partial: { ...out, content: [], stopReason: 'pending' } });
+            for (const [i, block] of out.content.entries()) {
+              if (block.type === 'toolCall') {
+                stream.push({ type: 'toolcall_start', contentIndex: i, partial: out });
+                stream.push({ type: 'toolcall_end', contentIndex: i, toolCall: block, partial: out });
+              } else if (block.type === 'text') {
+                stream.push({ type: 'text_start', contentIndex: i, partial: out });
+                stream.push({ type: 'text_end', contentIndex: i, content: block.text, partial: out });
+              }
+            }
+            stream.push({ type: 'done', reason: out.stopReason === 'toolUse' ? 'toolUse' : 'stop', message: out });
+            stream.end(out);
+          });
+          return stream;
+        },
+      }),
+      async chat() {
+        throw new Error('不应走 legacy chat');
+      },
+    };
+
+    const ledger = new Ledger(blackboard, clock, NODE_BUDGETS);
+    const scoutOutput = await createScoutNode({
+      provider,
+      toolset: {
+        listReviews: (input) => ({
+          items: dataset.filter((r) => r.category === input.category).slice(input.offset, input.offset + input.limit),
+          total: dataset.length,
+        }),
+      },
+      mcp: { extension: mcp.extension, gaps: mcp.gaps, serverNamespaces: mcp.serverNamespaces, resourceToolNames: [] },
+    }).run({
+      taskId: 'task-1',
+      topic: '洗衣凝珠在年轻家庭市场的产品机会',
+      round: 1,
+      blackboard,
+      ledger,
+      clock,
+    });
+    expect(scoutOutput.status).toBe('ok');
+
+    const snapshot = readTaskSnapshot(rootDir, 'task-1');
+    const sessions = readTaskSessions(rootDir, 'task-1');
+    expect(snapshot).not.toBeNull();
+    expect(snapshot?.traceSkippedLines).toBe(0);
+    expect(sessions?.every((item) => item.malformedLines === 0)).toBe(true);
+
+    const timeline = buildRuntimeTimeline(snapshot!.events, snapshot!.trace);
+    const parentCodemode = timeline.find((item) => item.kind === 'tool.end' && item.label.includes('codemode'));
+    const childToolEnds = timeline.filter(
+      (item) => item.kind === 'tool.end' && (item.label.includes('list_reviews') || item.label.includes('save_batch')),
+    );
+    const blockedChild = timeline.find(
+      (item) => item.kind === 'policy.blocked' && item.detail.includes('mcp__fixture__write_file'),
+    );
+    expect(parentCodemode?.depth).toBe(0);
+    expect(childToolEnds).toHaveLength(3);
+    expect(childToolEnds.every((item) => item.depth === 1)).toBe(true);
+    expect(blockedChild?.depth).toBe(1);
+
+    const usage = taskUsage(rootDir, 'task-1');
+    expect(usage?.toolCalls).toBe(4);
+  });
+
+  it('M7-8：structured-turn node_budget_gate 零账本拦截，inspect 与 taskUsage 口径一致', async () => {
+    const clock = fakeClock();
+    blackboard.initState('task-1', { pipeline: 'rihua' });
+    blackboard.saveBudgets(NODE_BUDGETS);
+    blackboard.appendLedgerLine({
+      ts: new Date(1).toISOString(),
+      node: 'plan',
+      type: 'llm',
+      name: 'plan.prior',
+      tokens: 0,
+      costCNY: 0,
+      latencyMs: 12,
+      status: 'failed',
+      attemptId: 'att-prior-overrun',
+      budgetTokens: 2_000,
+      usageEstimated: true,
+      estimatedCostCNY: 0.004,
+      overrun: true,
+    });
+
+    const ledger = new Ledger(blackboard, clock, NODE_BUDGETS);
+    const ledgerCountBefore = blackboard.readLedgerLines().length;
+    const requestsCountBefore = blackboard.readRequestJournalEntries().length;
+
+    const output = await runHarnessStructuredTurn({
+      node: 'plan',
+      tier: 'strong',
+      system: '你是一个规划助手。',
+      prompt: '制定研究计划',
+      schema: z.object({ ok: z.boolean() }),
+      provider: {
+        name: 'unused',
+        async chat() {
+          throw new Error('node_budget_gate 阻断前不得调用 provider');
+        },
+      },
+      blackboard,
+      ledger,
+      clock,
+    });
+
+    expect(output.status).toBe('failed');
+    expect(blackboard.readLedgerLines()).toHaveLength(ledgerCountBefore);
+    expect(blackboard.readRequestJournalEntries()).toHaveLength(requestsCountBefore);
+    expect(
+      blackboard.readTraceEntries().some((entry) => entry.kind === 'policy.blocked' && entry.code === 'node_budget_gate'),
+    ).toBe(true);
+
+    const snapshot = readTaskSnapshot(rootDir, 'task-1')!;
+    const stats = taskUsage(rootDir, 'task-1')!;
+    expect(snapshot.globalUsage.llmCalls).toBe(stats.llmCalls);
+    expect(snapshot.globalUsage.toolCalls).toBe(stats.toolCalls);
+    expect(snapshot.globalUsage.tokens).toBe(stats.totalTokens);
+    expect(snapshot.globalUsage.costCNY).toBeCloseTo(stats.costCNY);
+    expect(snapshot.globalUsage.budgetTokens).toBe(stats.budgetTokens);
+    expect(snapshot.globalUsage.usageEstimatedCalls).toBe(stats.usageEstimatedCalls);
   });
 });

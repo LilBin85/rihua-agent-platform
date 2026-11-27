@@ -264,6 +264,31 @@ describe('业务会话 Pi v3 存储（M7-5）', () => {
     expect(fs.existsSync(legacyFile(rootDir, 's1'))).toBe(true);
   });
 
+  it('旧 turns.jsonl 含坏 JSON 行与异构 sessionId 时只读过滤，懒迁移仅导入合法行且原文件字节不变', () => {
+    const file = legacyFile(rootDir, 's1');
+    fs.mkdirSync(path.dirname(file), { recursive: true });
+    const rawContent = [
+      '{"broken-json":',
+      JSON.stringify({ v: 1, sessionId: 'other-session', turn: 9, taskId: 'task-other', pipeline: 'chatbi', input: '误混入', at: 't0', summary: '误混入' }),
+      JSON.stringify({ v: 1, sessionId: 's1', turn: 1, taskId: 'task-a', pipeline: 'chatbi', input: '一', at: 't1', summary: '一' }),
+      JSON.stringify({ v: 1, sessionId: 's1', turn: 2, taskId: 'task-b', pipeline: 'rihua', input: '二', at: 't2', summary: '二' }),
+    ].join('\n') + '\n';
+    fs.writeFileSync(file, rawContent, 'utf8');
+    const legacyBefore = fs.readFileSync(file);
+
+    const readonlyTurns = readSessionTurns(rootDir, 's1');
+    expect(readonlyTurns.map((item) => item.taskId)).toEqual(['task-a', 'task-b']);
+    expect(fs.existsSync(conversationFile(rootDir, 's1'))).toBe(false);
+
+    const allocated = beginSessionTurn(rootDir, 's1', { taskId: 'task-c', pipeline: 'chatbi', input: '三' });
+    expect(allocated.turn).toBe(3);
+    expect(fs.readFileSync(file)).toEqual(legacyBefore);
+
+    const migrated = readSessionTurns(rootDir, 's1');
+    expect(migrated.map((item) => item.taskId)).toEqual(['task-a', 'task-b']);
+    expect(migrated.every((item) => item.legacySummary === true)).toBe(true);
+  });
+
   it('会话标识白名单与路径校验', () => {
     expect(isValidSessionId('s1')).toBe(true);
     expect(isValidSessionId('session-2026_11')).toBe(true);

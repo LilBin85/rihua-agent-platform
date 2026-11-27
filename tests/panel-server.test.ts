@@ -1,4 +1,5 @@
 import { spawn } from 'node:child_process';
+import crypto from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -7,10 +8,18 @@ import type http from 'node:http';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { Blackboard } from '../src/core/blackboard.js';
 import { ROUTE_LAYOUT } from '../src/core/routing.js';
-import { acquireSessionLockSync, appendSessionTurn, readSessionTurns } from '../src/core/session.js';
+import {
+  acquireSessionLockSync,
+  appendSessionTurn,
+  beginSessionTurn,
+  readSessionTurns,
+  SESSION_TURNS_FILE,
+} from '../src/core/session.js';
 import { NODE_BUDGETS, RIHUA_LAYOUT } from '../src/pipelines/rihua/constants.js';
 import { createPanelServer, startPanelServer } from '../src/panel/server.js';
 import { fakeClock } from './helpers/clock.js';
+
+const BUSINESS_SESSIONS_DIR = '_sessions';
 
 vi.mock('node:child_process', async (importOriginal) => {
   const actual = await importOriginal<typeof import('node:child_process')>();
@@ -742,5 +751,162 @@ describe('panel 后端（M5-5）', () => {
     const reservedSessions = await fetch(`${baseUrl}/api/tasks/_sessions`, { method: 'DELETE' });
     expect(reservedSessions.status).toBe(400);
     expect(fs.existsSync(path.join(rootDir, '_sessions'))).toBe(true);
+  });
+
+  it('M7-8：M7 前老任务 Fixture 全接口零回写兼容，追加 ledger 触发 SSE 推帧', async () => {
+    const legacyId = 'legacy-pre-m7';
+    const legacyDir = path.join(rootDir, legacyId);
+    fs.mkdirSync(legacyDir, { recursive: true });
+    fs.writeFileSync(
+      path.join(legacyDir, 'state.json'),
+      JSON.stringify({
+        taskId: legacyId,
+        pipeline: 'rihua',
+        state: 'DONE',
+        startedAt: '2026-11-18T00:00:00.000Z',
+        updatedAt: '2026-11-18T00:01:00.000Z',
+        checkpoints: {},
+      }),
+      'utf8',
+    );
+    fs.writeFileSync(
+      path.join(legacyDir, 'events.jsonl'),
+      `${JSON.stringify({
+        v: 1,
+        ts: '2026-11-18T00:00:01.000Z',
+        name: 'state.transition',
+        taskId: legacyId,
+        from: 'INIT',
+        to: 'DONE',
+        guards: { status: true, budget: true, schema: true, wallclock: true },
+        reason: '完成',
+      })}\n`,
+      'utf8',
+    );
+    fs.writeFileSync(
+      path.join(legacyDir, 'ledger.jsonl'),
+      `${JSON.stringify({
+        ts: '2026-11-18T00:00:02.000Z',
+        node: 'plan',
+        type: 'llm',
+        name: 'plan.legacy',
+        tokens: 0,
+        costCNY: 0,
+        latencyMs: 10,
+        status: 'failed',
+      })}\n`,
+      'utf8',
+    );
+
+    const hashSnapshot = () => {
+      const files = fs.readdirSync(legacyDir).sort();
+      return files.map((file) => ({
+        file,
+        sha256: crypto.createHash('sha256').update(fs.readFileSync(path.join(legacyDir, file))).digest('hex'),
+      }));
+    };
+    const before = hashSnapshot();
+
+    const listRes = await fetch(`${baseUrl}/api/tasks`);
+    expect(listRes.status).toBe(200);
+    expect(((await listRes.json()) as { tasks: { taskId: string }[] }).tasks.some((t) => t.taskId === legacyId)).toBe(true);
+
+    const snapRes = await fetch(`${baseUrl}/api/tasks/${legacyId}`);
+    expect(snapRes.status).toBe(200);
+    const snap = (await snapRes.json()) as { trace: unknown[]; globalUsage: { budgetTokens: number } };
+    expect(snap.trace).toEqual([]);
+    expect(snap.globalUsage.budgetTokens).toBe(0);
+
+    const sessRes = await fetch(`${baseUrl}/api/tasks/${legacyId}/sessions`);
+    expect(sessRes.status).toBe(200);
+    expect(await sessRes.json()).toEqual({ taskId: legacyId, sessions: [] });
+
+    const controller = new AbortController();
+    const sse = await fetch(`${baseUrl}/api/tasks/${legacyId}/stream`, { signal: controller.signal });
+    const reader = sse.body!.getReader();
+    const decoder = new TextDecoder();
+    const firstFrame = decoder.decode((await reader.read()).value);
+    expect(firstFrame).toContain(legacyId);
+    expect(hashSnapshot()).toEqual(before);
+
+    // 追加 ledger.jsonl 应触发 changeToken 推送新帧
+    fs.appendFileSync(
+      path.join(legacyDir, 'ledger.jsonl'),
+      `${JSON.stringify({
+        ts: '2026-11-18T00:00:03.000Z',
+        node: 'plan',
+        type: 'llm',
+        name: 'plan.followup',
+        tokens: 250,
+        costCNY: 0.001,
+        latencyMs: 5,
+        status: 'ok',
+      })}\n`,
+      'utf8',
+    );
+    let secondFrame = '';
+    for (let i = 0; i < 6 && !secondFrame.includes('250'); i += 1) {
+      const chunk = await reader.read();
+      if (chunk.done) break;
+      secondFrame += decoder.decode(chunk.value);
+    }
+    controller.abort();
+    expect(secondFrame).toContain('250');
+  });
+
+  it('M7-8：DELETE /api/conversations/:id 覆盖纯 turns、双文件删除与损坏 500 原子预检', async () => {
+    // 1. 纯 turns.jsonl + 懒迁移双文件分别清理并回退 legacy-*
+    for (const [sessionId, migrate] of [['pure-legacy', false], ['migrated-both', true]] as const) {
+      const taskId = `t-${sessionId}`;
+      const task = Blackboard.open(rootDir, taskId, RIHUA_LAYOUT, fakeClock());
+      task.saveState({ ...task.initState(taskId, { pipeline: 'rihua', sessionId }), state: 'DONE' });
+      fs.mkdirSync(path.join(rootDir, taskId, 'answer'), { recursive: true });
+      fs.writeFileSync(path.join(rootDir, taskId, 'answer', 'result.json'), '{"ok":true}\n', 'utf8');
+      const { sessionFile } = task.sessionFileFor('scout', 1, 'r1');
+      fs.writeFileSync(sessionFile, '{"role":"user"}\n', 'utf8');
+
+      const turnsPath = path.join(rootDir, BUSINESS_SESSIONS_DIR, sessionId, SESSION_TURNS_FILE);
+      fs.mkdirSync(path.dirname(turnsPath), { recursive: true });
+      fs.writeFileSync(
+        turnsPath,
+        `${JSON.stringify({ v: 1, sessionId, turn: 1, taskId, pipeline: 'rihua', input: 'x', at: 't1', summary: 'x' })}\n`,
+        'utf8',
+      );
+      if (migrate) {
+        beginSessionTurn(rootDir, sessionId, { taskId: `${taskId}-2`, pipeline: 'rihua', input: 'y' });
+      }
+
+      const res = await fetch(`${baseUrl}/api/conversations/${sessionId}`, { method: 'DELETE' });
+      expect(res.status).toBe(200);
+      expect(fs.existsSync(path.join(rootDir, BUSINESS_SESSIONS_DIR, sessionId))).toBe(false);
+      expect(fs.existsSync(path.join(rootDir, taskId, 'sessions'))).toBe(false);
+      expect(fs.existsSync(path.join(rootDir, taskId, 'answer', 'result.json'))).toBe(true);
+    }
+
+    // 2. conversation.jsonl 损坏时预检拦截返 500 且零删除
+    const brokenSession = 'broken-conv-session';
+    const brokenTask = Blackboard.open(rootDir, 't-broken-conv', RIHUA_LAYOUT, fakeClock());
+    brokenTask.saveState({ ...brokenTask.initState('t-broken-conv', { pipeline: 'rihua', sessionId: brokenSession }), state: 'DONE' });
+    const { sessionFile } = brokenTask.sessionFileFor('scout', 1, 'r1');
+    fs.writeFileSync(sessionFile, '{"role":"user"}\n', 'utf8');
+    const brokenFile = path.join(rootDir, BUSINESS_SESSIONS_DIR, brokenSession, 'conversation.jsonl');
+    fs.mkdirSync(path.dirname(brokenFile), { recursive: true });
+    fs.writeFileSync(brokenFile, '{"corrupted":\n', 'utf8');
+
+    const failRes = await fetch(`${baseUrl}/api/conversations/${brokenSession}`, { method: 'DELETE' });
+    expect(failRes.status).toBe(500);
+    expect(fs.existsSync(brokenFile)).toBe(true);
+    expect(fs.existsSync(sessionFile)).toBe(true);
+  });
+
+  it('M7-8：Panel 对 _tui-* 目录物理隔离（列表不显示，直查返 404）', async () => {
+    const tuiDir = path.join(rootDir, '_tui-20261127-abc');
+    fs.mkdirSync(tuiDir, { recursive: true });
+    fs.writeFileSync(path.join(tuiDir, 'ledger.jsonl'), '{"ts":"t","node":"query","type":"llm","name":"tui.chat","tokens":1,"costCNY":0,"latencyMs":1,"status":"ok"}\n', 'utf8');
+
+    const listBody = (await (await fetch(`${baseUrl}/api/tasks`)).json()) as { tasks: { taskId: string }[] };
+    expect(listBody.tasks.some((task) => task.taskId.startsWith('_tui-'))).toBe(false);
+    expect((await fetch(`${baseUrl}/api/tasks/_tui-20261127-abc`)).status).toBe(404);
+    expect((await fetch(`${baseUrl}/api/tasks/_tui-20261127-abc/sessions`)).status).toBe(404);
   });
 });

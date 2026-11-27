@@ -1,10 +1,20 @@
+import { spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { createAssistantMessageEventStream, type AssistantMessage, type AssistantMessageEventStream } from '@earendil-works/pi-ai';
 import { Blackboard } from '../src/core/blackboard.js';
-import { appendSessionTurn, beginSessionTurn, commitSessionTurn, readSessionPendings } from '../src/core/session.js';
+import { createDeterministicHarnessRuntime } from '../src/core/harness/model-runtime.js';
+import {
+  appendSessionTurn,
+  beginSessionTurn,
+  commitSessionTurn,
+  readSessionPendings,
+  SESSION_TURNS_FILE,
+} from '../src/core/session.js';
 import { RIHUA_LAYOUT } from '../src/pipelines/rihua/constants.js';
+import { createTuiRuntime, runTui } from '../src/tui.js';
 import {
   aggregateLines,
   globalUsage,
@@ -14,6 +24,8 @@ import {
   taskUsage,
 } from '../src/usage.js';
 import { fakeClock } from './helpers/clock.js';
+
+const BUSINESS_SESSIONS_DIR = '_sessions';
 
 /** 对话级用量统计（src/usage.ts）：输入/输出拆分、缓存命中率、跨 turn 累加、无数据不冒充 0%。 */
 
@@ -240,4 +252,146 @@ describe('用量聚合（src/usage）', () => {
     expect(rendered).toContain('¥0.0080');
     expect(rendered).toContain('预算超额（overrun）');
   });
+
+  it('M7-8：_tui-* 任务可由 taskUsage 精确分栏统计，globalUsage 自动跳过不崩溃', async () => {
+    const printCode = await runTui(
+      ['--profile', 'rihua', '--dry-run', '--print', '看看差评', '--task-id', '_tui-usage-print'],
+      { rootDir },
+    );
+    expect(printCode).toBe(0);
+    const printStats = taskUsage(rootDir, '_tui-usage-print');
+    expect(printStats).not.toBeNull();
+    expect(printStats?.llmCalls).toBeGreaterThanOrEqual(1);
+    expect(printStats?.budgetTokens).toBe(0);
+
+    // 再构造一个流式 abort 的 _tui-* 任务验证 usageEstimatedCalls 与 estimatedCostCNY
+    const binding = await createDeterministicHarnessRuntime({
+      providerId: 'tui-usage-abort',
+      zeroCostModels: true,
+      responder: ({ model, options }) => {
+        const stream: AssistantMessageEventStream = createAssistantMessageEventStream();
+        const empty: AssistantMessage = {
+          role: 'assistant',
+          content: [],
+          api: 'openai-completions',
+          provider: model.provider,
+          model: model.id,
+          usage: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, totalTokens: 0, cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 } },
+          stopReason: 'aborted',
+          timestamp: Date.now(),
+        };
+        stream.push({ type: 'start', partial: { ...empty, stopReason: 'pending' } });
+        const finish = (): void => {
+          const aborted: AssistantMessage = { ...empty, errorMessage: 'Request aborted' };
+          stream.push({ type: 'error', reason: 'aborted', error: aborted });
+          stream.end(aborted);
+        };
+        if (options?.signal?.aborted === true) finish();
+        else options?.signal?.addEventListener('abort', finish, { once: true });
+        return stream;
+      },
+    });
+    const runtime = await createTuiRuntime({
+      profile: 'rihua',
+      taskId: '_tui-usage-abort',
+      rootDir,
+      dryRun: true,
+      binding,
+    });
+    try {
+      await runtime.host.session.bindExtensions({});
+      const pending = runtime.host.session.prompt('中断请求', { expandPromptTemplates: false }).catch(() => undefined);
+      while (!runtime.blackboard.readRequestJournalEntries().some((entry) => entry.state === 'dispatching')) {
+        await new Promise((resolve) => setTimeout(resolve, 10));
+      }
+      await runtime.host.session.abort();
+      await pending;
+    } finally {
+      await runtime.host.dispose().catch(() => undefined);
+      await runtime.release().catch(() => undefined);
+    }
+
+    const abortStats = taskUsage(rootDir, '_tui-usage-abort');
+    expect(abortStats?.usageEstimatedCalls).toBe(1);
+    expect(abortStats?.budgetTokens).toBeGreaterThan(0);
+    expect(abortStats?.estimatedCostCNY).toBeGreaterThanOrEqual(0);
+
+    seedTask('normal-task', [line({ tokens: 120, costCNY: 0.01 })]);
+    const global = globalUsage(rootDir);
+    expect(global.stats.taskIds).toEqual(['normal-task']);
+  }, 30_000);
+
+  it('M7-8：旧 turns.jsonl 只读统计不迁移，懒迁移前后 sessionUsage 统计一致', () => {
+    seedTask('legacy-t1', [line({ tokens: 100, inputTokens: 80, outputTokens: 20, costCNY: 0.1 })]);
+    seedTask('legacy-t2', [line({ tokens: 200, inputTokens: 150, outputTokens: 50, costCNY: 0.2 })]);
+    const legacyFile = path.join(rootDir, BUSINESS_SESSIONS_DIR, 's-legacy', SESSION_TURNS_FILE);
+    fs.mkdirSync(path.dirname(legacyFile), { recursive: true });
+    fs.writeFileSync(
+      legacyFile,
+      [
+        JSON.stringify({ v: 1, sessionId: 's-legacy', turn: 1, taskId: 'legacy-t1', pipeline: 'chatbi', input: '一', at: 't1', summary: '一' }),
+        JSON.stringify({ v: 1, sessionId: 's-legacy', turn: 2, taskId: 'legacy-t2', pipeline: 'chatbi', input: '二', at: 't2', summary: '二' }),
+      ].join('\n') + '\n',
+      'utf8',
+    );
+
+    const before = sessionUsage(rootDir, 's-legacy');
+    expect(fs.existsSync(path.join(rootDir, BUSINESS_SESSIONS_DIR, 's-legacy', 'conversation.jsonl'))).toBe(false);
+
+    // beginSessionTurn 触发一次性迁移但不增加已提交轮次，便于对比迁移前后口径
+    beginSessionTurn(rootDir, 's-legacy', { taskId: 'legacy-t3', pipeline: 'chatbi', input: '三' });
+    const after = sessionUsage(rootDir, 's-legacy');
+    expect(after.taskIds).toEqual(before.taskIds);
+    expect(after.totalTokens).toBe(before.totalTokens);
+    expect(after.costCNY).toBeCloseTo(before.costCNY);
+  });
+
+  it('M7-8：CLI 入口覆盖全局、--task、--session（含待补摘要）、互斥报错与损坏文件报错', () => {
+    const cliRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'rihua-usage-cli-'));
+    try {
+      const cliTasks = path.join(cliRoot, 'tasks');
+      const board = Blackboard.open(cliTasks, 'cli-t1', RIHUA_LAYOUT, fakeClock());
+      board.initState('cli-t1', { pipeline: 'rihua' });
+      board.appendLedgerLine(line({ tokens: 500, inputTokens: 400, outputTokens: 100, costCNY: 0.05 }));
+      beginSessionTurn(cliTasks, 'cli-s1', { taskId: 'cli-t1', pipeline: 'rihua', input: '一' });
+      commitSessionTurn(cliTasks, 'cli-s1', { taskId: 'cli-t1', draft: { status: 'ok', summary: '完成' } });
+      beginSessionTurn(cliTasks, 'cli-s1', { taskId: 'cli-t2', pipeline: 'rihua', input: '二' });
+      commitSessionTurn(cliTasks, 'cli-s1', {
+        taskId: 'cli-t2',
+        draft: { status: 'summary_unavailable', gaps: ['缺少 insights.md'] },
+      });
+
+      const brokenConv = path.join(cliTasks, BUSINESS_SESSIONS_DIR, 'cli-broken', 'conversation.jsonl');
+      fs.mkdirSync(path.dirname(brokenConv), { recursive: true });
+      fs.writeFileSync(brokenConv, '{"broken":\n', 'utf8');
+
+      const tsxCli = path.resolve(process.cwd(), 'node_modules', 'tsx', 'dist', 'cli.mjs');
+      const usageScript = path.resolve(process.cwd(), 'src', 'usage.ts');
+      const runCli = (args: string[]) =>
+        spawnSync(process.execPath, [tsxCli, usageScript, ...args], { cwd: cliRoot, encoding: 'utf8' });
+
+      const globalRes = runCli([]);
+      expect(globalRes.status).toBe(0);
+      expect(globalRes.stdout).toContain('Top 成本任务');
+      expect(globalRes.stdout).toContain('cli-t1');
+
+      const taskRes = runCli(['--task', 'cli-t1']);
+      expect(taskRes.status).toBe(0);
+      expect(taskRes.stdout).toContain('单次问答：cli-t1');
+
+      const sessionRes = runCli(['--session', 'cli-s1']);
+      expect(sessionRes.status).toBe(0);
+      expect(sessionRes.stdout).toContain('待补摘要：1 轮（summary_unavailable）');
+
+      const conflictRes = runCli(['--task', 'cli-t1', '--session', 'cli-s1']);
+      expect(conflictRes.status).toBe(1);
+      expect(conflictRes.stderr).toContain('不能同时使用');
+
+      const brokenRes = runCli(['--session', 'cli-broken']);
+      expect(brokenRes.status).toBe(1);
+      expect(brokenRes.stderr).toContain('读取会话用量失败');
+    } finally {
+      fs.rmSync(cliRoot, { recursive: true, force: true });
+    }
+  }, 30_000);
 });
