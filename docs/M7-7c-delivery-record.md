@@ -18,13 +18,14 @@
 |---|---|---|---|---|
 | S1 | 1 | `src/tui.ts` | A | —（新建，557 行） |
 | S1 | 2 | `package.json` | M | `FA6B1A67C99ACDFE20578A9DAF53EEDB7C0308884EE7E70D16F4449743F917E8` |
-| S2 | 3 | `tests/tui.test.ts` | A | —（新建，471 行 / 8 例） |
+| S2 | 3 | `tests/tui.test.ts` | A | —（新建，498 行 / 9 例） |
 | S3 | 4 | `docs/M7-7c-delivery-record.md` | A | —（本文件） |
 | S3 | 5 | `docs/adr/0014-tui-profiles-and-budget.md` | A | —（新建） |
 | S3 | 6 | `AGENTS.md` | M | `867563AC4CE3B6246EC14976FA3333A2BA9B7C9A0940DD262F7514DE7A9FF787` |
 | S3 | 7 | `CODING-DISCIPLINE.md` | M | `9D34E498D536E6E67B9E614C40A5EAC949F325E213A9236551714D66D932BE81`（严格 400 行） |
 | S3 | 8 | `docs/agh-pi-sdk-refactor-plan.md` | M | 被 `.gitignore:15` 忽略，本地文档 |
 | S1（返修） | 9 | `src/index.ts` | M | `ACF9814A2B45D251A3DB4BC887D43F91B04A4433ED44A2EC0118AE303127B0E1`（仅 `loadLocalEnv` 注释 + 加 `export`，2 行） |
+| 附随维护 | 10 | `vitest.config.ts` | M | `CA50A0EB43780D733EA8C31C4F6A9B966FB8E8DCE52BF768EEA80D69A7A5C89B`（6 行；加 `testTimeout: 30_000` / `hookTimeout: 60_000` 与注释；不属于 M7-7c 交付范围） |
 
 ## 2. 已改
 
@@ -73,7 +74,7 @@
 
 ### 发现未改
 
-- **全仓测试里有一类 5s 默认超时的既有 flake（与本包无关，未修）**：`tests/scout.test.ts`「15 轮上限」与 `tests/rework.test.ts`「两轮返工后通过」在满负载并行时偶发 `Test timed out in 5000ms`，单独跑该文件必过。A/B 实测（同机同时段）：**在基线 `a6b618c` 上移除本包测试文件后连跑 2 次 → 1 次失败（467/468）1 次全绿**；加回本包后 4 次 → 2 绿 2 红，且红的是不同的 5s 用例。结论：这是仓库既有的边缘超时问题，不是本包引入。本包已做两件降低压力的事：8 个用例全部显式 30–60s；chatbi 语义层改为注入桩工具集（测试进程不再拉起 DuckDB 线程，本文件耗时 14s → 3.2s）。**未改那两个用例的超时配置**（不在白名单）——建议验收人另开一行的小包（给这两个 `it` 补 `, 30_000` 或全局 `testTimeout`）收口。
+- **全仓 5s 默认超时的既有 flake：已在本轮附带维护中收口（附随维护，不占 M7-7c 白名单）**。现象：`tests/scout.test.ts`「15 轮上限」与 `tests/rework.test.ts`「两轮返工后通过」在 20 路并行时偶发 `Test timed out in 5000ms`，单独跑该文件必过。定性：在基线 `a6b618c` 上移除本包测试文件后连跑 3 次仍有 1 次红 → 与本包无关，是 vitest 默认 `testTimeout: 5000` 相对本仓（DuckDB 建库约 40s、真 AgentSession 循环、Codemode WASM）过紧。修法：`vitest.config.ts` 加 `testTimeout: 30_000` / `hookTimeout: 60_000`（同一类问题一次定口径，而不是给两处 `it` 各补一个 30s；正常用例 1–2s，真挂死仍在 30s 内失败）。证据：改后连跑 3 次全绿（`477 passed`×3，见 §4）；两处原 flake 用例未改一行。
 - 交互模式启动时会打印 `Warning: fd not found` / `ripgrep not found`（离线模式下跳过下载），来自 Pi 的启动诊断，本包未处理。
 - TUI 运行不出现在面板任务列表与 `pnpm usage` 全局表（没有 `state.json`）；`pnpm usage --task _tui-<戳>` 可查单任务账本。
 - 交互式 `process.exit(0)` 跳过 `finally`：若某工具"已预扣但从未执行"，该会话目录会留一条 `reserved`。print 路径的 `finally` 已覆盖；不新增回收器（下个进程不会再打开该目录，需人工看账）。
@@ -97,9 +98,10 @@
 |---|---|
 | `pnpm typecheck` | 退出码 `0` |
 | `pnpm lint` | 退出码 `0`（首轮 2 错已修：`preserve-caught-error` 补 `cause`、`prefer-const` 改可变对象承接策略 sink） |
-| `pnpm test` | `Test Files 59 passed (59)`；`Tests 477 passed (477)`（含签字前返修新增的 `.env` 用例）。**注意**：全仓存在与基线相同的 5s 默认超时 flake（见 §3，4 次复跑 2 次全绿；单独跑涉事文件必过），本包定向 `tests/tui.test.ts` 9/9 稳定 |
+| `pnpm test` | `Test Files 59 passed (59)`；`Tests 477 passed (477)`（含签字前返修新增的 `.env` 用例）。改前的 5s 默认超时 flake 已在附随维护里收口，见下方「`pnpm test` ×3」与 §3 |
 | 定向 `pnpm test tests/tui.test.ts` | `9 passed (9)`；`3.17s` |
 | `.env` 回归守护反证 | 把 `src/tui.ts` 回退到修复前，第 9 例以同一条 `ProviderNotConfiguredError` 失败（`Tests 1 failed | 8 skipped`） |
+| `pnpm test` ×3（超时口径落地后） | `477 passed` ×3 连续全绿（改前 4 次复跑 2 次因 5s 超时红） |
 | 实机 end-to-end（无模型调用） | `pnpm tui --profile chatbi` 空 stdin 启动 10s：stderr 只有「任务目录：tasks/_tui-…」，**不再出现 provider 未配置**，DW 连接与 TUI 帧正常；已清理该临时任务目录 |
 | `pnpm panel:build` | `✓ built in 140ms`（未改 `panel/`，仅防回归） |
 | `git diff --check` | 退出码 `0` |
@@ -155,11 +157,11 @@ pnpm tui --profile chatbi          # 提一个问题，作答中按 Esc，再 /q
 | 3 | `main` | `2e94905` | 快进合并 `m7-7c-tui`（合并基准 `a6b618c`）并回填交付提交元数据（未 push） |
 | 4 | `main` | `e8f4535` | `docs(m7-7c): record delivery commit metadata` |
 | 5 | `main` | `5b2529e` | `docs(m7-7c): correct suite-flake diagnosis in delivery record`（A/B 实测修正，见 §3） |
-| 6 | `main` | 见 `git log` | `fix(m7-7c): load local .env for real-mode tui`（`src/index.ts` export + `src/tui.ts` 调 `loadLocalEnv` + 第 9 例回归） |
-| 7 | `main` | 本提交 | `docs(m7-7c): record dotenv fix`（本记录 §2(5)/§4/用例表/白名单同步） |
-
+| 6 | `main` | `4dd72cf` | `fix(m7-7c): load local .env for real-mode tui`（签字前返修：`src/index.ts` export + `src/tui.ts` 调 `loadLocalEnv` + 第 9 例回归，见 §2(5)） |
+| 7 | `main` | `4136ec6` | `docs(m7-7c): record dotenv fix`（本记录 §2(5)/§4/用例表/白名单同步） |
+| 8 | `main` | `f44119c` | `chore(test): set explicit vitest timeouts` + 记录（附随维护：`vitest.config.ts` + 本记录 §3/§4/白名单/提交表，与 flake 收口同轮） |
 ## 7. 遗留与下一步
 
 - 门禁签字后进入 **M7-8 全量回归**（旧 turns fixture、新 SessionManager 会话、events+trace、dry-run 隔离评测、panel/usage 全回归）。
 - **M7-9 纪律修订**（R-MEM-07 文本 + 版本记录）按 ADR 0010 §4 可与不依赖 compaction 的包并行，但需人工批准规则文本；**M7-10 native compaction** 只在 M7-9 签字后开工，届时 TUI 的压缩双关与 `requestedMaxOutputTokens` 需一并复看。
-- 项待验收人决定：是否把 `pnpm tui --print` 加进 `scripts/demo.ps1`（本包按"不改演示脚本"处理）。
+- 待验收人决定：是否把 `pnpm tui --print` 加进 `scripts/demo.ps1`（本包按"不改演示脚本"处理）。
