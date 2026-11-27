@@ -1,10 +1,11 @@
 # M7-6 交付记录：Pi trace.jsonl 采集、双事实源快照与面板时间线
 
-> 状态：实现与本地自动化验收已完成，待用户签字。未调用真实模型、远端 API、`eval:*`；smoke 全部使用 `--dry-run` 并已清理临时任务/会话目录。最终合并 `main` 的提交以用户签字后 `git rev-parse HEAD` 为准。
+> 状态：已签字通过（2026-11-27）。实现与本地自动化验收已完成；未调用真实模型、远端 API、`eval:*`；smoke 全部使用 `--dry-run` 并已清理临时任务/会话目录。最终合并 `main` 的提交以 `git rev-parse HEAD` 为准。
 
 ## 1. 基线与范围
 
 - 前置基线：`main` @ `f5d91b87ff9f96fa14de5f9eee122662ed27acb7`（`f5d91b8`，干净工作树）。
+- 门禁签字：用户已于 2026-11-27 在会话内确认签字通过 M7-6（本记录为其交付证据）。
 - 线性工作分支：`m7-6-trace`（从 `f5d91b8` 建出，未创建额外 worktree）。
 - 治理前置：用户已签字通过 M7-5；本包按 `CODING-DISCIPLINE.md` §1.1 四段式、§16 简洁纪律与三条红线执行；分包依据 `docs/agh-pi-sdk-refactor-plan.md` §5.2/§5.6/§8.5/§8.6。
 - Pi SDK 锁定 `1.5.2`；未新增/升级依赖，未改 `package.json` / `pnpm-lock.yaml`。
@@ -133,4 +134,5 @@ CLEANED { rihuaExists: false, chatbiExists: false, sessionExists: false }
 | 1 | `m7-6-trace` C1 | `bee451b223d074f996b4a73d2af408a59d800ea4` | `feat(m7-6): add Pi runtime trace schema, recorder and node instrumentation`（16 文件） |
 | 2 | `m7-6-trace` C2 | `5bf75d062ad227b7cdb117c6f158251e048bcdd8` | `feat(m7-6): project dual event-trace timeline and session metadata in panel`（9 文件） |
 | 3 | `m7-6-trace` C3 | `b70fcc471ef10f166ed5282bb3752fb111bd7635` | `docs(m7-6): archive delivery record and sync phase status`（3 文件） |
-| 4 | `main` | 快进合并基线 `b70fcc471ef10f166ed5282bb3752fb111bd7635`；最终 `HEAD` 以 `git rev-parse HEAD` 为准（`docs(m7-6): record delivery commit metadata`） | 快进合并 `m7-6-trace` 并回填交付提交元数据（未 push，待用户签字） |
+| 4 | `main` | 快进合并 `m7-6-trace`（`5dd5eec`，合并基准 `b70fcc4`）；最终 `HEAD` 以 `git rev-parse HEAD` 为准 | 快进合并 `m7-6-trace` 并回填交付提交元数据（未 push） |
+| 5 | `main` | 签字状态同步提交（本提交，`docs(m7-6): record gate signature`） | 记录 2026-11-27 用户签字通过 M7-6；纪律 v2.8（未 push） |
