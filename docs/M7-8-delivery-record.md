@@ -1,6 +1,6 @@
 # M7-8 交付记录：全量回归与评测运行隔离
 
-> 状态：**实现与本地自动化验收完成（待门禁签字，2026-11-27）**。全程使用 `--dry-run` 与确定性测试桩，未调用真实模型、零出网、未运行一次性探针 `evals/tmp-cache-probe.ts`；全部临时运行目录已清理，5 份 golden/标注题集与 14 份历史已签字 `evals/results/*` 文件 SHA-256 零变化。
+> 状态：**已签字通过（2026-11-27）**。实现与本地自动化验收完成；全程使用 `--dry-run` 与确定性测试桩，未调用真实模型、零出网、未运行一次性探针 `evals/tmp-cache-probe.ts`；全部临时运行目录已清理，5 份 golden/标注题集与 14 份历史已签字 `evals/results/*` 文件 SHA-256 零变化。
 
 ## 1. 基线与范围
 
@@ -122,4 +122,6 @@ MEM_DIRS_BEFORE === MEM_DIRS_AFTER（全局 tasks/_memory 零新增目录）；C
 |---|---|---|---|
 | 1 | `m7-8-regression` | `955a8f3` | `feat(m7-8): isolate eval runners by EVAL_RUN_ID and enforce typecheck`（S1：10 文件） |
 | 2 | `m7-8-regression` | `fb5c3bb` | `test(m7-8): add end-to-end session, trace, codemode, usage and panel regression tests`（S2：5 文件） |
-| 3 | `m7-8-regression` | 本提交 | `docs(m7-8): archive delivery record and sync discipline status`（S3：交付记录与状态同步） |
+| 3 | `m7-8-regression` | `482ef93` | `docs(m7-8): archive delivery record and sync discipline status`（S3：交付记录与状态同步） |
+| 4 | `main` | `482ef93` | 快进合并 `m7-8-regression`（合并基准 `d9cc5d1`），未 push |
+| 5 | `main` | 本提交 | `docs(m7-8): record gate signature`（记录 2026-11-27 用户签字通过 M7-8；纪律 v2.17，无代码变更） |
