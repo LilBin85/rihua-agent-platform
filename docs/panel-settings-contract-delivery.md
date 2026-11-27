@@ -1,6 +1,7 @@
 # 面板设置文件契约层收口 · 交付记录
 
 > **包属性**：维护包（refactor），不占 M7 编号、不作为阶段门禁依据，不回填任何 M7 签字状态。依据：本包任务包 + [ADR 0013](adr/0013-settings-contract-layer.md)。
+> **验收**：2026-11-27 用户在会话内确认验收（同轮一并确认 M7-7b 门禁签字）；仅状态同步，无代码变更。
 > **基线**：`main @ 88d3bcc`（M7-7b 交付待签字）。开工前 `git status --short --branch` 输出 `## main`（干净），`git rev-parse HEAD` 输出 `88d3bccbfffb34e1d1aadf55caa583ae14b578c7`。
 > **分支**：`refactor/settings-contract`（从上述 HEAD 拉出），`--ff-only` 合回 `main`，未 push。
 

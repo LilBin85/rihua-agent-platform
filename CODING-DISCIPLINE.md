@@ -5,7 +5,7 @@
 
 | 项 | 内容 |
 |---|---|
-| 文档状态 | v2.12（M6 已通过；2026-11-25 新增 M7 阶段并完成 M7-0 签字；2026-11-26 完成 M7-1…M7-5 签字通过；2026-11-27 完成 M7-6/M7-7a 签字与 M7-7b 交付（待签字），新增设置文件契约层 contracts/（ADR 0013）；M7-7c…M7-10 未开工） |
+| 文档状态 | v2.13（M6 已通过；2026-11-25 新增 M7 阶段并完成 M7-0 签字；2026-11-26 完成 M7-1…M7-5 签字通过；2026-11-27 完成 M7-6/M7-7a/M7-7b 签字与设置文件契约层 contracts/ 验收（ADR 0013）；M7-7c…M7-10 未开工） |
 | 适用范围 | 全仓库、全阶段（M1–M7）；脚手架落地后回填附录 B |
 | 上位文档 | `docs/platform-blueprint.md`（平台级）、`docs/rihua-agent-architecture.md`（应用一） |
 | 规则编号 | `R-<域>-<序号>`；域：ENV/FLOW/LAY/TYP/NOD/BUD/ERR/OBS/TST/DAT/DOC/EXC/SIM/CHG |
@@ -275,9 +275,9 @@
 
 ---
 
-### M7 — Pi SDK 生态迁移（M7-0…M7-7a 已签字通过，M7-7b 交付待签字，M7-7c…M7-10 未开工）
-> **状态：M7-0（2026-11-25）、M7-1…M7-5（2026-11-26）、M7-6 Pi trace + 面板双事实源与 M7-7a rihua Skills→SKILL.md（均 2026-11-27）已签字通过；M7-7b Codemode + MCP Extension（codemode 曝光）实现完成、待签字；M7-7c…M7-10 未开工。** M7-2…M7-6 证据分别见 [docs/M7-2-delivery-record.md](docs/M7-2-delivery-record.md)、[docs/M7-3-delivery-record.md](docs/M7-3-delivery-record.md)、[docs/M7-4-delivery-record.md](docs/M7-4-delivery-record.md)、[docs/M7-5-delivery-record.md](docs/M7-5-delivery-record.md) 与 [docs/M7-6-delivery-record.md](docs/M7-6-delivery-record.md)，M7-7a/7b 见 [docs/M7-7a-delivery-record.md](docs/M7-7a-delivery-record.md) 与 [docs/M7-7b-delivery-record.md](docs/M7-7b-delivery-record.md)；治理依据见 [docs/adr/0010-m7-phase-governance.md](docs/adr/0010-m7-phase-governance.md)，M7-7 包序与 7b 落地口径见 [ADR 0011](docs/adr/0011-m7-7-resequence-and-skill-injection.md)、[ADR 0012](docs/adr/0012-m7-7b-codemode-mcp.md)，分包见迁移计划 §8。
-- [ ] M7-0…M7-5（2026-11-26）、M7-6 与 M7-7a（2026-11-27）已签字通过；M7-7b 已交付待签字（Windows/批量/只读阻断/预算/脱敏 12 项矩阵见交付记录 §4）；M7-7c（TUI）与 M7-8…M7-10 按 ADR 0011/0012 逐包签字；M7-9 可与不依赖 compaction 的包并行但不绕过包验收或 M7 总门禁；M7-10 仅在 M7-9 签字通过后开工。
+### M7 — Pi SDK 生态迁移（M7-0…M7-7b 已签字通过，M7-7c…M7-10 未开工）
+> **状态：M7-0（2026-11-25）、M7-1…M7-5（2026-11-26）、M7-6 Pi trace + 面板双事实源与 M7-7a rihua Skills→SKILL.md（均 2026-11-27）已签字通过；M7-7b Codemode + MCP Extension（codemode 曝光）已签字通过（2026-11-27）；M7-7c…M7-10 未开工。** M7-2…M7-6 证据分别见 [docs/M7-2-delivery-record.md](docs/M7-2-delivery-record.md)、[docs/M7-3-delivery-record.md](docs/M7-3-delivery-record.md)、[docs/M7-4-delivery-record.md](docs/M7-4-delivery-record.md)、[docs/M7-5-delivery-record.md](docs/M7-5-delivery-record.md) 与 [docs/M7-6-delivery-record.md](docs/M7-6-delivery-record.md)，M7-7a/7b 见 [docs/M7-7a-delivery-record.md](docs/M7-7a-delivery-record.md) 与 [docs/M7-7b-delivery-record.md](docs/M7-7b-delivery-record.md)；治理依据见 [docs/adr/0010-m7-phase-governance.md](docs/adr/0010-m7-phase-governance.md)，M7-7 包序与 7b 落地口径见 [ADR 0011](docs/adr/0011-m7-7-resequence-and-skill-injection.md)、[ADR 0012](docs/adr/0012-m7-7b-codemode-mcp.md)，分包见迁移计划 §8。
+- [ ] M7-0…M7-5（2026-11-26）、M7-6/M7-7a/M7-7b（2026-11-27）已签字通过；M7-7b 的 Windows/批量/只读阻断/预算/脱敏 12 项矩阵见交付记录 §4，设置文件契约层维护包（ADR 0013）同轮验收；M7-7c（TUI）与 M7-8…M7-10 按 ADR 0011/0012 逐包签字；M7-9 可与不依赖 compaction 的包并行但不绕过包验收或 M7 总门禁；M7-10 仅在 M7-9 签字通过后开工。
 ## 13. 破例流程
 
 | 编号 | 规则（硬约束） | 为什么 | 判定方式 |
@@ -311,7 +311,7 @@
 | 12 | `PLANNING` 节点的预算档（架构 §9.2 预算表只列 Scout/Analyst/Designer/Critic + 全局，无 PLANNING 行） | **暂借 Analyst 档**（100k tokens / 10 tool calls / 3 次 LLM / 3 min），并在 `constants.ts` 的 `NODE_BUDGETS` 注释与本表同时标注"M2 预算表定稿时回填"。不自造新数字 | 该档能覆盖 R-NOD-01「单次调用 + 至多一次纠错重试」的实际上限；自造数字会在 M2 定稿时被推翻，制造一次无意义变更；不设限则守卫 2 对 plan 节点失效 |
 | 13 | `taskId` 的生成规则（架构未规定；M1-B 初版用命题截断 40 字） | **命题 slug（≤40 字）+ `-` + 命题 SHA-1 前 8 位**。同一命题恒得同一 id（续跑语义不变），不同命题即使前 40 字相同也必得不同 id | 截断会产生真实目录覆盖：`state.json` 的 checkpoint 与 `ledger.jsonl` 被另一命题污染后，幂等判断直接错路。M1-C/D 会大量重跑，此修复必须在 M1 内完成 |
 | 14 | `raw/sources.json` 是否并入 `reviews.jsonl` 的 `sourceId` | **保留为独立文件**，M1-D 随真 Scout 落地。`sourceId` 是单条评论粒度，无法表达"某数据源整体不可用"；`sources.json` 承载源粒度的可用性、条数、采集时间与过滤计数 | R-DAT-02（来源/规模/采集时间透明）、R-DAT-03（过滤需保留计数）、架构 §9.4（MCP 故障需标记源 unavailable 并记 gap）三条都要求源粒度落盘 |
-| 15 | 前后端分离的目录形态与拆分时机（根目录是否现在就分 `backend/` 与 `frontend/`） | **M1–M4 保持单包**；M5 面板真正开工时再做一次机械拆分（pnpm workspace，具体包名届时按 panel 是否需要独立进程定）。**现在靠两条纪律把未来拆分压成机械操作**：R-LAY-08（流水线之间零 import）、R-LAY-09（panel import 白名单只有 `core/`）。拆分前若先出现"必须有 HTTP 接口"的需求，**先加接口、不先拆目录** | 拆分成本集中在 workspace 配置与附录 B 命令口径，与文件数无关（`git mv` 整目录即可）；真正的成本是跨边界 import 与历史证据口径，而跨边界箭头只有 panel→core 一根，被 R-LAY-03/09 锁死。提前拆则按猜测形状拆，且与蓝图 §6「M3 未达标砍 panel」的减法红线冲突 |
+| 15 | 前后端分离的目录形态与拆分时机（根目录是否现在就分 `backend/` 与 `frontend/`） | **M1–M4 保持单包**；M5 面板真正开工时再做一次机械拆分（pnpm workspace，具体包名届时按 panel 是否需要独立进程定）。**现在靠两条纪律把未来拆分压成机械操作**：R-LAY-08（流水线之间零 import）、R-LAY-09（panel import 白名单只有 `core/` 与 `contracts/`）。拆分前若先出现"必须有 HTTP 接口"的需求，**先加接口、不先拆目录** | 拆分成本集中在 workspace 配置与附录 B 命令口径，与文件数无关（`git mv` 整目录即可）；真正的成本是跨边界 import 与历史证据口径，而跨边界箭头只有 panel→core 一根，被 R-LAY-03/09 锁死。提前拆则按猜测形状拆，且与蓝图 §6「M3 未达标砍 panel」的减法红线冲突 |
 | 16 | 数据集来源口径（架构 §12 写"手工补采 200+ 条真实评论"；实际交付为手写模拟数据） | **M1 交付 200 条手写模拟评论**：原创撰写、未复制任何平台原文，撰写前参考公开报道中的真实痛点分布（外膜溶解、单颗克重、单次成本、留香强度、包装与儿童安全、深色衣物残留等）。来源与规模在 `data/dataset-manifest.json`（`isSynthetic: true`）与 README 声明；**不写爬虫、不接真实电商 API** | 任务包明令禁止爬虫；复制 UGC 原文有版权与隐私风险；R-DAT-02 要求模拟数据显式标注。M3 评测报告须沿用本口径，不得把模拟数据描述为真实采集 |
 | 17 | 长期记忆存放位置（`data/` 还是 `tasks/`） | **放 `tasks/_memory/<pipeline>/`**（运行期、gitignore），不进 `data/`；`_memory` 为保留目录名 | 记忆是运行产物不是数据集（R-LAY-05 + 裁决 #6）；放 `data/` 会让运行期写入污染版本库 |
 | 18 | 长期记忆由谁写、怎么写（agent 自编辑 vs 代码合并） | **LLM 只产出候选，校验/合并/失效由代码执行；只写 `DONE` 任务；不接受 agent 自编辑记忆** | 与第一性原理 #1「确定性控制流归代码」一致；agent 自编辑会多花 tool 轮次且记忆质量依赖模型判断 |
@@ -330,7 +330,7 @@
 | R-CHG-03 | 每个阶段门禁时做一次"纪律 vs 仓库现状"对齐，漂移项按第 13 章登记 | 防止纪律腐化成装饰 | 门禁清单末项是否含对齐动作 |
 | R-CHG-04 | 主册超过 400 行时拆分：共性纪律留主册，评测/面板/记忆分册在 `docs/discipline/` | 单文件超过一屏半即不可读 | `(Get-Content CODING-DISCIPLINE.md).Count` ≤ 400（当前 400 行） |
 
-> 变更记录：2026-11-23 / 用户批准 / v2.0 完成 M6 与纪律分册拆分；2026-11-25 / 用户治理裁决与签字 / v2.1 新增 M7 阶段（ADR 0010）并完成 M7-0 签字；2026-11-26 / 用户签字 / 完成 M7-1 Plan vertical slice 与请求预算恢复验收，当时 M7-2…M7-10 未开工；2026-11-26 / 用户确认 / v2.2 同步 M7-2 ChatBI Query AgentSession 已完成并合入 main，M7-3…M7-10 未开工；2026-11-26 / 用户签字通过 M7-3 并批准 M7-4 扩包 / v2.4 同步 M7-3 签字通过与 M7-4 Structured turns + VirtualModel + 意图路由账本统一实现完成，M7-5…M7-10 未开工；2026-11-26 / 用户签字通过 M7-4 / v2.5 同步 M7-4 签字通过与 M7-5 SessionManager 迁移实现完成（待签字），M7-6…M7-10 未开工；2026-11-26 / 用户签字通过 M7-5 / v2.6 同步 M7-5 签字通过，M7-6…M7-10 未开工；2026-11-27 / M7-6 交付 / v2.7 同步 M7-6 Pi trace 与面板双事实源实现完成（待签字），M7-7a…M7-10 未开工；2026-11-27 / 用户签字通过 M7-6 / v2.8 同步 M7-6 签字通过，M7-7a…M7-10 未开工；2026-11-27 / M7-7a 交付 / v2.9 同步 M7-7a Skills→SKILL.md 实现完成（待签字）与 ADR 0011 包序修订（MCP 顺延 7b），M7-7b…M7-10 未开工；2026-11-27 / 用户签字通过 M7-7a / v2.10 同步 M7-7a 签字通过，M7-7b…M7-10 未开工；2026-11-27 / M7-7b 交付 / v2.11 同步 M7-7b Codemode + MCP Extension（codemode 曝光）实现完成（待签字）与 ADR 0012 落地口径，M7-7c…M7-10 未开工；2026-11-27 / 维护包交付 / v2.12 新增设置文件契约层 contracts/（ADR 0013），面板/运行时/skills 共用同一份 agent-settings 契约，不占 M7 编号、不改 M7-7b 待签字状态。
+> 变更记录：2026-11-23 / 用户批准 / v2.0 完成 M6 与纪律分册拆分；2026-11-25 / 用户治理裁决与签字 / v2.1 新增 M7 阶段（ADR 0010）并完成 M7-0 签字；2026-11-26 / 用户签字 / 完成 M7-1 Plan vertical slice 与请求预算恢复验收，当时 M7-2…M7-10 未开工；2026-11-26 / 用户确认 / v2.2 同步 M7-2 ChatBI Query AgentSession 已完成并合入 main，M7-3…M7-10 未开工；2026-11-26 / 用户签字通过 M7-3 并批准 M7-4 扩包 / v2.4 同步 M7-3 签字通过与 M7-4 Structured turns + VirtualModel + 意图路由账本统一实现完成，M7-5…M7-10 未开工；2026-11-26 / 用户签字通过 M7-4 / v2.5 同步 M7-4 签字通过与 M7-5 SessionManager 迁移实现完成（待签字），M7-6…M7-10 未开工；2026-11-26 / 用户签字通过 M7-5 / v2.6 同步 M7-5 签字通过，M7-6…M7-10 未开工；2026-11-27 / M7-6 交付 / v2.7 同步 M7-6 Pi trace 与面板双事实源实现完成（待签字），M7-7a…M7-10 未开工；2026-11-27 / 用户签字通过 M7-6 / v2.8 同步 M7-6 签字通过，M7-7a…M7-10 未开工；2026-11-27 / M7-7a 交付 / v2.9 同步 M7-7a Skills→SKILL.md 实现完成（待签字）与 ADR 0011 包序修订（MCP 顺延 7b），M7-7b…M7-10 未开工；2026-11-27 / 用户签字通过 M7-7a / v2.10 同步 M7-7a 签字通过，M7-7b…M7-10 未开工；2026-11-27 / M7-7b 交付 / v2.11 同步 M7-7b Codemode + MCP Extension（codemode 曝光）实现完成（待签字）与 ADR 0012 落地口径，M7-7c…M7-10 未开工；2026-11-27 / 维护包交付 / v2.12 新增设置文件契约层 contracts/（ADR 0013），面板/运行时/skills 共用同一份 agent-settings 契约，不占 M7 编号、不改 M7-7b 待签字状态；2026-11-27 / 用户签字通过 M7-7b 并同轮验收契约层维护包 / v2.13 同步 M7-7b 签字通过、M7-7c…M7-10 未开工，并按该验收把裁决 #15 的 R-LAY-09 白名单描述同步为「`core/` 与 `contracts/`」（与 docs/discipline/panel.md 一致）。
 ---
 
 ## 16. 简洁纪律（防过度设计与过度防御）
