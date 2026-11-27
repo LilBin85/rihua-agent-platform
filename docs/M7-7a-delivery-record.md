@@ -35,7 +35,7 @@
 
 ## 2. 已改
 
-### (1) S1：`skills-skill-md`（11 文件，Commit C1 `3155294`）
+### (1) S1：Skills 载体迁移与 Pi loader（11 文件，Commit C1 `3155294`）
 
 - **新增 4 份标准 Skill 目录**（`27–32` 行 / `1.4–1.9 KB`）：`src/pipelines/rihua/skills/<name>/SKILL.md`，含 YAML frontmatter `name`（= 目录名，符合 Agent Skills 规范的小写连字符约束）与 `description`（"做什么 + 何时用"，38–65 字符），正文逐字沿用旧 TS 常量的 `text`。删除原 4 个 `skills/*.ts`（`33–38` 行/个）。
 - **`src/pipelines/rihua/skills.ts`**：
@@ -120,8 +120,8 @@ CLEANED { taskExists: false, sessionExists: false }
 | 顺序 | 提交 | SHA | 说明 |
 |---|---|---|---|
 | 1 | `m7-7a-skills` C1 | `3155294813c22aee6ccedf912773060f18e8c240` | `feat(m7-7a): load rihua skills from SKILL.md via pi skill loader`（11 文件，+273/−177） |
-| 2 | `m7-7a-skills` C2 | （本提交） | `docs(m7-7a): archive delivery record and resequence mcp to m7-7b`（5 文件） |
-| 3 | `main` | 快进合并 `m7-7a-skills` | 回填交付提交元数据（未 push） |
+| 2 | `m7-7a-skills` C2 | `e65f608dbddb76b27d300fc44f1bd82e3916a8c6` | `docs(m7-7a): archive delivery record and resequence mcp to m7-7b`（5 文件） |
+| 3 | `main` | 快进合并 `m7-7a-skills`（本提交，合并基准 `e65f608`） | 回填交付提交元数据（未 push） |
 | 4 | `main` | 签字状态同步提交 | 由验收人签字后单独提交（`docs(m7-7a): record gate signature`），届时纪律升 v2.9 状态为"已签字通过" |
 
 ## 6. 遗留与下一步
