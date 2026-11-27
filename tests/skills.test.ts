@@ -2,6 +2,7 @@ import { NODE_BUDGETS, RIHUA_LAYOUT } from '../src/pipelines/rihua/constants.js'
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { parseFrontmatter, stripFrontmatter } from '@earendil-works/pi-coding-agent';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { Blackboard, type Clock } from '../src/core/blackboard.js';
 import { PLAN_FILE, REVIEWS_FILE } from '../src/pipelines/rihua/constants.js';
@@ -11,6 +12,7 @@ import { createPlanNode } from '../src/pipelines/rihua/nodes/plan.js';
 import { createScoutNode, type ScoutToolset } from '../src/pipelines/rihua/nodes/scout.js';
 import {
   applySkills,
+  loadSkillCatalog,
   NODE_SKILL_INJECTION,
   resolveSkills,
   SKILL_NAMES,
@@ -183,5 +185,82 @@ describe('skills：注入内容真的进了发给模型的 system prompt', () =>
     const planSystem = planProvider.requests[0]?.system ?? '';
     expect(planSystem).not.toContain('rihua-category-knowledge');
     expect(planSystem).not.toContain('## 判断依据');
+  });
+});
+
+describe('skills：SKILL.md 载体与 Pi 加载器（M7-7a / ADR 0011）', () => {
+  const SKILLS_DIR = path.join(import.meta.dirname, '..', 'src', 'pipelines', 'rihua', 'skills');
+  let rootDir: string;
+
+  beforeEach(() => {
+    rootDir = fs.mkdtempSync(path.join(os.tmpdir(), 'rihua-skill-md-'));
+  });
+
+  afterEach(() => {
+    fs.rmSync(rootDir, { recursive: true, force: true });
+  });
+
+  function copyCatalog(label: string): string {
+    const target = path.join(rootDir, label, 'skills');
+    fs.cpSync(SKILLS_DIR, target, { recursive: true });
+    return target;
+  }
+
+  it('四份 SKILL.md 的 frontmatter 合规，且注入正文与文件正文逐字一致', () => {
+    for (const name of SKILL_NAMES) {
+      const file = path.join(SKILLS_DIR, name, 'SKILL.md');
+      const content = fs.readFileSync(file, 'utf8');
+      const { frontmatter, body } = parseFrontmatter(content);
+      expect(frontmatter.name).toBe(name);
+      expect(typeof frontmatter.description).toBe('string');
+      const description = String(frontmatter.description);
+      expect(description.trim().length).toBeGreaterThan(0);
+      expect(description.length).toBeLessThanOrEqual(1024);
+      expect(stripFrontmatter(content)).toBe(SKILL_TEXTS[name]);
+      expect(body.length).toBeGreaterThan(200);
+    }
+  });
+
+  it('目录缺失、正文为空、缺 description、未注册目录一律显式报错（R-ERR-03）', () => {
+    const missing = copyCatalog('missing');
+    fs.rmSync(path.join(missing, 'ad-law-compliance'), { recursive: true, force: true });
+    expect(() => loadSkillCatalog(missing)).toThrow(/缺少 skill：ad-law-compliance/);
+
+    const empty = copyCatalog('empty');
+    fs.writeFileSync(
+      path.join(empty, 'ad-law-compliance', 'SKILL.md'),
+      '---\nname: ad-law-compliance\ndescription: 空正文\n---\n\n   \n',
+      'utf8',
+    );
+    expect(() => loadSkillCatalog(empty)).toThrow(/skill 内容为空：ad-law-compliance/);
+
+    const noDescription = copyCatalog('no-description');
+    fs.writeFileSync(
+      path.join(noDescription, 'ad-law-compliance', 'SKILL.md'),
+      '---\nname: ad-law-compliance\n---\n\n# 只有标题\n',
+      'utf8',
+    );
+    expect(() => loadSkillCatalog(noDescription)).toThrow(/skill 目录存在配置问题/);
+
+    const extra = copyCatalog('extra');
+    const extraDir = path.join(extra, 'extra-skill');
+    fs.mkdirSync(extraDir, { recursive: true });
+    fs.writeFileSync(
+      path.join(extraDir, 'SKILL.md'),
+      '---\nname: extra-skill\ndescription: 多余的 skill\n---\n\n# 多余\n',
+      'utf8',
+    );
+    expect(() => loadSkillCatalog(extra)).toThrow(/未在 SKILL_NAMES 注册的 skill：extra-skill/);
+  });
+
+  it('注入段标题与顺序保持 M2 口径（换载体不换 prompt 文本）', () => {
+    const prompt = applySkills('designer', '基础提示词');
+    expect(prompt).toContain(
+      '## 判断依据（由编排层显式注入的 skill；只作判断标准，不是输出格式要求）',
+    );
+    expect(prompt.indexOf('### prd-writing-standard')).toBeLessThan(
+      prompt.indexOf('### ad-law-compliance'),
+    );
+    expect(prompt).toContain(SKILL_TEXTS['ad-law-compliance']);
   });
 });

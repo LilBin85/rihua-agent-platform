@@ -16,7 +16,7 @@ import { DEFAULT_SETTINGS_FILE, readJsonDocument } from './core/agent-settings.j
 import { ROUTE_NODE_BUDGET, STATE_FILE } from './core/constants.js';
 import { Ledger } from './core/ledger.js';
 import { createMcpToolManager, McpServerSettingSchema, type McpToolManager } from './mcp/client-manager.js';
-import { CustomSkillInjectionSchema } from './pipelines/rihua/skills.js';
+import { CustomSkillInjectionSchema, SKILL_NAMES } from './pipelines/rihua/skills.js';
 import { ClarificationSchema, renderClarificationMarkdown, type Clarification } from './core/clarify.js';
 import {
   ROUTE_DECISION_FILE,
@@ -180,7 +180,7 @@ const RuntimeSettingsSchema = z.object({
     mcpNames.add(server.name);
   }
   const skillIds = new Set<string>();
-  const builtins = new Set(['rihua-category-knowledge', 'review-analysis-method', 'prd-writing-standard', 'ad-law-compliance']);
+  const builtins = new Set<string>(SKILL_NAMES);
   for (const skill of settings.skills) {
     if (skillIds.has(skill.id)) context.addIssue({ code: 'custom', message: `重复的 Skill 标识：${skill.id}` });
     if (builtins.has(skill.id) || builtins.has(skill.name)) context.addIssue({ code: 'custom', message: `不能覆盖内置 Skill：${skill.id}` });
