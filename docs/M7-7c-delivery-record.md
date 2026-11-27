@@ -140,8 +140,9 @@ pnpm tui --profile chatbi          # 提一个问题，作答中按 Esc，再 /q
 | 顺序 | 提交 | SHA | 说明 |
 |---|---|---|---|
 | 1 | `m7-7c-tui` | `3b53ae3` | `feat(m7-7c): add pi-native tui entry with budgeted readonly profiles`（`src/tui.ts` 557 行 + `package.json` 1 行 + `tests/tui.test.ts` 471 行，3 文件 +1029） |
-| 2 | `m7-7c-tui` | 本提交 | `docs(m7-7c): record tui delivery`（ADR 0014 + 本记录 + 状态同步） |
-| 3 | `main` | 快进合并 | 合入 `m7-7c-tui`（未 push） |
+| 2 | `m7-7c-tui` | `2e94905` | `docs(m7-7c): record tui delivery`（ADR 0014 + 本记录 + 状态同步，4 文件 +203/−7） |
+| 3 | `main` | `2e94905` | 快进合并 `m7-7c-tui`（合并基准 `a6b618c`）并回填交付提交元数据（未 push） |
+| 4 | `main` | 本提交 | `docs(m7-7c): record delivery commit metadata` |
 
 ## 7. 遗留与下一步
 
