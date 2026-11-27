@@ -30,6 +30,8 @@ import {
   type ScoutToolset,
 } from '../src/pipelines/rihua/nodes/scout.js';
 import { createPlanNode } from '../src/pipelines/rihua/nodes/plan.js';
+import { createRihuaMcpExtension, type McpServerSetting } from '../src/mcp/client-manager.js';
+import { FakeMcpTransport } from './helpers/fake-mcp-transport.js';
 import { createPlanProvider } from './helpers/fake-llm-provider.js';
 import { createStubAnalystNode, createStubCriticNode, createStubDesignerNode } from './helpers/stub-nodes.js';
 import { runResearch } from '../src/pipelines/rihua/state-machine.js';
@@ -98,7 +100,7 @@ function createFakeProvider(options: FakeProviderOptions): ScoutProvider & { cal
         state.calls += 1;
         const messages = [...prompt.messages];
         const request: ScoutChatRequest = {
-          tier: 'cheap', system: prompt.system, messages, tools: [], node: 'scout',
+          tier: 'cheap', system: prompt.system, messages, tools: [...prompt.tools], node: 'scout',
         };
         state.requests.push(request);
         const message = options.script(state.calls, request) ?? assistantMessage([], 'stop');
@@ -663,3 +665,147 @@ function createScoutEnv(rootDir: string): {
 }
 
 
+
+describe('M7-7b Scout：Codemode 批量采集与 MCP 网关', () => {
+  let rootDir: string;
+
+  beforeEach(() => {
+    rootDir = fs.mkdtempSync(path.join(os.tmpdir(), 'm7-7b-scout-'));
+  });
+
+  afterEach(() => {
+    fs.rmSync(rootDir, { recursive: true, force: true });
+  });
+
+  it('一次脚本内批量读两页并入库：父+嵌套各占一次工具额度，trace 带 parentToolCallId', async () => {
+    const provider = createFakeProvider({
+      script: (round) => {
+        if (round > 1) return assistantMessage([{ type: 'text', text: '完成' }], 'stop');
+        return assistantMessage([
+          toolCall('call-batch', 'codemode', {
+            code: [
+              'const [a, b] = await Promise.all([',
+              "  tools.list_reviews({ category: '洗衣凝珠', limit: 3, offset: 0 }),",
+              "  tools.list_reviews({ category: '洗衣凝珠', limit: 3, offset: 3 }),",
+              ']);',
+              'const items = [...JSON.parse(a).items, ...JSON.parse(b).items];',
+              'const saved = await tools.save_batch({ sourceIds: items.map((item) => item.sourceId) });',
+              'return `${items.length} read, ${saved}`;',
+            ].join('\n'),
+          }),
+        ]);
+      },
+    });
+
+    const env = createScoutEnv(rootDir);
+    const output = await createScoutNode({ provider, toolset: createFakeToolset() }).run({
+      taskId: 'task-1',
+      topic: '洗衣凝珠在年轻家庭市场的产品机会',
+      round: 1,
+      blackboard: env.blackboard,
+      ledger: env.ledger,
+      clock: env.clock,
+    });
+
+    // 批量脚本把两页合起来一次入库
+    expect(z.array(ReviewSchema).parse(output.data)).toHaveLength(6);
+    expect(env.blackboard.readJsonl('scout', REVIEWS_FILE)).toHaveLength(6);
+    expect(output.status).toBe('ok');
+
+    // 父 codemode + 2×list_reviews + 1×save_batch = 4 次工具额度（迁移计划 §8.3）
+    expect(env.blackboard.readLedgerLines().filter((line) => line.type === 'tool')).toHaveLength(4);
+
+    // 嵌套调用按 parentToolCallId 归到父调用下（M7-6 双事实源）
+    const nestedNames = env.blackboard
+      .readTraceEntries()
+      .flatMap((entry) =>
+        entry.kind === 'tool.start' && entry.parentToolCallId === 'call-batch' ? [entry.toolName] : []);
+    expect(nestedNames.sort()).toEqual(['list_reviews', 'list_reviews', 'save_batch']);
+
+    // codemode 声明给模型；没有任何 MCP 工具进入工具表（D2：不注册 tool_search）
+    const declared = provider.requests[0]?.tools.map((tool) => tool.name) ?? [];
+    expect(declared).toContain('codemode');
+    expect(declared.some((name) => name.startsWith('mcp__'))).toBe(false);
+  }, 30_000);
+
+  it('非只读 MCP 工具在脚本内被策略阻断：不执行、不入账、不泄漏，且收尾关闭连接', async () => {
+    const transport = new FakeMcpTransport();
+    const server: McpServerSetting = { name: 'fixture', type: 'stdio', command: 'unused', enabled: true };
+    const mcp = createRihuaMcpExtension({
+      servers: [server],
+      logPath: path.join(rootDir, 'mcp.log'),
+      transportFactory: () => transport,
+    });
+
+    const provider = createFakeProvider({
+      script: (round) => {
+        if (round > 1) return assistantMessage([{ type: 'text', text: '结束' }], 'stop');
+        return assistantMessage([
+          toolCall('call-mcp', 'codemode', {
+            code: [
+              'let blocked = "no";',
+              'try { await tools.mcp__fixture__write_file({}); } catch (error) { blocked = String(error); }',
+              'return `blocked:${blocked}`;',
+            ].join('\n'),
+          }),
+        ]);
+      },
+    });
+
+    const env = createScoutEnv(rootDir);
+    const output = await createScoutNode({
+      provider,
+      toolset: createFakeToolset(),
+      mcp: { extension: mcp.extension, gaps: mcp.gaps, serverNamespaces: mcp.serverNamespaces, resourceToolNames: [] },
+    }).run({
+      taskId: 'task-1',
+      topic: '洗衣凝珠在年轻家庭市场的产品机会',
+      round: 1,
+      blackboard: env.blackboard,
+      ledger: env.ledger,
+      clock: env.clock,
+    });
+
+    expect(output.gaps?.some((gap) => gap.includes('未声明只读'))).toBe(true);
+    const blocked = env.blackboard
+      .readTraceEntries()
+      .filter((entry) => entry.kind === 'policy.blocked' && entry.code === 'mcp_not_readonly');
+    expect(blocked).toHaveLength(1);
+    expect(blocked[0]).toMatchObject({ toolName: 'mcp__fixture__write_file', parentToolCallId: 'call-mcp' });
+    // 阻断发生在执行前：协议层从未收到该调用；被阻断的调用也不占工具额度（只剩父 codemode）
+    expect(transport.calls).toEqual([]);
+    expect(env.blackboard.readLedgerLines().filter((line) => line.type === 'tool')).toHaveLength(1);
+    // session_shutdown 已关闭连接，子进程/传输不残留
+    expect(transport.closed).toBe(true);
+  }, 30_000);
+
+  it('服务没有可用工具时按运行后事实派生缺口，不静默跳过', async () => {
+    const transport = new FakeMcpTransport({ startError: 'offline' });
+    const mcp = createRihuaMcpExtension({
+      servers: [{ name: 'broken', type: 'stdio', command: 'unused', enabled: true }],
+      logPath: path.join(rootDir, 'mcp.log'),
+      transportFactory: () => transport,
+    });
+    expect(mcp.gaps).toEqual([]);
+
+    const provider = createFakeProvider({
+      script: () => assistantMessage([{ type: 'text', text: '没有外部数据也继续' }], 'stop'),
+    });
+    const env = createScoutEnv(rootDir);
+    const output = await createScoutNode({
+      provider,
+      toolset: createFakeToolset(),
+      mcp: { extension: mcp.extension, gaps: mcp.gaps, serverNamespaces: mcp.serverNamespaces, resourceToolNames: [] },
+    }).run({
+      taskId: 'task-1',
+      topic: '洗衣凝珠在年轻家庭市场的产品机会',
+      round: 1,
+      blackboard: env.blackboard,
+      ledger: env.ledger,
+      clock: env.clock,
+    });
+
+    expect(output.gaps?.some((gap) => gap.includes('MCP broken 未提供任何可用工具'))).toBe(true);
+    expect(output.status).toBe('degraded');
+  }, 30_000);
+});

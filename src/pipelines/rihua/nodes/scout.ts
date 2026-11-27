@@ -1,9 +1,15 @@
 import { randomUUID } from 'node:crypto';
-import { DefaultResourceLoader, SessionManager, createAgentSession, defineTool } from '@earendil-works/pi-coding-agent';
-import type { ExtensionFactory } from '@earendil-works/pi-coding-agent';
+import {
+  DefaultResourceLoader,
+  SessionManager,
+  createAgentSession,
+  createCodemodeExtension,
+  defineTool,
+} from '@earendil-works/pi-coding-agent';
+import type { ExtensionAPI, ExtensionFactory } from '@earendil-works/pi-coding-agent';
 import type { AgentMessage } from '@earendil-works/pi-agent-core';
 import type { Message, Tool } from '@earendil-works/pi-ai';
-import { Type, type TSchema } from 'typebox';
+import { Type } from 'typebox';
 import { z } from 'zod';
 import { PLAN_FILE, REVIEWS_FILE, TOOL_RETRY_LIMIT, TOOL_TIMEOUT_MS } from '../constants.js';
 import { compactMessages } from '../../../core/context-budget.js';
@@ -26,6 +32,8 @@ export const SCOUT_CLOSING_GRACE_TURNS = 1;
 export const SCOUT_MARGINAL_GAIN_THRESHOLD = 0.05;
 export const SCOUT_MARGINAL_GAIN_STREAK = 3;
 export const SCOUT_DEFAULT_PAGE_SIZE = 20;
+/** M7-7b：Scout 唯一的批量执行入口（Pi 的 codemode 工具名）。 */
+export const SCOUT_CODEMODE_TOOL = 'codemode';
 const SCOUT_TIER: ModelTier = 'cheap';
 const PII_PATTERNS = [
   /(?<!\d)1[3-9]\d{9}(?!\d)/g,
@@ -33,13 +41,23 @@ const PII_PATTERNS = [
   /\d{17}[\dXx]/g,
 ];
 
-export interface ScoutExternalToolResult { text: string; isError: boolean }
 export interface ScoutToolset {
   listReviews(input: { category: string; platform?: string; limit: number; offset: number }):
     { items: Review[]; total: number } | Promise<{ items: Review[]; total: number }>;
-  externalTools?: Tool[];
-  initialGaps?: string[];
-  callExternalTool?(name: string, args: unknown): Promise<ScoutExternalToolResult>;
+}
+
+/**
+ * M7-7b：MCP 扩展由装配层构造，Scout 只负责挂载（不 import `src/mcp`，架构 §5.1）。
+ * - `extension`：Pi 扩展工厂（MCP 连接 + 结果脱敏）；
+ * - `gaps`：静态配置缺口（非法配置 / 缺环境变量 / 命名空间冲突）；
+ * - `serverNamespaces`：运行后据此判定"该服务未提供任何可用工具"；
+ * - `resourceToolNames`：Pi 只在服务声明 resources 时注册的只读工具名。
+ */
+export interface ScoutMcpBinding {
+  readonly extension: ExtensionFactory;
+  readonly gaps: readonly string[];
+  readonly serverNamespaces: readonly { readonly server: string; readonly prefix: string }[];
+  readonly resourceToolNames: readonly string[];
 }
 
 const ListReviewsArgsSchema = z.object({
@@ -75,25 +93,26 @@ function scrubPii(text: string): string {
   return PII_PATTERNS.reduce((cleaned, pattern) => cleaned.replace(pattern, '[已脱敏]'), text);
 }
 function scrubReview(review: Review): Review { return { ...review, text: scrubPii(review.text) }; }
-function scoutSystemPrompt(externalTools: readonly Tool[]): string {
+function scoutSystemPrompt(withMcp: boolean): string {
   return [
     '你是产品调研流水线里的采集 agent（Scout）。',
     '目标：按 plan 的品类与目标条数，用 list_reviews 分页读取评论，用 save_batch 把有价值的评论落库。',
     '规则：',
-    '1. 只使用 list_reviews、save_batch 和以下明确标注的只读外部工具，不要臆造数据。',
+    '1. 只使用 list_reviews、save_batch 和已声明为只读的外部 MCP 工具，不要臆造数据。',
     '2. 优先覆盖差评（rating ≤ 2）与中评，它们是后续归因的主要材料。',
     '3. 每次 save_batch 只提交本轮新增的 sourceId，避免重复。',
     '4. 达到目标条数或认为已无新信息时，直接停止调用工具并简述你采集到了什么。',
-    ...(externalTools.length === 0 ? [] : ['', '可用的只读 MCP 工具：', ...externalTools.map((tool) => `- ${tool.name}: ${tool.description ?? ''}`)]),
+    ...(withMcp
+      ? ['5. 外部 MCP 工具没有直接声明给你，只能写 codemode 脚本调用：用 searchTools() 找到工具名后在脚本里 tools.<name>(args) 调用；只有声明为只读的工具可用，其它调用会被阻断。']
+      : []),
   ].join('\n');
 }
 
 interface ToolOutcome { text: string; isError: boolean; newSaved: number; summary: string }
 function createScoutTools(
-  externalTools: readonly Tool[],
   execute: (name: string, id: string, args: unknown, signal?: AbortSignal) => Promise<{ text: string; isError: boolean }>,
 ): ReturnType<typeof defineTool>[] {
-  const builtins = [
+  return [
     defineTool({
       name: 'list_reviews', label: 'list_reviews', description: SCOUT_TOOLS[0]!.description,
       parameters: Type.Object({
@@ -115,27 +134,19 @@ function createScoutTools(
       },
     }),
   ];
-  return [...builtins, ...externalTools.map((tool) => defineTool({
-    name: tool.name, label: tool.name, description: tool.description ?? '', parameters: tool.parameters as TSchema,
-    annotations: { readOnlyHint: true },
-    execute: async (id, args, signal) => {
-      const result = await execute(tool.name, id, args, signal);
-      return { content: [{ type: 'text', text: result.text }], details: {}, ...(result.isError ? { isError: true } : {}) };
-    },
-  }))];
 }
 
-export interface ScoutNodeOptions { provider: ScoutProvider; toolset: ScoutToolset; customSkills?: readonly CustomSkillInjection[] }
+export interface ScoutNodeOptions {
+  provider: ScoutProvider;
+  toolset: ScoutToolset;
+  /** M7-7b：装配层注入的 MCP 扩展（缺省 = 本机未配置 MCP，只走本地数据集）。 */
+  mcp?: ScoutMcpBinding;
+  customSkills?: readonly CustomSkillInjection[];
+}
 
 export function createScoutNode(options: ScoutNodeOptions): NodeDefinition {
-  const { provider, toolset } = options;
-  const externalTools = (toolset.externalTools ?? []).filter((tool) => {
-    // The injected MCP manager already filters to read-only tools; honor annotations when supplied.
-    const annotations = (tool as Tool & { annotations?: { readOnlyHint?: boolean; destructiveHint?: boolean } }).annotations;
-    return annotations === undefined || (annotations.readOnlyHint === true && annotations.destructiveHint !== true);
-  });
-  const validExternalNames = new Set(externalTools.map((tool) => tool.name));
-  const systemPrompt = applySkills('scout', scoutSystemPrompt(externalTools), undefined, options.customSkills);
+  const { provider, toolset, mcp } = options;
+  const systemPrompt = applySkills('scout', scoutSystemPrompt(mcp !== undefined), undefined, options.customSkills);
 
   return {
     name: 'scout', dataSchema: z.array(ReviewSchema),
@@ -146,7 +157,7 @@ export function createScoutNode(options: ScoutNodeOptions): NodeDefinition {
       const deadlineMs = startedMs + ctx.ledger.limitOf('scout').wallclockMs;
       const seen = new Map<string, Review>();
       const collected = new Map<string, Review>();
-      const gaps = [...(toolset.initialGaps ?? [])];
+      const gaps = [...(mcp?.gaps ?? [])];
       for (const row of ctx.blackboard.readJsonl<unknown>('scout', REVIEWS_FILE)) {
         const parsed = ReviewSchema.safeParse(row);
         if (!parsed.success) continue;
@@ -221,8 +232,7 @@ export function createScoutNode(options: ScoutNodeOptions): NodeDefinition {
           } else if (name === 'save_batch') {
             outcome = executeSaveBatch(rawArgs, seen, collected, ctx);
           } else {
-            const result = await toolset.callExternalTool!(name, rawArgs);
-            outcome = { ...result, text: scrubPii(result.text), newSaved: 0, summary: `MCP ${name} ${result.isError ? '调用失败' : '调用完成'}` };
+            throw new Error(`未知工具：${name}`);
           }
         } catch (error) {
           // list_reviews 的每个 attempt 已在 executeListReviews 内结算；其它工具按失败结算。
@@ -240,51 +250,63 @@ export function createScoutNode(options: ScoutNodeOptions): NodeDefinition {
         return { text: outcome.text, isError: outcome.isError };
       };
       const policyHook: { record?: (input: PolicyBlockedInput) => void } = {};
-      const tools = createScoutTools(externalTools, runTool);
+      const tools = createScoutTools(runTool);
+      /** 唯一允许的额外工具名：codemode 本体 + Pi 的只读资源工具（仅当服务声明 resources 时注册）。 */
+      const allowedExtraTools = new Set<string>([SCOUT_CODEMODE_TOOL, ...(mcp?.resourceToolNames ?? [])]);
+      /** 扩展工厂里的 `ctx` 只在绑定期有效，此处仅保留读取工具表的能力（运行后派生 MCP 缺口用）。 */
+      const extensionApi: { current?: ExtensionAPI } = {};
       const policy: ExtensionFactory = (pi) => {
+        extensionApi.current = pi;
         pi.on('tool_call', async ({ toolName, toolCallId, parentToolCallId, input }) => {
+          const parent = parentToolCallId !== undefined ? { parentToolCallId } : {};
           if (closingReason !== null || fatalError !== undefined) {
             policyHook.record?.({
               target: 'tool',
               toolName,
               toolCallId,
-              ...(parentToolCallId !== undefined ? { parentToolCallId } : {}),
+              ...parent,
               code: 'closing_phase',
               reason: '采集已进入收尾阶段，阻断工具调用',
             });
             return { block: true, reason: '采集已进入收尾。' };
           }
-          if (toolName === 'list_reviews' && !ListReviewsArgsSchema.safeParse(input).success) {
+          if (toolName.startsWith('mcp__')) {
+            // codemode 曝光下 MCP 工具对模型不可见但可从脚本调用，只读门槛只能在此处按注解拦截。
+            const annotations = pi.getAllTools().find((candidate) => candidate.name === toolName)?.annotations;
+            if (annotations?.readOnlyHint !== true || annotations.destructiveHint === true) {
+              gaps.push(`MCP 工具 ${toolName} 未声明只读，已阻断`);
+              policyHook.record?.({ target: 'tool', toolName, toolCallId, ...parent, code: 'mcp_not_readonly', reason: 'MCP 工具未声明只读，调用已阻断' });
+              return { block: true, reason: 'MCP 工具未声明只读，已阻断。' };
+            }
+          } else if (toolName === 'list_reviews' && !ListReviewsArgsSchema.safeParse(input).success) {
             gaps.push('工具 list_reviews 的业务参数校验失败');
             policyHook.record?.({
               target: 'tool',
               toolName,
               toolCallId,
-              ...(parentToolCallId !== undefined ? { parentToolCallId } : {}),
+              ...parent,
               code: 'invalid_args',
               reason: '工具 list_reviews 的业务参数校验失败',
             });
             return { block: true, reason: '工具参数不符合 Scout 业务约束。' };
-          }
-          if (toolName === 'save_batch' && !SaveBatchArgsSchema.safeParse(input).success) {
+          } else if (toolName === 'save_batch' && !SaveBatchArgsSchema.safeParse(input).success) {
             gaps.push('工具 save_batch 的业务参数校验失败');
             policyHook.record?.({
               target: 'tool',
               toolName,
               toolCallId,
-              ...(parentToolCallId !== undefined ? { parentToolCallId } : {}),
+              ...parent,
               code: 'invalid_args',
               reason: '工具 save_batch 的业务参数校验失败',
             });
             return { block: true, reason: '工具参数不符合 Scout 业务约束。' };
-          }
-          if (toolName !== 'list_reviews' && toolName !== 'save_batch' && (!validExternalNames.has(toolName) || toolset.callExternalTool === undefined)) {
+          } else if (toolName !== 'list_reviews' && toolName !== 'save_batch' && !allowedExtraTools.has(toolName)) {
             gaps.push(`工具 ${toolName} 不在只读白名单中`);
             policyHook.record?.({
               target: 'tool',
               toolName,
               toolCallId,
-              ...(parentToolCallId !== undefined ? { parentToolCallId } : {}),
+              ...parent,
               code: 'tool_not_allowed',
               reason: `工具 ${toolName} 不在只读白名单中`,
             });
@@ -303,7 +325,7 @@ export function createScoutNode(options: ScoutNodeOptions): NodeDefinition {
                 target: 'tool',
                 toolName,
                 toolCallId,
-                ...(parentToolCallId !== undefined ? { parentToolCallId } : {}),
+                ...parent,
                 code: 'tool_budget_exhausted',
                 reason: `工具额度已耗尽（${error.dimension}）`,
               });
@@ -314,25 +336,43 @@ export function createScoutNode(options: ScoutNodeOptions): NodeDefinition {
               target: 'tool',
               toolName,
               toolCallId,
-              ...(parentToolCallId !== undefined ? { parentToolCallId } : {}),
+              ...parent,
               code: 'tool_admission_failed',
               reason: '工具准入失败',
             });
             return { block: true, reason: '工具准入失败。' };
           }
         });
+        // codemode / MCP / 资源工具由扩展执行，执行后在此补 dispatching 标记并结算；list_reviews/save_batch 已在 runTool 内处理。
+        pi.on('tool_result', async (event) => {
+          const reservation = admitted.get(event.toolCallId);
+          if (reservation === undefined) return undefined;
+          admitted.delete(event.toolCallId);
+          try {
+            await dispatchTool(reservation);
+            await settleTool(reservation, event.isError ? 'failed' : 'ok');
+          } catch {
+            // dispatchTool/settleTool 已置 fatalError；钩子内抛错会被扩展管线吞掉，统一由收尾路径抛出。
+          }
+          return undefined;
+        });
       };
       const resourceLoader = new DefaultResourceLoader({
         cwd, agentDir: cwd, settingsManager, noExtensions: true, noSkills: true, noPromptTemplates: true,
         noThemes: true, noContextFiles: true, systemPromptOverride: () => systemPrompt,
-        appendSystemPromptOverride: () => [], extensionFactories: [policy],
+        appendSystemPromptOverride: () => [],
+        extensionFactories: [
+          ...(mcp === undefined ? [] : [mcp.extension]),
+          createCodemodeExtension({ models: false, mode: 'on' }),
+          policy,
+        ],
       });
       await resourceLoader.reload();
       const initial = binding.getModelForTier(SCOUT_TIER);
       const { sessionDir, sessionFile } = ctx.blackboard.sessionFileFor('scout', ctx.round, runId);
       const { session } = await createAgentSession({
         cwd, modelRuntime: binding.modelRuntime, model: initial.model, thinkingLevel: initial.thinkingLevel,
-        tools: tools.map((tool) => tool.name), customTools: tools, resourceLoader, settingsManager,
+        tools: [...tools.map((tool) => tool.name), SCOUT_CODEMODE_TOOL], customTools: tools, resourceLoader, settingsManager,
         sessionManager: SessionManager.open(sessionFile, sessionDir, cwd),
       });
       const trace = attachSessionTraceRecorder(session, {
@@ -409,8 +449,20 @@ export function createScoutNode(options: ScoutNodeOptions): NodeDefinition {
         ].join('\n'), { expandPromptTemplates: false });
         if (fatalError !== undefined) throw fatalError;
         if (session.agent.state.errorMessage && gaps.length === 0) gaps.push('Scout 模型请求失败或已取消');
+        // ADR 0011 §矩阵 #7：连接失败不回调，运行后按"该服务没有任何工具注册"派生缺口。
+        if (mcp !== undefined) {
+          const registered = new Set((extensionApi.current?.getAllTools() ?? []).map((tool) => tool.name));
+          for (const { server, prefix } of mcp.serverNamespaces) {
+            const hasTools = [...registered].some((name) => name.startsWith(prefix));
+            if (!hasTools) gaps.push(`MCP ${server} 未提供任何可用工具（连接失败或未声明只读），本次未使用该服务的外部数据`);
+          }
+        }
       } finally {
         trace.unsubscribe();
+        // Pi 的 session.dispose() 不发 session_shutdown，MCP 扩展只能在该事件里关连接；不发会吊住进程。
+        if (mcp !== undefined) {
+          await session.extensionRunner.emit({ type: 'session_shutdown', reason: 'quit' }).catch(() => undefined);
+        }
         session.dispose();
         for (const [id, reservation] of admitted) await ctx.ledger.releaseAttempt(reservation, `tool ${id} did not dispatch`);
       }

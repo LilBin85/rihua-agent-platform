@@ -15,7 +15,7 @@ import { Blackboard, systemClock } from './core/blackboard.js';
 import { DEFAULT_SETTINGS_FILE, readJsonDocument } from './core/agent-settings.js';
 import { ROUTE_NODE_BUDGET, STATE_FILE } from './core/constants.js';
 import { Ledger } from './core/ledger.js';
-import { createMcpToolManager, McpServerSettingSchema, type McpToolManager } from './mcp/client-manager.js';
+import { createRihuaMcpExtension, McpServerSettingSchema, MCP_RESOURCE_TOOL_NAMES } from './mcp/client-manager.js';
 import { CustomSkillInjectionSchema, SKILL_NAMES } from './pipelines/rihua/skills.js';
 import { ClarificationSchema, renderClarificationMarkdown, type Clarification } from './core/clarify.js';
 import {
@@ -270,7 +270,6 @@ export async function bootstrap(
   const session = openSessionForRun(argv, existingScope);
   // M5.5-1：调研接数据中台（Analyst 取固定指标集；DW 不可用时降级为缺口）
   const market = createMarketQuery();
-  let mcpManager: McpToolManager | undefined;
   try {
     // --dry-run：用确定性 provider 跑通链路，不联网、零成本（门禁演示与自检用）
     const dryRun = argv.includes('--dry-run');
@@ -285,19 +284,13 @@ export async function bootstrap(
     const settings = readRuntimeAgentSettings();
     // M2.5：Plan 召回与 DONE 后写入共用同一个 store（tasks/_memory/rihua/，运行期目录，缺省为空）
     const memoryStore = new MemoryStore(TASKS_ROOT, 'rihua');
-    if (!dryRun && settings.mcpServers.some((server) => server.enabled)) {
-      mcpManager = await createMcpToolManager(settings.mcpServers);
-    }
+    const taskId = readFlag(argv, '--task-id') ?? deriveTaskId(topic, session?.sessionId);
+    // M7-7b：MCP 连接由 Scout 的 AgentSession 托管（dry-run 不启动外部进程，ADR 0008 §2）
+    const mcp = !dryRun && settings.mcpServers.some((server) => server.enabled)
+      ? createRihuaMcpExtension({ servers: settings.mcpServers, logPath: path.join(TASKS_ROOT, taskId, 'mcp.log') })
+      : undefined;
     const customFor = (node: (typeof settings.skills)[number]['nodes'][number]) => settings.skills.filter((skill) => skill.nodes.includes(node));
     const datasetToolset = createDatasetToolset();
-    const scoutToolset: ScoutToolset = {
-      ...datasetToolset,
-      ...(mcpManager === undefined ? {} : {
-        externalTools: mcpManager.tools,
-        initialGaps: mcpManager.gaps,
-        callExternalTool: (name, args) => mcpManager!.call(name, args),
-      }),
-    };
     const nodes: NodeDefinition[] = [
       createPlanNode({
         provider,
@@ -305,13 +298,24 @@ export async function bootstrap(
         customSkills: customFor('plan'),
         ...(priorCategory === undefined ? {} : { priorCategory }),
       }),
-      createScoutNode({ provider, toolset: scoutToolset, customSkills: customFor('scout') }),
+      createScoutNode({
+        provider,
+        toolset: datasetToolset,
+        ...(mcp === undefined ? {} : {
+          mcp: {
+            extension: mcp.extension,
+            gaps: mcp.gaps,
+            serverNamespaces: mcp.serverNamespaces,
+            resourceToolNames: MCP_RESOURCE_TOOL_NAMES,
+          },
+        }),
+        customSkills: customFor('scout'),
+      }),
       createAnalystNode({ provider, market: market.query, customSkills: customFor('analyst') }),
       createDesignerNode({ provider, customSkills: customFor('designer') }),
       createCriticNode({ provider, customSkills: customFor('critic') }),
     ];
 
-    const taskId = readFlag(argv, '--task-id') ?? deriveTaskId(topic, session?.sessionId);
     // M7-5：执行前先落 pending（同 taskId 续跑复用原轮次，不重分配）
     const sessionMeta =
       session === undefined
@@ -342,7 +346,6 @@ export async function bootstrap(
     return state;
   } finally {
     market.close();
-    await mcpManager?.close();
     if (session !== undefined) releaseSessionScope(session.resolved);
   }
 }
