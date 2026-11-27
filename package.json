@@ -24,6 +24,7 @@
     "eval:chatbi": "tsx evals/chatbi/run.ts",
     "eval:real-smoke": "tsx evals/real-smoke.ts",
     "panel": "tsx src/panel/server.ts",
+    "tui": "tsx src/tui.ts",
     "usage": "tsx src/usage.ts",
     "panel:build": "vite build --config src/panel/vite.config.ts"
   },
