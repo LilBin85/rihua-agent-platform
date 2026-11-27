@@ -65,7 +65,7 @@
 
 ### 发现未改
 
-- `tests/scout.test.ts` 的「15 轮上限」用例仍是 5s 默认超时。本包第一次跑全仓时它超时失败；A/B 验证：**移除本包测试文件后全仓 468 tests 全绿**，加回即失败 —— 原因是 TUI 用例在测试进程里 `buildDatabase` 拉起 DuckDB 线程挤压 CPU。改法是把 chatbi 语义层改成注入桩工具集（本包已完成），全仓恢复 476 tests 全绿；**未改 scout 用例的超时配置**（不在白名单，且 M7-5/M7-6/M7-7b 已连续登记该 flake）。
+- **全仓测试里有一类 5s 默认超时的既有 flake（与本包无关，未修）**：`tests/scout.test.ts`「15 轮上限」与 `tests/rework.test.ts`「两轮返工后通过」在满负载并行时偶发 `Test timed out in 5000ms`，单独跑该文件必过。A/B 实测（同机同时段）：**在基线 `a6b618c` 上移除本包测试文件后连跑 2 次 → 1 次失败（467/468）1 次全绿**；加回本包后 4 次 → 2 绿 2 红，且红的是不同的 5s 用例。结论：这是仓库既有的边缘超时问题，不是本包引入。本包已做两件降低压力的事：8 个用例全部显式 30–60s；chatbi 语义层改为注入桩工具集（测试进程不再拉起 DuckDB 线程，本文件耗时 14s → 3.2s）。**未改那两个用例的超时配置**（不在白名单）——建议验收人另开一行的小包（给这两个 `it` 补 `, 30_000` 或全局 `testTimeout`）收口。
 - 交互模式启动时会打印 `Warning: fd not found` / `ripgrep not found`（离线模式下跳过下载），来自 Pi 的启动诊断，本包未处理。
 - TUI 运行不出现在面板任务列表与 `pnpm usage` 全局表（没有 `state.json`）；`pnpm usage --task _tui-<戳>` 可查单任务账本。
 - 交互式 `process.exit(0)` 跳过 `finally`：若某工具"已预扣但从未执行"，该会话目录会留一条 `reserved`。print 路径的 `finally` 已覆盖；不新增回收器（下个进程不会再打开该目录，需人工看账）。
@@ -89,7 +89,7 @@
 |---|---|
 | `pnpm typecheck` | 退出码 `0` |
 | `pnpm lint` | 退出码 `0`（首轮 2 错已修：`preserve-caught-error` 补 `cause`、`prefer-const` 改可变对象承接策略 sink） |
-| `pnpm test` | `Test Files 59 passed (59)`；`Tests 476 passed (476)`；`56.89s`（基线 468 + 本包 8） |
+| `pnpm test` | `Test Files 59 passed (59)`；`Tests 476 passed (476)`；`56.80s`（本包 8 例全绿）。**注意**：全仓存在与基线相同的 5s 默认超时 flake（见 §3，4 次复跑 2 次全绿；单独跑涉事文件必过），本包定向 `tests/tui.test.ts` 8/8 稳定 |
 | 定向 `pnpm test tests/tui.test.ts` | `8 passed (8)`；`3.20s` |
 | `pnpm panel:build` | `✓ built in 140ms`（未改 `panel/`，仅防回归） |
 | `git diff --check` | 退出码 `0` |
@@ -142,7 +142,8 @@ pnpm tui --profile chatbi          # 提一个问题，作答中按 Esc，再 /q
 | 1 | `m7-7c-tui` | `3b53ae3` | `feat(m7-7c): add pi-native tui entry with budgeted readonly profiles`（`src/tui.ts` 557 行 + `package.json` 1 行 + `tests/tui.test.ts` 471 行，3 文件 +1029） |
 | 2 | `m7-7c-tui` | `2e94905` | `docs(m7-7c): record tui delivery`（ADR 0014 + 本记录 + 状态同步，4 文件 +203/−7） |
 | 3 | `main` | `2e94905` | 快进合并 `m7-7c-tui`（合并基准 `a6b618c`）并回填交付提交元数据（未 push） |
-| 4 | `main` | 本提交 | `docs(m7-7c): record delivery commit metadata` |
+| 4 | `main` | `e8f4535` | `docs(m7-7c): record delivery commit metadata` |
+| 5 | `main` | 本提交 | `docs(m7-7c): correct suite-flake diagnosis in delivery record`（A/B 实测修正，见 §3） |
 
 ## 7. 遗留与下一步
 
