@@ -1,6 +1,6 @@
 # M7-7c 交付记录：TUI（Pi `InteractiveMode` / `runPrintMode` 宿主）
 
-> 状态：**已交付、待门禁签字（2026-11-27）**。实现与本地自动化验收完成；未调用真实模型、无出网、未跑 `eval:*`；smoke 使用 `--dry-run` 并已清理临时任务目录。
+> 状态：**已交付、待门禁签字（2026-11-27）**。实现与本地自动化验收完成；未调用真实模型、无出网、未跑 `eval:*`；smoke 使用 `--dry-run` 并已清理临时任务目录。签字前按验收人实机复现返修了一项：真实模式自动加载本地 `.env`（见 §2(5)）。
 > 落地口径见 [ADR 0014](adr/0014-tui-profiles-and-budget.md)；本包不依赖未完成的面板/session 迁移。
 
 ## 1. 基线与范围
@@ -24,6 +24,7 @@
 | S3 | 6 | `AGENTS.md` | M | `867563AC4CE3B6246EC14976FA3333A2BA9B7C9A0940DD262F7514DE7A9FF787` |
 | S3 | 7 | `CODING-DISCIPLINE.md` | M | `9D34E498D536E6E67B9E614C40A5EAC949F325E213A9236551714D66D932BE81`（严格 400 行） |
 | S3 | 8 | `docs/agh-pi-sdk-refactor-plan.md` | M | 被 `.gitignore:15` 忽略，本地文档 |
+| S1（返修） | 9 | `src/index.ts` | M | `ACF9814A2B45D251A3DB4BC887D43F91B04A4433ED44A2EC0118AE303127B0E1`（仅 `loadLocalEnv` 注释 + 加 `export`，2 行） |
 
 ## 2. 已改
 
@@ -56,7 +57,14 @@
 - `settingsManager.compaction.enabled=false`（threshold/overflow）+ `session_before_compact → {cancel:true}`（手动 `/compact`，`handleCompactCommand` 不读 settings）。M7-10 前不允许任何摘要请求绕过预算包装器。
 - `PI_OFFLINE=1` 只在直接执行块设置：关掉 Pi 的安装遥测 / `pi.dev` 版本检查 / 扩展包更新检查 / 模型目录刷新；pi-ai 与 pi-agent-core 不读该变量，模型请求不受影响。
 
-### (5) `package.json` / 文档
+### (5) 签字前返修：真实模式自动加载本地 `.env`
+
+- 问题（验收人实机复现）：`pnpm tui --profile chatbi` 报 `智谱 provider 未配置：缺少环境变量 ZHIPU_API_KEY、ZHIPU_BASE_URL`，但 `.env` 里已配好。
+- 根因：`pnpm dev` / `pnpm chatbi` 都在装配层调 `loadLocalEnv()`（`<cwd>/.env` → `process.loadEnvFile`），而 `src/tui.ts` 的 `createBinding` 直接读 `process.env`，**漏了这一步**。
+- 修法（最小复用）：`src/index.ts` 的 `loadLocalEnv` 改为 `export`，`src/tui.ts` 在 `createBinding(!dryRun)` 里先调它再 `loadZhipuConfig(process.env)`。`--dry-run` 仍不读 `.env`（零网络确定性路径）。`process.loadEnvFile` 不覆盖已存在的变量，所以 shell 导出与测试桩仍然优先（实测：预置 `FOO=env-value` 时 `.env` 的 `FOO=file-value` 不生效）。
+- 回归守护：`tests/tui.test.ts` 新增第 9 例——临时切到带 `.env` 的目录、清空相关变量后装配 real runtime；**把 `src/tui.ts` 回退到修复前，该例会以同一条 `ProviderNotConfiguredError` 失败**（已实测）。
+
+### (6) `package.json` / 文档
 
 - `"tui": "tsx src/tui.ts"` 一行。
 - ADR 0014、本记录、`AGENTS.md` 与 `CODING-DISCIPLINE.md`（v2.14：状态行、§12 M7 块、§15 变更记录、附录 B 新增 `pnpm tui` 一行；为守住 400 行上限把两条 MCP 启动命令合并为一行，信息零丢失）、迁移计划 §8.6（本地忽略文档）。
@@ -89,8 +97,10 @@
 |---|---|
 | `pnpm typecheck` | 退出码 `0` |
 | `pnpm lint` | 退出码 `0`（首轮 2 错已修：`preserve-caught-error` 补 `cause`、`prefer-const` 改可变对象承接策略 sink） |
-| `pnpm test` | `Test Files 59 passed (59)`；`Tests 476 passed (476)`；`56.80s`（本包 8 例全绿）。**注意**：全仓存在与基线相同的 5s 默认超时 flake（见 §3，4 次复跑 2 次全绿；单独跑涉事文件必过），本包定向 `tests/tui.test.ts` 8/8 稳定 |
-| 定向 `pnpm test tests/tui.test.ts` | `8 passed (8)`；`3.20s` |
+| `pnpm test` | `Test Files 59 passed (59)`；`Tests 477 passed (477)`（含签字前返修新增的 `.env` 用例）。**注意**：全仓存在与基线相同的 5s 默认超时 flake（见 §3，4 次复跑 2 次全绿；单独跑涉事文件必过），本包定向 `tests/tui.test.ts` 9/9 稳定 |
+| 定向 `pnpm test tests/tui.test.ts` | `9 passed (9)`；`3.17s` |
+| `.env` 回归守护反证 | 把 `src/tui.ts` 回退到修复前，第 9 例以同一条 `ProviderNotConfiguredError` 失败（`Tests 1 failed | 8 skipped`） |
+| 实机 end-to-end（无模型调用） | `pnpm tui --profile chatbi` 空 stdin 启动 10s：stderr 只有「任务目录：tasks/_tui-…」，**不再出现 provider 未配置**，DW 连接与 TUI 帧正常；已清理该临时任务目录 |
 | `pnpm panel:build` | `✓ built in 140ms`（未改 `panel/`，仅防回归） |
 | `git diff --check` | 退出码 `0` |
 | `(Get-Content CODING-DISCIPLINE.md).Count` | `400`（严格 `<= 400`） |
@@ -98,7 +108,7 @@
 | `git diff --name-only a6b618c -- package.json` | 仅 `package.json`（+1 行 script） |
 | 跨流水线 import / `panel/` import 白名单 | 0 违规（本包未改 `panel/`、未新增跨流水线 import） |
 
-### 8 例用例清单（`tests/tui.test.ts`）
+### 9 例用例清单（`tests/tui.test.ts`）
 
 | # | 用例 | 关键断言 |
 |---|---|---|
@@ -110,6 +120,7 @@
 | 6 | 参数校验 | 缺 `--profile` / 空 `--print` 返回 1 且**不建任务目录** |
 | 7 | real 装配 | 缺 key → `ProviderNotConfiguredError`；补 key 后 `harness/cheap` 且 `fetch` 零调用 |
 | 8 | 压缩守卫 | `autoCompactionEnabled === false` 且 `hasHandlers('session_before_compact')` |
+| 9 | `.env` 自动加载（返修） | 清空变量 + 切到带 `.env` 的目录 → real runtime 正常装配为 `harness/cheap`（回退修复则抛 `ProviderNotConfiguredError`） |
 
 ## 5. 离线 Smoke 实录（`--dry-run`，runId `10411cf8`，已清理）
 
@@ -143,7 +154,9 @@ pnpm tui --profile chatbi          # 提一个问题，作答中按 Esc，再 /q
 | 2 | `m7-7c-tui` | `2e94905` | `docs(m7-7c): record tui delivery`（ADR 0014 + 本记录 + 状态同步，4 文件 +203/−7） |
 | 3 | `main` | `2e94905` | 快进合并 `m7-7c-tui`（合并基准 `a6b618c`）并回填交付提交元数据（未 push） |
 | 4 | `main` | `e8f4535` | `docs(m7-7c): record delivery commit metadata` |
-| 5 | `main` | 本提交 | `docs(m7-7c): correct suite-flake diagnosis in delivery record`（A/B 实测修正，见 §3） |
+| 5 | `main` | `5b2529e` | `docs(m7-7c): correct suite-flake diagnosis in delivery record`（A/B 实测修正，见 §3） |
+| 6 | `main` | 见 `git log` | `fix(m7-7c): load local .env for real-mode tui`（`src/index.ts` export + `src/tui.ts` 调 `loadLocalEnv` + 第 9 例回归） |
+| 7 | `main` | 本提交 | `docs(m7-7c): record dotenv fix`（本记录 §2(5)/§4/用例表/白名单同步） |
 
 ## 7. 遗留与下一步
 
