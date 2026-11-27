@@ -52,7 +52,7 @@ pnpm ask --dry-run --input "那华南呢" --session demo-follow-up
 | 有效问数 | 通过语义层执行受控 SQL；结果只代表模拟数仓 | `tasks/<task-id>/answer/`、`ledger.jsonl` |
 | 越权区域 | 返回 `DENIED`，保留治理错误，不通过更改用户过滤条件绕过 | `tasks/<task-id>/state.json`、`events.jsonl` |
 | 超出覆盖的 2026 整年 | 保留原统计区间，返回无数据及模拟数仓截止日；UI 可由用户主动点选“改查 2025 年”另开一轮 | `tasks/<task-id>/answer/result.json`、`answer/answer.md`、事件文件 |
-| 会话追问 | 第二轮继承上一轮的指标/时间范围，并应用用户新增的区域筛选 | `tasks/_sessions/<session-id>/turns.jsonl`、对应任务产物 |
+| 会话追问 | 第二轮继承上一轮的指标/时间范围，并应用用户新增的区域筛选 | `tasks/_sessions/<session-id>/conversation.jsonl`、对应任务产物 |
 
 ## 验证与清理
 

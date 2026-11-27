@@ -18,7 +18,7 @@
 
 | 用途 | 命令 | 状态 |
 |---|---|---|
-| 两档评测（A/C） | `pnpm eval:compare` | 可用（M3） |
-| 记忆冷/热对比 | `pnpm eval:memory` | 可用（M3） |
-| 问数回归（50 题） | `pnpm eval:chatbi --dry-run` | 可用（M4；`--real` 真实跑批入口已接，验收人决定暂不执行） |
-| 小样本 smoke 检查（零成本） | `pnpm eval:real-smoke -- --dry-run` | 可用（M6；`--real` 须用户当轮明确授权与确认标记） |
+| 两档评测（A/C） | `EVAL_RUN_ID=<id> pnpm eval:compare <--dry-run\|--real>` | 可用（M3；M7-8 起强制 `EVAL_RUN_ID` 隔离与显式模式） |
+| 记忆冷/热对比 | `EVAL_RUN_ID=<id> pnpm eval:memory <--dry-run\|--real>` | 可用（M3；M7-8 起强制 `EVAL_RUN_ID` 隔离与显式模式） |
+| 问数回归（50 题） | `EVAL_RUN_ID=<id> pnpm eval:chatbi [--dry-run\|--real]` | 可用（M4；M7-8 起强制 `EVAL_RUN_ID` 隔离，`--real` 暂不执行） |
+| 小样本 smoke 检查（零成本） | `pnpm eval:real-smoke -- --dry-run` | 可用（M6；自带 `runId` 隔离，`--real` 须用户当轮明确授权与确认标记） |
