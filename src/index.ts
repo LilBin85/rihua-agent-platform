@@ -15,8 +15,8 @@ import { Blackboard, systemClock } from './core/blackboard.js';
 import { DEFAULT_SETTINGS_FILE, readJsonDocument } from './core/agent-settings.js';
 import { ROUTE_NODE_BUDGET, STATE_FILE } from './core/constants.js';
 import { Ledger } from './core/ledger.js';
-import { createRihuaMcpExtension, McpServerSettingSchema, MCP_RESOURCE_TOOL_NAMES } from './mcp/client-manager.js';
-import { CustomSkillInjectionSchema, SKILL_NAMES } from './pipelines/rihua/skills.js';
+import { createRihuaMcpExtension, MCP_RESOURCE_TOOL_NAMES } from './mcp/client-manager.js';
+import { AgentSettingsFileSchema, type AgentSettingsFile } from './contracts/agent-settings.js';
 import { ClarificationSchema, renderClarificationMarkdown, type Clarification } from './core/clarify.js';
 import {
   ROUTE_DECISION_FILE,
@@ -170,31 +170,12 @@ function loadLocalEnv(): void {
   }
 }
 
-const RuntimeSettingsSchema = z.object({
-  mcpServers: z.array(McpServerSettingSchema).max(32),
-  skills: CustomSkillInjectionSchema,
-}).superRefine((settings, context) => {
-  const mcpNames = new Set<string>();
-  for (const server of settings.mcpServers) {
-    if (mcpNames.has(server.name)) context.addIssue({ code: 'custom', message: `重复的 MCP 名称：${server.name}` });
-    mcpNames.add(server.name);
-  }
-  const skillIds = new Set<string>();
-  const builtins = new Set<string>(SKILL_NAMES);
-  for (const skill of settings.skills) {
-    if (skillIds.has(skill.id)) context.addIssue({ code: 'custom', message: `重复的 Skill 标识：${skill.id}` });
-    if (builtins.has(skill.id) || builtins.has(skill.name)) context.addIssue({ code: 'custom', message: `不能覆盖内置 Skill：${skill.id}` });
-    skillIds.add(skill.id);
-  }
-});
-type RuntimeAgentSettings = z.infer<typeof RuntimeSettingsSchema>;
-
-function readRuntimeAgentSettings(): RuntimeAgentSettings {
+function readRuntimeAgentSettings(): AgentSettingsFile {
   const raw = readJsonDocument(DEFAULT_SETTINGS_FILE);
   if (raw !== null && typeof raw === 'object' && !Array.isArray(raw) && Object.keys(raw).length === 0) {
     return { mcpServers: [], skills: [] };
   }
-  return RuntimeSettingsSchema.parse(raw);
+  return AgentSettingsFileSchema.parse(raw);
 }
 
 /** M7-5：一次运行持有的会话上下文（锁 + 历史投影）。 */

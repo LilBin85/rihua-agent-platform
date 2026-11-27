@@ -1,5 +1,4 @@
 import { resolve } from 'node:path';
-import { z } from 'zod';
 import {
   StdioTransport,
   StreamableHttpTransport,
@@ -14,6 +13,7 @@ import {
   type ToolResultEvent,
   type ToolResultEventResult,
 } from '@earendil-works/pi-coding-agent';
+import { McpServerSettingSchema, type McpServerSetting } from '../contracts/agent-settings.js';
 
 /**
  * MCP 接入（M7-7b）：配置/凭证边界仍由本模块守，连接与工具注册交给 Pi 的 `createMcpExtension`。
@@ -24,43 +24,8 @@ import {
  * - 本模块只做：配置校验、`${VAR}` 引用解析、stdio 环境白名单、结果脱敏与错误文案隐藏、日志落点。
  */
 
-const NameSchema = z.string().regex(/^[A-Za-z0-9_-]{1,64}$/);
-export const McpServerSettingSchema = z.discriminatedUnion('type', [
-  z.object({
-    name: NameSchema,
-    type: z.literal('stdio'),
-    command: z.string().min(1).max(512),
-    args: z.array(z.string().max(2048)).max(32).optional(),
-    env: z.record(z.string().regex(/^[A-Za-z_][A-Za-z0-9_]*$/), z.string().max(2048)).optional(),
-    cwd: z.string().min(1).max(1024).optional(),
-    enabled: z.boolean().default(true),
-    description: z.string().max(500).optional(),
-  }),
-  z.object({
-    name: NameSchema,
-    type: z.literal('http'),
-    url: z.string().url().refine((value) => /^https?:\/\//i.test(value), 'MCP URL 必须使用 HTTP 或 HTTPS'),
-    headers: z.record(z.string().min(1).max(128), z.string().min(1).max(2048)).optional(),
-    enabled: z.boolean().default(true),
-    description: z.string().max(500).optional(),
-  }),
-]).superRefine((server, context) => {
-  const entries = server.type === 'stdio' ? Object.entries(server.env ?? {}) : Object.entries(server.headers ?? {});
-  for (const [key, value] of entries) {
-    const validReference = server.type === 'http' && /^authorization$/i.test(key)
-      ? /^(?:Bearer )?\$\{[A-Za-z_][A-Za-z0-9_]*\}$/i.test(value)
-      : /^\$\{[A-Za-z_][A-Za-z0-9_]*\}$/.test(value);
-    if (!validReference) context.addIssue({ code: 'custom', message: `MCP 环境变量/请求头 ${key} 必须使用环境变量引用` });
-  }
-  if (server.type === 'http') {
-    const url = new URL(server.url);
-    if (url.username || url.password) context.addIssue({ code: 'custom', message: 'MCP URL 不得嵌入用户名或密码' });
-    for (const [key, value] of url.searchParams) {
-      if (!ENV_REFERENCE.test(value)) context.addIssue({ code: 'custom', message: `MCP URL query 参数 ${key} 必须使用环境变量引用` });
-    }
-  }
-});
-export type McpServerSetting = z.infer<typeof McpServerSettingSchema>;
+export { McpServerSettingSchema };
+export type { McpServerSetting };
 
 /** 单请求超时（秒）：沿用旧实现的 10s（ADR 0011 矩阵 #8）。 */
 export const MCP_REQUEST_TIMEOUT_SECONDS = 10;
@@ -79,7 +44,6 @@ export function resolveMcpReferences(value: string, env: NodeJS.ProcessEnv = pro
   });
 }
 
-const ENV_REFERENCE = /^\$\{([A-Za-z_][A-Za-z0-9_]*)\}$/;
 const SYSTEM_ENV_KEYS = new Set([
   'PATH', 'PATHEXT', 'SYSTEMROOT', 'WINDIR', 'COMSPEC', 'TEMP', 'TMP', 'TMPDIR',
   'USERPROFILE', 'HOME', 'HOMEDRIVE', 'HOMEPATH', 'APPDATA', 'LOCALAPPDATA', 'PROGRAMDATA', 'SYSTEMDRIVE',

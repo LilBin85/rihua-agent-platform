@@ -1,4 +1,5 @@
 import type { NodeSessionMeta } from '../../core/inspect';
+import type { CustomSkillInjection } from '../../contracts/agent-settings';
 
 /** 面板前端的 HTTP 契约：只经 HTTP/SSE 取数，不直接触碰文件系统（R-LAY-09）。 */
 
@@ -77,7 +78,7 @@ export async function deleteSession(conversationId: string): Promise<void> {
   }
 }
 
-export type ManagedSkillNode = 'plan' | 'scout' | 'analyst' | 'designer' | 'critic';
+export type ManagedSkillNode = CustomSkillInjection['nodes'][number];
 
 export interface ManagedMcpServer {
   name: string;

@@ -1,7 +1,13 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { loadSkillsFromDir, stripFrontmatter } from '@earendil-works/pi-coding-agent';
-import { z } from 'zod';
+import {
+  BUILTIN_SKILL_NAMES,
+  CUSTOM_SKILL_NODE_NAMES,
+  CustomSkillInjectionItemSchema,
+  CustomSkillInjectionSchema,
+  type CustomSkillInjection,
+} from '../../contracts/agent-settings.js';
 import type { NodeName } from './types.js';
 
 /**
@@ -18,26 +24,14 @@ import type { NodeName } from './types.js';
  * 所以仍由代码注入正文，而不是交给模型按需读取。
  */
 
-/** 内置 skill 名单是契约（R-TYP-06）：目录集合必须与它完全一致，多一个少一个都报错。 */
-export const SKILL_NAMES = [
-  'rihua-category-knowledge',
-  'review-analysis-method',
-  'prd-writing-standard',
-  'ad-law-compliance',
-] as const;
+/** 内置 skill 名单是契约（R-TYP-06）：唯一来源在 `contracts/agent-settings.ts`，此处只是同一数组的别名。 */
+export const SKILL_NAMES = BUILTIN_SKILL_NAMES;
 export type SkillName = (typeof SKILL_NAMES)[number];
 
 const SKILLS_DIR = path.join(import.meta.dirname, 'skills');
 
-export const CUSTOM_SKILL_NODE_NAMES = ['plan', 'scout', 'analyst', 'designer', 'critic'] as const;
-export const CustomSkillInjectionItemSchema = z.object({
-  id: z.string().regex(/^[A-Za-z0-9_-]{1,64}$/),
-  name: z.string().min(1).max(120),
-  content: z.string().trim().min(1).max(64 * 1024),
-  nodes: z.array(z.enum(CUSTOM_SKILL_NODE_NAMES)).min(1),
-});
-export const CustomSkillInjectionSchema = z.array(CustomSkillInjectionItemSchema).max(64);
-export type CustomSkillInjection = z.infer<typeof CustomSkillInjectionItemSchema>;
+export { CUSTOM_SKILL_NODE_NAMES, CustomSkillInjectionItemSchema, CustomSkillInjectionSchema };
+export type { CustomSkillInjection };
 
 export class SkillInjectionError extends Error {
   constructor(message: string) {
