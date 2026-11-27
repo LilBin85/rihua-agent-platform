@@ -8,7 +8,7 @@ import type { LlmProvider } from '../../src/core/types.js';
 import { InsightsSchema, PrdSchema, type Feature, type Review, type TaskState } from '../../src/pipelines/rihua/types.js';
 import { INSIGHTS_FILE } from '../../src/pipelines/rihua/constants.js';
 import { listReviews } from '../../src/mcp/rihua-data/data-source.js';
-import { EVAL_CONFIG, EVALS_TASKS_ROOT, evalTaskId } from './harness.js';
+import { EVAL_CONFIG, evalTaskId } from './harness.js';
 
 /**
  * A 档（架构 §10 对照基线）：一个强模型 agent 自主完成采集到 PRD，无编排骨架。
@@ -156,9 +156,9 @@ function renderPrdMarkdown(deliverable: ADeliverable): string {
   ].join('\n');
 }
 
-export async function runTierA(provider: LlmProvider, dryRun: boolean): Promise<TaskState> {
+export async function runTierA(provider: LlmProvider, dryRun: boolean, tasksRoot: string): Promise<TaskState> {
   const clock = systemClock;
-  const blackboard = Blackboard.open(EVALS_TASKS_ROOT, evalTaskId('A'), RIHUA_LAYOUT, clock);
+  const blackboard = Blackboard.open(tasksRoot, evalTaskId('A'), RIHUA_LAYOUT, clock);
   // A 档是 15 轮单 agent loop，不能套 analyst 的「单次调用+重试」档；
   // 用全局预算档做 A 档的 agent loop 上限（复用既有常量，不自造数字，R-TYP-04）
   const agentBudgets = { ...NODE_BUDGETS, analyst: GLOBAL_BUDGET };

@@ -16,6 +16,12 @@
     "src/**/*.ts",
     "src/**/*.tsx",
     "tests/**/*.ts",
+    "evals/isolation.ts",
+    "evals/compare.ts",
+    "evals/memory-compare.ts",
+    "evals/score.ts",
+    "evals/chatbi/*.ts",
+    "evals/runners/*.ts",
     "evals/real-smoke.ts",
     "evals/real-smoke-core.ts",
     "vitest.config.ts"

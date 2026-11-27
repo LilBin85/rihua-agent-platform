@@ -3,7 +3,8 @@ import path from 'node:path';
 import { createDryRunProvider, createZhipuProvider, loadZhipuConfig, ProviderNotConfiguredError } from '../src/pipelines/rihua/models.js';
 import { runTierA } from './runners/tier-a.js';
 import { runTierC } from './runners/tier-c.js';
-import { EVAL_CONFIG, EVALS_TASKS_ROOT, readTierArtifact, type TierArtifact } from './runners/harness.js';
+import { EVAL_CONFIG, evalTaskId, readTierArtifact, type TierArtifact } from './runners/harness.js';
+import { assertEvalTargetsAvailable, resolveEvalIsolation } from './isolation.js';
 import {
   checkFeatureRules,
   checkPrdSections,
@@ -16,10 +17,8 @@ import {
 /**
  * 三档评测入口（架构 §10）：A 单 agent / B 纯 workflow / C 混合。
  * 固定命题 + 固定数据集 + 固定种子（evals/config.json，R-TST-06）。
- * 用法：pnpm eval:compare [--dry-run]
+ * 用法：EVAL_RUN_ID=<id> pnpm eval:compare <--dry-run|--real> [--run-id <id>] [--score-only]
  */
-
-const EVAL_ROOT = path.resolve(process.cwd(), 'evals', 'results');
 
 function loadLocalEnv(): void {
   const envPath = path.resolve(process.cwd(), '.env');
@@ -157,28 +156,53 @@ function renderInsightsSideBySide(
 }
 
 async function main(): Promise<void> {
-  const dryRun = process.argv.includes('--dry-run');
+  const isolation = resolveEvalIsolation({ defaultDryRun: false });
+  const dryRun = isolation.mode === 'dry-run';
   const scoreOnly = process.argv.includes('--score-only');
+  const suffix = isolation.mode;
+
+  const reportPath = path.join(isolation.resultsDir, `compare-${suffix}.md`);
+  const sheetPath = path.join(isolation.resultsDir, `golden-scoring-sheet-${suffix}.md`);
+  const sideBySidePath = path.join(isolation.resultsDir, `insights-side-by-side-${suffix}.md`);
+
+  assertEvalTargetsAvailable(
+    isolation,
+    {
+      taskDirs: [
+        path.join(isolation.tasksRoot, evalTaskId('A')),
+        path.join(isolation.tasksRoot, evalTaskId('C')),
+        path.join(isolation.memoryStoreRoot, '_memory', 'rihua-eval-c'),
+      ],
+      reportFiles: [reportPath, sheetPath, sideBySidePath],
+    },
+    { allowExistingTasks: scoreOnly },
+  );
+
   if (!dryRun) loadLocalEnv();
   const provider = dryRun
     ? createDryRunProvider()
     : createZhipuProvider(loadZhipuConfig(process.env));
 
-  fs.mkdirSync(EVAL_ROOT, { recursive: true });
-  const suffix = dryRun ? 'dry-run' : 'real';
+  fs.mkdirSync(isolation.tasksRoot, { recursive: true });
+  fs.mkdirSync(isolation.resultsDir, { recursive: true });
 
-  process.stdout.write(`[eval] 评测开始（A 单 agent / C 混合，seed=${EVAL_CONFIG.seed}，${suffix}${scoreOnly ? '，仅重新打分' : ''}）\n`);
+  process.stdout.write(
+    `[eval] 评测开始（A 单 agent / C 混合，runId=${isolation.runId}，seed=${EVAL_CONFIG.seed}，${suffix}${scoreOnly ? '，仅重新打分' : ''}）\n`,
+  );
   if (!scoreOnly) {
     // A/C 互不依赖（独立任务目录与记忆 pipeline），并行跑压 wallclock
-    const [, stateC] = await Promise.all([runTierA(provider, dryRun), runTierC(provider)]);
+    const [, stateC] = await Promise.all([
+      runTierA(provider, dryRun, isolation.tasksRoot),
+      runTierC(provider, { tasksRoot: isolation.tasksRoot, memoryStoreRoot: isolation.memoryStoreRoot }),
+    ]);
     process.stdout.write(`[eval] C=${stateC.state}\n`);
   }
 
-  const artifacts = [readTierArtifact('A', EVALS_TASKS_ROOT), readTierArtifact('C', EVALS_TASKS_ROOT)];
+  const artifacts = [readTierArtifact('A', isolation.tasksRoot), readTierArtifact('C', isolation.tasksRoot)];
   const rows = artifacts.map(tierRow);
 
   const report = [
-    `# 三档评测汇总（${suffix}，seed=${EVAL_CONFIG.seed}）`,
+    `# 三档评测汇总（${suffix}，runId=${isolation.runId}，seed=${EVAL_CONFIG.seed}）`,
     '',
     `命题：${EVAL_CONFIG.topic}`,
     '',
@@ -187,13 +211,8 @@ async function main(): Promise<void> {
     '> 洞察质量（golden 1–5 分）为人工评分，见 golden 评分表；表中其余数字全部来自各档任务目录的 ledger.jsonl / 复算脚本（R-TST-05）。',
     '',
   ].join('\n');
-  const reportPath = path.join(EVAL_ROOT, `compare-${suffix}.md`);
   fs.writeFileSync(reportPath, report, 'utf8');
-
-  const sheetPath = path.join(EVAL_ROOT, `golden-scoring-sheet-${suffix}.md`);
   fs.writeFileSync(sheetPath, renderGoldenSheet(goldenFile(), artifacts), 'utf8');
-
-  const sideBySidePath = path.join(EVAL_ROOT, `insights-side-by-side-${suffix}.md`);
   fs.writeFileSync(sideBySidePath, renderInsightsSideBySide(goldenFile(), artifacts), 'utf8');
 
   process.stdout.write(report);
@@ -206,6 +225,9 @@ try {
   await main();
 } catch (error) {
   if (error instanceof ProviderNotConfiguredError) {
+    process.stderr.write(`${error.message}\n`);
+    process.exitCode = 1;
+  } else if (error instanceof Error) {
     process.stderr.write(`${error.message}\n`);
     process.exitCode = 1;
   } else {

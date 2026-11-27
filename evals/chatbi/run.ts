@@ -10,12 +10,14 @@ import { runChatbi } from '../../src/pipelines/chatbi/state-machine.js';
 import type { ChatbiResult } from '../../src/pipelines/chatbi/types.js';
 import type { LlmProvider } from '../../src/core/types.js';
 import { isAdditiveMetric, recomputeAggregate } from './recompute.js';
+import { assertEvalTargetsAvailable, resolveEvalIsolation } from '../isolation.js';
 
 /**
  * chatbi 50 题回归（M4-6）。
  *
  * 默认 `--dry-run`：确定性规则 provider，零成本、可复现，用于门禁首跑；
  * `--real`：真实模型（需 .env 的 ZHIPU_API_KEY / ZHIPU_BASE_URL）。
+ * 须设置 EVAL_RUN_ID 或 --run-id <id> 隔离运行目录与报告输出。
  * 数值题用独立手写 SQL 复算（不复用编译器），R-TST-05。
  */
 
@@ -33,8 +35,6 @@ interface QuestionOutcome {
   reasons: string[];
 }
 
-const ROOT = path.resolve(process.cwd(), 'tasks/evals/chatbi');
-const RESULTS_DIR = path.resolve(process.cwd(), 'evals/results');
 const QUESTIONS_PATH = path.resolve(process.cwd(), 'evals/chatbi/questions.json');
 
 function classificationOf(result: ChatbiResult): Question['expect'] | 'failed' {
@@ -46,7 +46,16 @@ function classificationOf(result: ChatbiResult): Question['expect'] | 'failed' {
 }
 
 async function main(): Promise<void> {
-  const dryRun = !process.argv.includes('--real');
+  const isolation = resolveEvalIsolation({ defaultDryRun: true });
+  const dryRun = isolation.mode === 'dry-run';
+  const rootDir = path.join(isolation.tasksRoot, 'chatbi');
+  const outputPath = path.join(isolation.resultsDir, `chatbi-${isolation.mode}.md`);
+
+  assertEvalTargetsAvailable(isolation, {
+    taskDirs: [rootDir],
+    reportFiles: [outputPath],
+  });
+
   if (!fs.existsSync(DB_PATH)) {
     process.stderr.write(`缺少 ${DB_PATH}：请先运行 pnpm dw:build\n`);
     process.exitCode = 1;
@@ -66,14 +75,13 @@ async function main(): Promise<void> {
   const connection = await dbInstance.connect();
 
   const outcomes: QuestionOutcome[] = [];
-  // 任务目录用 ASCII 的运行戳命名，避免重复跑批互相覆盖；运行产物在 tasks/（gitignore）。
-  const runStamp = new Date().toISOString().replace(/\D/g, '').slice(0, 14);
   try {
+    fs.mkdirSync(rootDir, { recursive: true });
     for (const [index, question] of questions.entries()) {
       if (process.env.DEBUG_EVAL === '1') process.stderr.write(`[eval] ${index + 1}/50 ${question.id}\n`);
       const result = await runChatbi({
-        rootDir: ROOT,
-        taskId: `chatbi-eval-${question.id}-${runStamp}`,
+        rootDir,
+        taskId: `chatbi-eval-${question.id}`,
         question: question.question,
         provider,
         toolset,
@@ -88,7 +96,7 @@ async function main(): Promise<void> {
     dataSource.close();
   }
 
-  report(outcomes, dryRun);
+  report(outcomes, dryRun, outputPath, isolation.runId);
 }
 
 function createRealProvider(): LlmProvider {
@@ -125,11 +133,12 @@ async function assess(
   return { question, result, pass: reasons.length === 0, reasons };
 }
 
-function report(outcomes: QuestionOutcome[], dryRun: boolean): void {
+function report(outcomes: QuestionOutcome[], dryRun: boolean, outputPath: string, runId: string): void {
   const categories: Question['expect'][] = ['answer', 'clarify', 'deny', 'empty'];
   const lines: string[] = [
-    `# chatbi 50 题回归（${dryRun ? 'dry-run' : 'real'}）`,
+    `# chatbi 50 题回归（${dryRun ? 'dry-run' : 'real'}，runId=${runId}）`,
     '',
+    `- 运行标识：${runId}`,
     `- 运行时间：${new Date().toISOString()}`,
     `- 模式：${dryRun ? 'dry-run（确定性规则 provider，零成本）' : 'real（真实模型）'}`,
     `- 题集：evals/chatbi/questions.json（50 题）`,
@@ -163,12 +172,20 @@ function report(outcomes: QuestionOutcome[], dryRun: boolean): void {
     );
   }
 
-  fs.mkdirSync(RESULTS_DIR, { recursive: true });
-  const outputPath = path.join(RESULTS_DIR, `chatbi-${dryRun ? 'dry-run' : 'real'}.md`);
+  fs.mkdirSync(path.dirname(outputPath), { recursive: true });
   fs.writeFileSync(outputPath, `${lines.join('\n')}\n`, 'utf8');
   process.stdout.write(`${lines.slice(0, 12).join('\n')}\n\n报告：${outputPath}\n`);
 
   if (failures.length > 0) process.exitCode = 1;
 }
 
-await main();
+try {
+  await main();
+} catch (error) {
+  if (error instanceof Error) {
+    process.stderr.write(`${error.message}\n`);
+    process.exitCode = 1;
+  } else {
+    throw error;
+  }
+}

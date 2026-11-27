@@ -22,16 +22,6 @@ export const CHECKLIST = JSON.parse(
   fs.readFileSync(new URL('../golden/prd-checklist.json', import.meta.url), 'utf8'),
 );
 
-/**
- * 评测产物根目录。dry-run 走独立目录：dry-run 的确定性夹具若写进真实目录，
- * 会把上一次真实跑批的 insights.md / prd.md 覆盖掉（实测发生过，A 档产物被覆盖成 3 条夹具）。
- */
-export const EVALS_TASKS_ROOT = path.resolve(
-  process.cwd(),
-  'tasks',
-  process.argv.includes('--dry-run') ? 'evals-dryrun' : 'evals',
-);
-
 /** 评测档位：A 单 agent / C 混合（B 纯 workflow 档按验收人要求移除，见 docs/M3-eval-report.md）。 */
 export type TierName = 'A' | 'C';
 
@@ -52,10 +42,14 @@ export function parseInsightsMarkdown(markdown: string): ParsedInsight[] {
   for (const line of markdown.split('\n')) {
     const match = INSIGHT_LINE.exec(line.trim());
     if (match === null) continue;
+    const id = match[1];
+    const statement = match[2];
+    const sourcesRaw = match[3];
+    if (id === undefined || statement === undefined || sourcesRaw === undefined) continue;
     insights.push({
-      id: match[1],
-      statement: match[2],
-      sourceIds: match[3].split('、').map((s) => s.trim()).filter((s) => s.length > 0),
+      id,
+      statement,
+      sourceIds: sourcesRaw.split('、').map((s) => s.trim()).filter((s) => s.length > 0),
     });
   }
   return insights;
