@@ -12,7 +12,7 @@ import { Type } from 'typebox';
 import { z } from 'zod';
 import { Blackboard, systemClock } from '../../src/core/blackboard.js';
 import { BudgetExceededError, Ledger, type AttemptReservation } from '../../src/core/ledger.js';
-import { GLOBAL_BUDGET } from '../../src/core/constants.js';
+import { GLOBAL_BUDGET, LLM_RETRY_DELAYS_MS } from '../../src/core/constants.js';
 import { createCompactionDisabledExtension } from '../../src/core/harness/compaction.js';
 import { wrapAgentStreamWithBudget } from '../../src/core/harness/request-budget.js';
 import { createHarnessSettingsManager } from '../../src/core/harness/structured-turn.js';
@@ -39,8 +39,12 @@ import { EVAL_CONFIG, evalTaskId } from './harness.js';
  */
 
 const A_MAX_ROUNDS = 15;
-/** 单次请求最大输出 token：不显式给会按物理上限 131320 预扣，15 轮直接吃穿全局预算（M7-7c 实测教训）。 */
-const A_MAX_OUTPUT_TOKENS = 8_192;
+/**
+ * 单次请求最大输出 token：不显式给会按物理上限 131320 预扣，15 轮直接吃穿预算（M7-7c 实测教训）。
+ * 真实跑批实测 8192 会在 `deliver_report` 的 PRD JSON 上截断（输出顶满 → 实际总量比预扣多 11 token
+ * → 触发 M7-1 的 node overrun 硬阻断）；中文 JSON 交付物需要更大余量，故取 16k。
+ */
+const A_MAX_OUTPUT_TOKENS = 16_384;
 const A_TOOLS = ['list_reviews', 'deliver_report'] as const;
 
 const DeliverableSchema = z.object({
@@ -224,10 +228,12 @@ async function runTierAExclusive(
     const binding = await provider.createHarnessRuntime?.({ node: 'analyst' });
     if (binding === undefined) throw new Error(`Provider "${provider.name}" 未配置 A 档 harness runtime`);
     const cwd = process.cwd();
-    // Legacy A 档没有重试：显式关掉 Agent/摘要重试，锁死 provider retry = 0（R-ERR 口径不变）。
+    // Agent 级重试 1 次（与 Scout 同口径）：真实跑批实测到 `UND_ERR_SOCKET` 这类瞬态断连，
+    // 一次重试足以跨过；provider 内建 retry 仍锁死为 0，重试由 Pi 的 Agent 层统一计数。
     const settingsManager = createHarnessSettingsManager({
-      enabled: false,
-      maxRetries: 0,
+      enabled: true,
+      maxRetries: 1,
+      baseDelayMs: LLM_RETRY_DELAYS_MS[0],
       provider: { maxRetries: 0 },
     });
     const admitted = new Map<string, AttemptReservation>();

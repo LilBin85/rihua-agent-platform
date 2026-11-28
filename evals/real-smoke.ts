@@ -9,7 +9,7 @@ import { createDwToolset } from '../src/index.js';
 import { DwDataSource } from '../src/mcp/dw/data-source.js';
 import { createChatbiDryRunProvider } from '../src/pipelines/chatbi/dry-run.js';
 import { runChatbi } from '../src/pipelines/chatbi/state-machine.js';
-import { assessChatbi, assessRoute, newRunId, type ChatbiSmokeCase, type RouteSmokeCase, type SmokeOutcome } from './real-smoke-core.js';
+import { assessChatbi, assessRoute, ledgerUsage, newRunId, type ChatbiSmokeCase, type RouteSmokeCase, type SmokeOutcome } from './real-smoke-core.js';
 
 const STOP_CNY = 1.5;
 const CANARY = { chatbi: ['rc01', 'rc07', 'rc09'], route: ['rr01', 'rr04', 'rr06'] };
@@ -50,6 +50,12 @@ export function meterProvider(base: LlmProvider, maxCalls: number) {
   let stopReason: string | undefined;
   const provider: LlmProvider = {
     name: base.name,
+    // M7-2 起 ChatBI query 节点走 Pi AgentSession：计量包装器必须转发 harness runtime，
+    // 否则 `runChatbi` 直接以「provider 未提供 Query harness runtime」失败（canary 实测）。
+    // harness 路径的用量不进本计数器，改由调用方从任务 ledger.jsonl 读取（见 ledgerUsage）。
+    ...(base.createHarnessRuntime === undefined
+      ? {}
+      : { createHarnessRuntime: (context) => base.createHarnessRuntime!(context) }),
     async chat(request) {
       if (stopReason === undefined && usage.calls >= maxCalls) stopReason = `Reached ${maxCalls} call attempts`;
       if (stopReason !== undefined) throw new Error(stopReason);
@@ -144,6 +150,7 @@ export async function runSmoke(argv = process.argv.slice(2)) {
   const source = chatbi.length > 0 ? await DwDataSource.create() : undefined;
   const outcomes: SmokeOutcome[] = [];
   let stopped: string | undefined;
+  let observedLedgerCostCNY = 0;
   try {
     fs.mkdirSync(runDir, { recursive: true });
     const catalog = source?.searchMetrics().metrics ?? [];
@@ -159,12 +166,14 @@ export async function runSmoke(argv = process.argv.slice(2)) {
         const before = meter?.usage() ?? zeroUsage();
         let actual: unknown;
         let reasons: string[];
+        let ledgerObserved: SmokeOutcome['usage'] | undefined;
         if ('expect' in sample && toolset !== undefined) {
           const taskId = `chatbi-${sample.id}`;
           const rootDir = path.join(runDir, 'tasks');
           const result = await runChatbi({ rootDir, taskId, question: sample.question, provider: chatbiProvider, toolset, catalog });
           actual = result;
           const taskDir = path.join(rootDir, taskId);
+          ledgerObserved = ledgerUsage(taskDir);
           const understandingPath = path.join(taskDir, 'understanding', 'understanding.json');
           const understanding = fs.existsSync(understandingPath)
             ? JSON.parse(fs.readFileSync(understandingPath, 'utf8')) as unknown
@@ -186,7 +195,14 @@ export async function runSmoke(argv = process.argv.slice(2)) {
         } else {
           throw new Error(`Missing data source for ${kind}`);
         }
-        const usage = difference(meter?.usage() ?? zeroUsage(), before);
+        // chatbi 走 AgentSession：用量以任务 ledger 为准；route 无任务目录，仍用 chat 计数器。
+        const usage = ledgerObserved ?? difference(meter?.usage() ?? zeroUsage(), before);
+        if (ledgerObserved !== undefined) {
+          observedLedgerCostCNY += ledgerObserved.costCNY;
+          if (real && observedLedgerCostCNY >= STOP_CNY) {
+            stopped ??= `Observed ledger cost reached ¥${STOP_CNY.toFixed(2)}`;
+          }
+        }
         const budgetStop = meter?.stopReason();
         if (budgetStop !== undefined) reasons.push(budgetStop);
         stopped ??= budgetStop;

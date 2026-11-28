@@ -1,3 +1,5 @@
+import fs from 'node:fs';
+import path from 'node:path';
 import { candidateMetrics } from '../src/pipelines/chatbi/arbitrate.js';
 import type { RouteDecision } from '../src/core/routing.js';
 import type { ChatbiResult, MetricCatalogItem } from '../src/pipelines/chatbi/types.js';
@@ -41,6 +43,34 @@ export interface SmokeUsage {
   cacheRead: number;
   costCNY: number;
   calls: number;
+}
+
+/**
+ * 从任务 `ledger.jsonl` 汇总真实用量（M7-2 之后 ChatBI query 走 Pi AgentSession，
+ * 请求由 `wrapAgentStreamWithBudget` 记账，不经过 canary 的 chat 计数器）。
+ * 只统计 `type === 'llm'` 的行；文件缺失返回 undefined，坏行按 0 处理。
+ */
+export function ledgerUsage(taskDir: string): SmokeUsage | undefined {
+  const file = path.join(taskDir, 'ledger.jsonl');
+  if (!fs.existsSync(file)) return undefined;
+  const usage: SmokeUsage = { inputTokens: 0, outputTokens: 0, cacheRead: 0, costCNY: 0, calls: 0 };
+  for (const line of fs.readFileSync(file, 'utf8').split('\n')) {
+    if (line.trim().length === 0) continue;
+    const row = JSON.parse(line) as {
+      type?: string;
+      inputTokens?: number;
+      outputTokens?: number;
+      cacheRead?: number;
+      costCNY?: number;
+    };
+    if (row.type !== 'llm') continue;
+    usage.calls += 1;
+    usage.inputTokens += row.inputTokens ?? 0;
+    usage.outputTokens += row.outputTokens ?? 0;
+    usage.cacheRead += row.cacheRead ?? 0;
+    usage.costCNY += row.costCNY ?? 0;
+  }
+  return usage;
 }
 
 export interface SmokeOutcome {

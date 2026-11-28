@@ -1,5 +1,8 @@
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
 import { describe, expect, it } from 'vitest';
-import { assessChatbi, assessRoute, newRunId, safeCostCny, type ChatbiSmokeCase, type RouteSmokeCase } from '../evals/real-smoke-core.js';
+import { assessChatbi, assessRoute, ledgerUsage, newRunId, safeCostCny, type ChatbiSmokeCase, type RouteSmokeCase } from '../evals/real-smoke-core.js';
 import type { MetricCatalogItem } from '../src/pipelines/chatbi/types.js';
 
 const catalog: MetricCatalogItem[] = [
@@ -43,5 +46,30 @@ describe('real smoke evaluation helpers', () => {
 
   it('creates isolated ASCII run ids', () => {
     expect(newRunId(new Date('2026-11-21T12:00:00.000Z'), 0.5)).toMatch(/^20261121120000-[a-z0-9]{6}$/);
+  });
+
+  it('真实跑批：ledgerUsage 只汇总 llm 行，缺文件返回 undefined', () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'smoke-ledger-'));
+    try {
+      expect(ledgerUsage(dir)).toBeUndefined();
+      fs.writeFileSync(
+        path.join(dir, 'ledger.jsonl'),
+        [
+          JSON.stringify({ type: 'llm', tokens: 100, inputTokens: 80, outputTokens: 20, cacheRead: 10, costCNY: 0.5 }),
+          JSON.stringify({ type: 'tool', name: 'list_reviews' }),
+          JSON.stringify({ type: 'llm', tokens: 50, inputTokens: 40, outputTokens: 10, costCNY: 0.25 }),
+        ].join('\n'),
+        'utf8',
+      );
+      expect(ledgerUsage(dir)).toEqual({
+        inputTokens: 120,
+        outputTokens: 30,
+        cacheRead: 10,
+        costCNY: 0.75,
+        calls: 2,
+      });
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
   });
 });

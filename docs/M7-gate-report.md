@@ -81,7 +81,7 @@ pnpm eval:memory --dry-run  -> 冷/热均 DONE，审计 3 行
 pnpm eval:chatbi --dry-run  -> answer 31/31 100%（50 题集，分类通过率全绿）
 ```
 
-> 口径：M3/M4 已定案「暂不跑真实模型跑批」，M7 不改变该决定；A 档真实分支已在 M7-11 迁到 AgentSession，但**未跑真实模型**（零出网），真实对比数字仍以历史归档 `evals/results/compare-glm53-low.md` 为准。
+> 口径：M3/M4 已定案「暂不跑真实模型跑批」，M7 门禁当时按零出网验收；**门禁后用户另行授权并已执行真实跑批（2026-11-28）**，结果见 [M7 真实模型跑批报告](M7-real-model-eval-report.md)：A 档 DONE（6 洞察 / 100% / 12-12 / ¥0.054）、C 档方差大（3 次 0/6/0 洞察）、ChatBI 50 题 46/50。历史 dry-run 数字与归档 `evals/results/compare-glm53-low.md` 保持不变。
 
 ### 4.4 红线与依赖边界扫描
 
@@ -113,7 +113,7 @@ R-ENV-06 pi-* 内部 /dist/ import                         -> 0
 
 ### 6.2 发现未改（跨包累积登记）
 
-1. A 档真实模型跑批未执行（用户既定决定），`pnpm eval:compare --real` 入口保留。
+1. ~~A 档真实模型跑批未执行~~ → **已执行（2026-11-28，用户授权）**，结论与缺陷记录见 [M7 真实模型跑批报告](M7-real-model-eval-report.md)；其中暴露的「维度取值域未暴露」「越权治理可被维度选择绕过」两条列为后续独立包。
 2. `bootstrapAsk` 的路由决策写入不在 `.run.lock` 保护范围内（M7-11 登记）。
 3. TUI 不加 taskId 执行锁（taskId 出厂唯一，无真实并发路径）。
 4. 账本/事件/trace 的 `appendFileSync` 中途被杀可留半行，读取方显式失败不做容错（R-ERR-03）。
