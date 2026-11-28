@@ -9,8 +9,9 @@
  *   都留在其中（R-LAY-05）。不写 `state.json`、不写 `events.jsonl`（没有状态机转移）。
  * - 唯一计量边界仍是 `wrapAgentStreamWithBudget`（provider dispatch）；工具调用走
  *   `Ledger.reserveToolAttempt → markAttemptDispatching → settleAttempt`（R-BUD-01/03）。
- * - M7-10 之前关闭 Pi 原生压缩：settings 关自动压缩，`session_before_compact` 取消
- *   手动 `/compact`（否则摘要请求会绕过预算包装器）。
+ * - M7-10 起按 R-MEM-07 §17.1 对 TUI 启用 Pi 原生 compaction：集中常量阈值，通过
+ *   `createCompactionGuardExtension` 保护最新用户输入/简短轮次、工具配对与预算准入，
+ *   所有摘要与重试请求走同一 `wrapAgentStreamWithBudget` 账本边界。
  * - 两个 profile 都只读：chatbi = 语义层三件套，rihua = 评论数据集分页。
  *   不挂 skills / MCP / Codemode / tool_search，也不暴露 `read` 工具（可读仓库 `.env`，
  *   需要先有路径逃逸守卫，另立包）。
@@ -33,6 +34,11 @@ import {
 import { Type } from 'typebox';
 import { Blackboard, systemClock } from './core/blackboard.js';
 import { FIRST_ROUND, GLOBAL_BUDGET, SESSIONS_DIR } from './core/constants.js';
+import {
+  createCompactionGuardExtension,
+  resolveCompactionSettings,
+  type HarnessCompactionPolicy,
+} from './core/harness/compaction.js';
 import {
   createDeterministicHarnessRuntime,
   createZhipuHarnessRuntime,
@@ -63,6 +69,9 @@ export type TuiProfile = (typeof TUI_PROFILES)[number];
 /** TUI 复用的节点身份：它就是被托管 agent 的账本 / trace 身份，不新增节点预算。 */
 const PROFILE_NODE: Readonly<Record<TuiProfile, NodeName>> = { chatbi: 'query', rihua: 'scout' };
 const TUI_TIER: ModelTier = 'cheap';
+/** M7-10（R-MEM-07 §17.1）：TUI 交互会话 Pi 原生 compaction 阈值与保留窗口常量。 */
+const TUI_COMPACT_TRIGGER_TOKENS = 64_000;
+const TUI_COMPACT_KEEP_RECENT_TOKENS = 16_000;
 /** dry-run 的确定性回答（不联网、零成本；只用来看链路是否通）。 */
 const TUI_DRY_RUN_REPLY = '（dry-run）TUI 链路已连通；未调用真实模型。';
 const LIST_REVIEWS_TOOL = 'list_reviews';
@@ -124,6 +133,8 @@ export interface TuiRuntimeOptions {
   readonly dw?: DwOptions;
   /** 测试注入：语义层工具集（缺省从 DuckDB 打开；单测避免拉起 DuckDB 线程）。 */
   readonly chatbiToolset?: ChatbiToolset;
+  /** 测试注入：覆盖默认 compaction 阈值（默认走 TUI_COMPACT_* 集中常量）。 */
+  readonly compactionPolicy?: HarnessCompactionPolicy;
 }
 
 export interface TuiRuntime {
@@ -135,11 +146,6 @@ export interface TuiRuntime {
   /** 关闭数据源并释放残余工具预扣（print 模式由 finally 调用；交互模式靠 session_shutdown）。 */
   readonly release: () => Promise<void>;
 }
-
-/** M7-10 前硬关闭压缩：三条路径（threshold / overflow / 手动 `/compact`）都走同一钩子。 */
-const createCompactionGuard = (): ExtensionFactory => (pi) => {
-  pi.on('session_before_compact', () => ({ cancel: true }));
-};
 
 /** 会话被替换（/new、/fork）或进程退出时释放本会话未执行的工具预扣。 */
 const createShutdownRelease = (
@@ -381,7 +387,13 @@ export async function createTuiRuntime(options: TuiRuntimeOptions): Promise<TuiR
 
   const sessionRunId = randomUUID();
   const { sessionDir, sessionFile } = blackboard.sessionFileFor(node, FIRST_ROUND, sessionRunId);
-  const settingsManager = createHarnessSettingsManager();
+  const compactionSettings = resolveCompactionSettings(
+    options.compactionPolicy ?? {
+      triggerTokens: TUI_COMPACT_TRIGGER_TOKENS,
+      keepRecentTokens: TUI_COMPACT_KEEP_RECENT_TOKENS,
+    },
+  );
+  const settingsManager = createHarnessSettingsManager(undefined, false, compactionSettings);
   const cwd = process.cwd();
 
   const releases = new Set<() => Promise<void>>();
@@ -427,7 +439,20 @@ export async function createTuiRuntime(options: TuiRuntimeOptions): Promise<TuiR
         systemPromptOverride: () => prepared.systemPrompt,
         appendSystemPromptOverride: () => [],
         extensionFactories: [
-          createCompactionGuard(),
+          createCompactionGuardExtension({
+            ledger,
+            node,
+            clock: systemClock,
+            deadlineMs,
+            preserveLatestUserInput: true,
+            buildAnchorBlock: () =>
+              options.profile === 'chatbi'
+                ? '会话只读约束：语义层问数会话（禁止裸 SQL，只用语义层工具）。'
+                : '会话只读约束：评论数据集浏览助手（只用 list_reviews 读取，不臆造数据）。',
+            onCancelled: (info) => {
+              process.stderr.write(`\n已跳过上下文压缩（${info.reason}）：${info.detail}\n`);
+            },
+          }),
           ...sessionTools.extensions,
           createShutdownRelease(async () => {
             releases.delete(sessionTools.release);

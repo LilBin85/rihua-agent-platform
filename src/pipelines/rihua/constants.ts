@@ -13,8 +13,12 @@ export type { Budget } from '../../core/constants.js';
 export { MINUTE_MS, GLOBAL_BUDGET, MAX_STATE_TRANSITIONS } from '../../core/constants.js';
 export { LLM_RETRY_DELAYS_MS, TOOL_TIMEOUT_MS, TOOL_RETRY_LIMIT } from '../../core/constants.js';
 export { BUDGET_WARNING_RATIO, CONTEXT_MAX_CHARS, SCOPE_MAX_ITEMS } from '../../core/constants.js';
-export { SCOUT_CONTEXT_MAX_TOKENS, SCOUT_COMPACT_KEEP_TURNS } from '../../core/constants.js';
 export { STATE_FILE, LEDGER_FILE, EVENTS_FILE, FIRST_ROUND } from '../../core/constants.js';
+
+/** M7-10（R-MEM-07 §17.1）：Scout Pi 原生 compaction 触发阈值、保留窗口与单轮输出预扣上限。 */
+export const SCOUT_COMPACT_TRIGGER_TOKENS = 32_000;
+export const SCOUT_COMPACT_KEEP_RECENT_TOKENS = 8_000;
+export const SCOUT_MAX_OUTPUT_TOKENS = 4_096;
 
 // ---------------------------------------------------------------------------
 // rihua 编排布局（架构 §8.1 六区 + §9.2 预算表 + §4.1 状态集）

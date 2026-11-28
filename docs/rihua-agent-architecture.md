@@ -352,18 +352,21 @@ interface MemoryEntry {
 
 **安全与合规**：只存提炼结论；audit 不存正文；PII 入库前正则拦截（R-DAT-01/R-OBS-04）；记忆是参考不是事实，量化结论仍必须由本次 `sourceId` 支撑（R-MEM-05）。
 
-### 8.4 短期记忆（工作记忆，M2.5）
+### 8.4 短期记忆（工作记忆，M2.5 / M7-10 演进）
 
-**问题**：Scout 最多 16 轮，每轮 `list_reviews` 返回 20 条评论 JSON，`messages` 无上限增长；Designer/Critic 的输入也随产物变长。上下文越长，注意力越稀释（context rot），且成本上升。
+**问题**：Scout 最多 15 轮（含 1 个收尾回合），每轮工具调用返回大量评论与脚本结果，长对话与多轮交互式 TUI 会话均存在上下文无上限增长、注意力稀释（context rot）与超窗风险。
 
-**实现**（`context-budget.ts`，确定性代码，不额外调模型）：
+**实现（按 `R-MEM-07` §17.1 分层治理，M7-10）**：
 
-- `estimateTokens(text)`：CJK 按 1 token/字、其余按 4 字符/token，乘 1.1 保守系数；只用于预算，不用于计费（计费仍以 provider usage 为准）；
-- `capText(text, maxTokens, label)`：超限截断并标记，供 Designer/Critic 输入；
-- `compactMessages(messages, summaries, keepTurns)`：Scout 每轮结束若超 `SCOUT_CONTEXT_MAX_TOKENS=32000`，保留首条任务 brief + 最近 2 轮，把更早的 `toolResult` 内容替换为执行时记录的一行摘要（如“已读 20 条，累计 137，total 200”）；
-- 写一条 `context.compacted` 事件（`from/to=COLLECTING`，`reason` 含清理条数与压缩前后估算）；不写 ledger（没有调用发生）。
+- **跨任务业务会话（`src/core/session.ts`）**：沿用确定性摘要与 `facts` 继承（`tasks/_sessions/<id>/conversation.jsonl`，最近 3 轮 / 1200 字上限），不调模型；
+- **任务内节点 / 交互 `AgentSession`（`src/core/harness/compaction.ts`）**：仅对通过测试门禁的 profile（`scout` 与 `tui`）启用 Pi 原生 compaction；结构化节点（`structured-turn.ts`）与 `chatbi` `query` 保持自动禁用 + `session_before_compact` 双关：
+  - 阈值与保留窗口常量化换算为 Pi `reserveTokens` / `keepRecentTokens`（Scout `32_000 / 8_000`、TUI `64_000 / 16_000`）；
+  - `session_before_compact` 确定性校验 `toolCall`/`toolResult` 配对完整性、保护单轮简短会话与当前用户输入，并做预算前置准入（不足时零调用取消，Scout 按已有落盘产物降级收尾）；
+  - `context` 扩展钩子每次请求前把确定性任务锚点（命题、品类、目标条数、已落盘进度及多轮切出时的最新用户输入）重挂载到 `compactionSummary` 头部；
+  - 触发路径（`threshold` / `overflow` / `manual`）、split-turn 多段请求与摘要重试统一穿过 `wrapAgentStreamWithBudget` 记 `requests.jsonl` 与 `ledger.jsonl`，受控元数据写入 `trace.jsonl`（`source: 'pi_native'`，不再向 `events.jsonl` 写 `context.compacted`）；
+- **Token 估算器保留（`src/core/context-budget.ts`）**：已清理旧确定性 `compactMessages()`，保留 `estimateTokens(text)`（CJK 1 token/字、其余 4 字符/token × 1.1 保守系数）与 `estimateMessageTokens(message)`，供请求预算预扣、compaction 前置估测及长期记忆召回/写入复用（计费仍以 provider usage 为准）。
 
-**与预算降级阶梯的关系**：§9.2 阶梯第 2 步“上下文截断”复用 `capText`，不重复实现；工作记忆是主动卫生，阶梯是被动降级。
+**与预算降级阶梯的关系**：§9.2 阶梯第 2 步“上下文截断”使用 `src/core/budget-guard.ts` 的 `truncateContext`；工作记忆压缩是长会话主动上下文整理，预算不足时仍严格回落到阶梯降级收尾。
 
 ### 8.5 记忆、blackboard 与 RAG 的边界
 

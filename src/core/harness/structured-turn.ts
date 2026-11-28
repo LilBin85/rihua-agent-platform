@@ -18,6 +18,10 @@ import type {
   NodeName,
   NodeOutput,
 } from '../types.js';
+import {
+  createCompactionDisabledExtension,
+  type HarnessCompactionSettings,
+} from './compaction.js';
 import { resolveHarnessRuntimeBinding } from './model-runtime.js';
 import {
   wrapAgentStreamWithBudget,
@@ -89,18 +93,31 @@ export function buildStructuredSystemPrompt(system: string, schema: z.ZodType<un
 }
 
 /**
- * 构造隔离内存 SettingsManager（生产默认强制关闭 compaction、cacheWarming 与 provider retry）。
+ * 构造隔离内存 SettingsManager（生产默认强制关闭 compaction、cacheWarming 与 provider retry；
+ * 仅允许 M7-10 过门禁的 profile 显式传入启用配置）。
  */
 export function createHarnessSettingsManager(
   retrySettings?: HarnessRetrySettingsOverride,
   allowProviderRetryForTest = false,
+  compaction?: HarnessCompactionSettings,
 ): SettingsManager {
   const providerMaxRetries =
     allowProviderRetryForTest === true ? (retrySettings?.provider?.maxRetries ?? 0) : 0;
 
   return SettingsManager.inMemory(
     {
-      compaction: { enabled: false },
+      compaction:
+        compaction?.enabled === true
+          ? {
+              enabled: true,
+              ...(compaction.reserveTokens !== undefined
+                ? { reserveTokens: compaction.reserveTokens }
+                : {}),
+              ...(compaction.keepRecentTokens !== undefined
+                ? { keepRecentTokens: compaction.keepRecentTokens }
+                : {}),
+            }
+          : { enabled: false },
       cacheWarming: 'off',
       retry: {
         enabled: retrySettings?.enabled ?? true,
@@ -303,6 +320,7 @@ export async function runHarnessStructuredTurn<T>(
     systemPromptOverride: () => fullSystemPrompt,
     appendSystemPromptOverride: () => [],
     extensionFactories: [
+      createCompactionDisabledExtension(),
       (pi) => {
         pi.on('before_agent_start', () => ({ systemPrompt: fullSystemPrompt }));
       },

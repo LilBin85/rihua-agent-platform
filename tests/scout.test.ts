@@ -393,35 +393,76 @@ describe('Scout 死循环四道闸（本包实现两道）', () => {
   });
 });
 
-describe('Scout 工作记忆压缩（M2.5-1 / 架构 §8.4）', () => {
+describe('Scout Pi 原生 Compaction（M7-10 / R-MEM-07 §17.1）', () => {
   let rootDir: string;
 
   beforeEach(() => {
-    rootDir = fs.mkdtempSync(path.join(os.tmpdir(), 'm7-3-scout-compact-'));
+    rootDir = fs.mkdtempSync(path.join(os.tmpdir(), 'm7-10-scout-compact-'));
   });
 
   afterEach(() => {
     fs.rmSync(rootDir, { recursive: true, force: true });
   });
 
-  it('消息超上下文预算时触发确定性压缩：brief 与最近轮次不丢、写 context.compacted 事件、不写 ledger', async () => {
-    // 每页 2 条、单条文本约 2 万字 → 第 2 轮结束后估算必超 32000
-    const longText = '差'.repeat(20_000);
+  it('超过阈值触发 Pi 原生 compaction：锚点保留命题与进度、独立入账、trace 脱敏且不写伪转移', async () => {
+    const longText = '差'.repeat(2_400);
     const bigDataset: Review[] = [
       { sourceId: 'jd-1', platform: 'jd', category: '洗衣凝珠', rating: 1, text: longText },
       { sourceId: 'jd-2', platform: 'jd', category: '洗衣凝珠', rating: 2, text: longText },
     ];
-    const provider = createFakeProvider({
-      script: (round) =>
-        round <= 3
-          ? assistantMessage([
-              toolCall(`call-${round}`, 'list_reviews', { category: '洗衣凝珠', limit: 2, offset: 0 }),
-            ])
-          : assistantMessage([{ type: 'text', text: '结束' }], 'stop'),
-    });
+    let summaryCalls = 0;
+    let mainCalls = 0;
+    const capturedPrompts: string[] = [];
+
+    const provider: ScoutProvider = {
+      name: 'fake-compact',
+      async chat() {
+        throw new Error('legacy chat path must not be called');
+      },
+      async createHarnessRuntime() {
+        return await createDeterministicHarnessRuntime({
+          providerId: `scout-compact-${randomUUID()}`,
+          zeroCostModels: true,
+          responder: (req) => {
+            if (req.prompt.system.includes('context summarization assistant')) {
+              summaryCalls += 1;
+              return {
+                text: '模型随意摘要（未提命题和条数）',
+                usage: { input: 200, output: 30, totalTokens: 230 },
+              };
+            }
+            mainCalls += 1;
+            capturedPrompts.push(JSON.stringify(req.prompt.messages));
+            if (mainCalls === 1) {
+              return fakeToolCallStream(
+                req.model,
+                assistantMessage([
+                  toolCall('call-list', 'list_reviews', { category: '洗衣凝珠', limit: 2, offset: 0 }),
+                ]),
+              );
+            }
+            if (mainCalls === 2) {
+              return fakeToolCallStream(
+                req.model,
+                assistantMessage([toolCall('call-save', 'save_batch', { sourceIds: ['jd-1', 'jd-2'] })]),
+              );
+            }
+            return fakeToolCallStream(
+              req.model,
+              assistantMessage([{ type: 'text', text: '采集完成结束' }], 'stop'),
+            );
+          },
+        });
+      },
+    };
 
     const env = createScoutEnv(rootDir);
-    const node = createScoutNode({ provider, toolset: createFakeToolset(bigDataset) });
+    const node = createScoutNode({
+      provider,
+      toolset: createFakeToolset(bigDataset),
+      compactionPolicy: { triggerTokens: 400, keepRecentTokens: 80 },
+      retrySettings: { enabled: true, maxRetries: 1, baseDelayMs: 0, provider: { maxRetries: 0 } },
+    });
     const output = await node.run({
       taskId: 'task-1',
       topic: '洗衣凝珠在年轻家庭市场的产品机会',
@@ -431,27 +472,135 @@ describe('Scout 工作记忆压缩（M2.5-1 / 架构 §8.4）', () => {
       clock: env.clock,
     });
 
-    expect(output.status).toBe('degraded'); // 2 条不算达标，但链路本身正常
-    const events = env.blackboard.readEvents();
-    const compacted = events.filter((event) => event.name === 'context.compacted');
-    expect(compacted.length).toBeGreaterThanOrEqual(1);
-    expect(compacted[0]!.reason).toContain('上下文压缩');
+    expect(output.status).toBe('ok');
+    expect(summaryCalls).toBeGreaterThanOrEqual(1);
+    expect(capturedPrompts.at(-1)).toContain('[确定性上下文锚点]');
+    expect(capturedPrompts.at(-1)).toContain('洗衣凝珠在年轻家庭市场的产品机会');
+    expect(capturedPrompts.at(-1)).toContain('已入库 2 条评论');
 
-    // 压缩后发给模型的请求里：首条 brief 原样保留，旧 toolResult 已是摘要
-    const lastRequest = provider.requests.at(-1)!;
-    expect(lastRequest.messages[0]!.role).toBe('user');
-    expect(JSON.stringify(lastRequest.messages[0])).toContain('调研命题');
-    const cleaned = lastRequest.messages.filter((m) => JSON.stringify(m).includes('[已清理]'));
-    expect(cleaned.length).toBeGreaterThanOrEqual(1);
+    // 不再向 events.jsonl 写旧的 context.compacted 伪状态转移
+    expect(env.blackboard.readEvents().some((event) => event.name === 'context.compacted')).toBe(false);
 
-    // 压缩不发生调用：账本里只有 LLM 与 tool 行，没有压缩行（R-BUD-02 口径不破）
-    const ledger = env.blackboard.readLedgerLines();
-    expect(ledger.every((line) => line.type === 'llm' || line.type === 'tool')).toBe(true);
+    // 摘要模型调用与主请求均独立入账，且 attemptId 互不重复
+    const llmLedger = env.blackboard.readLedgerLines().filter((line) => line.type === 'llm');
+    expect(llmLedger).toHaveLength(mainCalls + summaryCalls);
+    expect(new Set(llmLedger.map((line) => line.attemptId)).size).toBe(llmLedger.length);
+
+    // trace.jsonl 记录 pi_native compaction 且不含正文原文或摘要原文
     const traceCompactions = env.blackboard
       .readTraceEntries()
-      .filter((e) => e.kind === 'compaction.end' && e.source === 'deterministic');
+      .filter((e) => e.kind === 'compaction.end' && e.source === 'pi_native');
     expect(traceCompactions.length).toBeGreaterThanOrEqual(1);
-    expect(fs.readFileSync(env.blackboard.tracePath, 'utf8')).not.toContain('差'.repeat(20));
+    const rawTrace = fs.readFileSync(env.blackboard.tracePath, 'utf8');
+    expect(rawTrace).not.toContain('差'.repeat(20));
+    expect(rawTrace).not.toContain('模型随意摘要');
+  });
+
+  it('预算不足时禁止发摘要请求，保留已落盘评论并返回 degraded + 缺口', async () => {
+    const longText = '差'.repeat(2_400);
+    const bigDataset: Review[] = [
+      { sourceId: 'jd-1', platform: 'jd', category: '洗衣凝珠', rating: 1, text: longText },
+    ];
+    let summaryCalls = 0;
+    let mainCalls = 0;
+
+    const provider: ScoutProvider = {
+      name: 'fake-budget-compact',
+      async chat() {
+        throw new Error('legacy chat path must not be called');
+      },
+      async createHarnessRuntime() {
+        return await createDeterministicHarnessRuntime({
+          providerId: `scout-budget-compact-${randomUUID()}`,
+          zeroCostModels: true,
+          responder: (req) => {
+            if (req.prompt.system.includes('context summarization assistant')) {
+              summaryCalls += 1;
+              return '不应触发底层摘要';
+            }
+            mainCalls += 1;
+            if (mainCalls === 1) {
+              return fakeToolCallStream(
+                req.model,
+                assistantMessage([
+                  toolCall('call-list', 'list_reviews', { category: '洗衣凝珠', limit: 2, offset: 0 }),
+                  toolCall('call-save', 'save_batch', { sourceIds: ['jd-1'] }),
+                ]),
+              );
+            }
+            return fakeToolCallStream(
+              req.model,
+              assistantMessage([{ type: 'text', text: '结束' }], 'stop'),
+            );
+          },
+        });
+      },
+    };
+
+    const env = createScoutEnv(rootDir);
+    // 仅允许 1 次 LLM 调用：首轮拉取并落盘 jd-1 后，第 2 轮触发 compaction 时因 llmCalls 用尽必须零调用拦下
+    const tightLedger = new Ledger(env.blackboard, env.clock, {
+      ...NODE_BUDGETS,
+      scout: { ...NODE_BUDGETS.scout, llmCalls: 1 },
+    });
+    const node = createScoutNode({
+      provider,
+      toolset: createFakeToolset(bigDataset),
+      compactionPolicy: { triggerTokens: 400, keepRecentTokens: 80 },
+      retrySettings: { enabled: false, maxRetries: 0, provider: { maxRetries: 0 } },
+    });
+
+    const output = await node.run({
+      taskId: 'task-1',
+      topic: '洗衣凝珠在年轻家庭市场的产品机会',
+      round: 1,
+      blackboard: env.blackboard,
+      ledger: tightLedger,
+      clock: env.clock,
+    });
+
+    expect(summaryCalls).toBe(0);
+    expect(output.status).toBe('degraded');
+    expect(output.data).toHaveLength(1);
+    expect(env.blackboard.readJsonl<Review>('scout', REVIEWS_FILE)).toHaveLength(1);
+    expect(output.gaps?.some((g) => g.includes('预算'))).toBe(true);
+    expect(env.blackboard.readLedgerLines().filter((l) => l.type === 'llm')).toHaveLength(1);
+  });
+
+  it('压缩降级中断后重跑 Scout：从 raw/reviews.jsonl 断点续采恢复并完成任务', async () => {
+    const env = createScoutEnv(rootDir);
+    env.blackboard.writeJsonl('scout', REVIEWS_FILE, [DATASET[0]!]);
+
+    const provider = createFakeProvider({
+      script: (round) =>
+        round === 1
+          ? assistantMessage([
+              toolCall('call-list', 'list_reviews', { category: '洗衣凝珠', limit: 10, offset: 0 }),
+              toolCall('call-save', 'save_batch', { sourceIds: [DATASET[1]!.sourceId] }),
+            ])
+          : assistantMessage([{ type: 'text', text: '续采完成' }], 'stop'),
+    });
+
+    const output = await createScoutNode({
+      provider,
+      toolset: createFakeToolset(),
+      compactionPolicy: { triggerTokens: 32_000, keepRecentTokens: 8_000 },
+      retrySettings: { enabled: false, maxRetries: 0, provider: { maxRetries: 0 } },
+    }).run({
+      taskId: 'task-1',
+      topic: '洗衣凝珠在年轻家庭市场的产品机会',
+      round: 1,
+      blackboard: env.blackboard,
+      ledger: env.ledger,
+      clock: env.clock,
+    });
+
+    expect(output.status).toBe('ok');
+    expect(z.array(ReviewSchema).parse(output.data).map((r) => r.sourceId)).toEqual([
+      DATASET[0]!.sourceId,
+      DATASET[1]!.sourceId,
+    ]);
+    expect(output.gaps?.some((g) => g.includes('从已保存批次续采'))).toBe(true);
   });
 });
 

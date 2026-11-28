@@ -7,17 +7,32 @@ import {
   defineTool,
 } from '@earendil-works/pi-coding-agent';
 import type { ExtensionAPI, ExtensionFactory } from '@earendil-works/pi-coding-agent';
-import type { AgentMessage } from '@earendil-works/pi-agent-core';
-import type { Message, Tool } from '@earendil-works/pi-ai';
+import type { Tool } from '@earendil-works/pi-ai';
 import { Type } from 'typebox';
 import { z } from 'zod';
-import { PLAN_FILE, REVIEWS_FILE, TOOL_RETRY_LIMIT, TOOL_TIMEOUT_MS } from '../constants.js';
-import { compactMessages } from '../../../core/context-budget.js';
+import {
+  LLM_RETRY_DELAYS_MS,
+  PLAN_FILE,
+  REVIEWS_FILE,
+  SCOUT_COMPACT_KEEP_RECENT_TOKENS,
+  SCOUT_COMPACT_TRIGGER_TOKENS,
+  SCOUT_MAX_OUTPUT_TOKENS,
+  TOOL_RETRY_LIMIT,
+  TOOL_TIMEOUT_MS,
+} from '../constants.js';
 import { type ScoutProvider, type ModelTier } from '../models.js';
 import { BudgetExceededError, type AttemptReservation } from '../../../core/ledger.js';
 import { TimeoutError, withTimeout } from '../../../core/retry.js';
 import { applySkills, type CustomSkillInjection } from '../skills.js';
-import { createHarnessSettingsManager } from '../../../core/harness/structured-turn.js';
+import {
+  createCompactionGuardExtension,
+  resolveCompactionSettings,
+  type HarnessCompactionPolicy,
+} from '../../../core/harness/compaction.js';
+import {
+  createHarnessSettingsManager,
+  type HarnessRetrySettingsOverride,
+} from '../../../core/harness/structured-turn.js';
 import { wrapAgentStreamWithBudget } from '../../../core/harness/request-budget.js';
 import {
   attachSessionTraceRecorder,
@@ -142,6 +157,10 @@ export interface ScoutNodeOptions {
   /** M7-7b：装配层注入的 MCP 扩展（缺省 = 本机未配置 MCP，只走本地数据集）。 */
   mcp?: ScoutMcpBinding;
   customSkills?: readonly CustomSkillInjection[];
+  /** M7-10：默认走集中常量 SCOUT_COMPACT_*；测试可注入小阈值验证真实触发链路。 */
+  compactionPolicy?: HarnessCompactionPolicy;
+  /** M7-10：可选重试覆盖（默认开启 1 次 Agent/摘要重试且锁死 provider retry = 0）。 */
+  retrySettings?: HarnessRetrySettingsOverride;
 }
 
 export function createScoutNode(options: ScoutNodeOptions): NodeDefinition {
@@ -170,7 +189,22 @@ export function createScoutNode(options: ScoutNodeOptions): NodeDefinition {
       const binding = await provider.createHarnessRuntime?.({ node: 'scout' });
       if (binding === undefined) throw new Error(`Provider "${provider.name}" 未配置 Scout harness runtime`);
       const cwd = process.cwd();
-      const settingsManager = createHarnessSettingsManager({ enabled: false, maxRetries: 0, provider: { maxRetries: 0 } });
+      const compactionSettings = resolveCompactionSettings(
+        options.compactionPolicy ?? {
+          triggerTokens: SCOUT_COMPACT_TRIGGER_TOKENS,
+          keepRecentTokens: SCOUT_COMPACT_KEEP_RECENT_TOKENS,
+        },
+      );
+      const settingsManager = createHarnessSettingsManager(
+        options.retrySettings ?? {
+          enabled: true,
+          maxRetries: 1,
+          baseDelayMs: LLM_RETRY_DELAYS_MS[0],
+          provider: { maxRetries: 0 },
+        },
+        false,
+        compactionSettings,
+      );
       const admitted = new Map<string, AttemptReservation>();
       const summaries = new Map<string, string>();
       let savedThisRound = 0;
@@ -178,6 +212,7 @@ export function createScoutNode(options: ScoutNodeOptions): NodeDefinition {
       let turns = 0;
       let toolAttempt = 0;
       let closingReason: string | null = null;
+      let budgetDegraded = false;
       let fatalError: unknown;
       const requestClosing = (gap: string, signal: string): void => {
         gaps.push(gap);
@@ -357,11 +392,37 @@ export function createScoutNode(options: ScoutNodeOptions): NodeDefinition {
           return undefined;
         });
       };
+      const compactionGuard = createCompactionGuardExtension({
+        ledger: ctx.ledger,
+        node: 'scout',
+        clock: ctx.clock,
+        deadlineMs,
+        preserveLatestUserInput: false,
+        buildAnchorBlock: () => {
+          const recentSummaries = [...summaries.values()].slice(-3);
+          return [
+            `调研命题：${ctx.topic}`,
+            `品类：${plan.scope.category}；目标采集条数：${plan.targetReviewCount}`,
+            `已落盘进度：已入库 ${collected.size} 条评论（raw/${REVIEWS_FILE}）`,
+            ...(recentSummaries.length > 0 ? [`最近工具记录：${recentSummaries.join('；')}`] : []),
+          ].join('\n');
+        },
+        onCancelled: (info) => {
+          if (info.reason === 'budget_exhausted') {
+            budgetDegraded = true;
+            gaps.push(`预算不足，跳过上下文压缩并按已落盘产物收尾（${info.detail}）`);
+            closingReason ??= info.detail;
+            return;
+          }
+          gaps.push(`跳过上下文压缩：${info.detail}`);
+        },
+      });
       const resourceLoader = new DefaultResourceLoader({
         cwd, agentDir: cwd, settingsManager, noExtensions: true, noSkills: true, noPromptTemplates: true,
         noThemes: true, noContextFiles: true, systemPromptOverride: () => systemPrompt,
         appendSystemPromptOverride: () => [],
         extensionFactories: [
+          compactionGuard,
           ...(mcp === undefined ? [] : [mcp.extension]),
           createCodemodeExtension({ models: false, mode: 'on' }),
           policy,
@@ -389,32 +450,16 @@ export function createScoutNode(options: ScoutNodeOptions): NodeDefinition {
       try {
         await session.bindExtensions({});
         session.agent.toolExecution = 'sequential';
-        session.setAutoCompactionEnabled(false);
         session.agent.streamFunction = wrapAgentStreamWithBudget(session.agent.streamFunction, {
           ledger: ctx.ledger, clock: ctx.clock, node: 'scout', runId, round: ctx.round, deadlineMs,
+          requestedMaxOutputTokens: SCOUT_MAX_OUTPUT_TOKENS,
           getRequestId: () => `${runId}-turn-${turns + 1}`,
-          onBudgetRejected: (error) => gaps.push(`模型预算耗尽（${error.dimension}）`),
+          onBudgetRejected: (error) => {
+            budgetDegraded = true;
+            gaps.push(`模型预算耗尽（${error.dimension}）`);
+          },
         });
         const previousFinishTurn = session.agent.finishTurn;
-        const previousTransformContext = session.agent.transformContext;
-        session.agent.transformContext = async (messages, signal) => {
-          const transformed = await previousTransformContext?.(messages, signal) ?? messages;
-          const compaction = compactMessages(transformed as Message[], summaries);
-          if (compaction === null) return transformed;
-          ctx.blackboard.appendEvent({
-            v: 1, ts: new Date(ctx.clock.now()).toISOString(), name: 'context.compacted', taskId: ctx.taskId,
-            node: 'scout', round: turns, from: 'COLLECTING', to: 'COLLECTING',
-            guards: { status: true, budget: true, schema: true, wallclock: true },
-            reason: `上下文压缩：清理 ${compaction.compactedToolResults} 条工具结果，估算 ${compaction.beforeTokens} → ${compaction.afterTokens} tokens`,
-          });
-          trace.recordDeterministicCompaction({
-            reason: 'threshold',
-            tokensBefore: compaction.beforeTokens,
-            tokensAfter: compaction.afterTokens,
-            compactedCount: compaction.compactedToolResults,
-          });
-          return compaction.messages as AgentMessage[];
-        };
         session.agent.finishTurn = async (turn, signal) => {
           const previousDecision = await previousFinishTurn?.(turn, signal);
           turns += 1;
@@ -473,7 +518,13 @@ export function createScoutNode(options: ScoutNodeOptions): NodeDefinition {
         ctx.blackboard.writeJsonl('scout', REVIEWS_FILE, []);
       }
       const reviews = [...collected.values()];
-      return { node: 'scout', status: reviews.length === 0 ? 'degraded' : 'ok', data: reviews, usage: ctx.ledger.usageOf('scout', ctx.clock.now() - startedMs), gaps };
+      return {
+        node: 'scout',
+        status: reviews.length === 0 || budgetDegraded ? 'degraded' : 'ok',
+        data: reviews,
+        usage: ctx.ledger.usageOf('scout', ctx.clock.now() - startedMs),
+        gaps,
+      };
     },
   };
 }

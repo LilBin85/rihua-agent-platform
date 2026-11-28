@@ -43,8 +43,8 @@ import type { HarnessRuntimeBinding, ModelTier, NodeName, ScoutProvider } from '
 export const HARNESS_VIRTUAL_PROVIDER_ID = 'harness';
 export const DETERMINISTIC_PROVIDER_ID = 'deterministic';
 
-const HARNESS_CONTEXT_WINDOW = 1_000_000;
-const HARNESS_MAX_TOKENS = 131_072;
+export const HARNESS_CONTEXT_WINDOW = 1_000_000;
+export const HARNESS_MAX_TOKENS = 131_072;
 const DEFAULT_DETERMINISTIC_INPUT_TOKENS = 100;
 const DEFAULT_DETERMINISTIC_OUTPUT_TOKENS = 20;
 

@@ -481,18 +481,118 @@ describe('M7-7c TUI（Pi InteractiveMode / runPrintMode 宿主）', () => {
     }
   }, 60_000);
 
-  it('M7-10 前压缩被双重关闭（自动压缩关 + session_before_compact 取消）', async () => {
-    const { binding } = await createScriptedBinding(() =>
-      assistantMessage([{ type: 'text', text: 'ok' }]),
-    );
+  it('M7-10 TUI 启用原生 compaction：手动 /compact 走同一预算账本与 trace', async () => {
+    let summaryCalls = 0;
+    const binding = await createDeterministicHarnessRuntime({
+      providerId: `tui-compact-${randomUUID()}`,
+      zeroCostModels: true,
+      responder: (req) => {
+        if (req.prompt.system.includes('context summarization assistant')) {
+          summaryCalls += 1;
+          return { text: 'TUI 会话摘要', usage: { input: 100, output: 20, totalTokens: 120 } };
+        }
+        return streamOf(
+          req.model,
+          assistantMessage([{ type: 'text', text: '回答内容：' + 'T'.repeat(800) }]),
+        );
+      },
+    });
     const runtime = await openRuntime({
       profile: 'rihua',
-      taskId: 'tui-compaction',
+      taskId: 'tui-compaction-enabled',
       rootDir: tmpDir,
       dryRun: true,
       binding,
+      compactionPolicy: { triggerTokens: 900_000, keepRecentTokens: 60 },
     });
-    expect(runtime.host.session.autoCompactionEnabled).toBe(false);
-    expect(runtime.host.session.extensionRunner.hasHandlers('session_before_compact')).toBe(true);
+
+    expect(runtime.host.session.autoCompactionEnabled).toBe(true);
+    await runtime.host.session.prompt('第一问：' + 'Q'.repeat(300));
+    await runtime.host.session.prompt('第二问：' + 'W'.repeat(300));
+    const compacted = await runtime.host.session.compact('保留问数关键点');
+    expect(compacted.summary).toContain('TUI 会话摘要');
+    // 多轮 split-turn 下产生历史摘要 + turn-prefix 摘要 2 次独立摘要请求
+    expect(summaryCalls).toBe(2);
+
+    const ledgerLines = runtime.blackboard.readLedgerLines();
+    expect(ledgerLines).toHaveLength(2 + summaryCalls);
+    expect(new Set(ledgerLines.map((l) => l.attemptId)).size).toBe(ledgerLines.length);
+    expect(
+      runtime.blackboard
+        .readTraceEntries()
+        .some((e) => e.kind === 'compaction.end' && e.source === 'pi_native' && e.reason === 'manual'),
+    ).toBe(true);
+  }, 60_000);
+
+  it('M7-10 TUI 保护简短单轮会话与最新用户输入不被 compaction 静默丢弃', async () => {
+    let summaryCalls = 0;
+    const binding = await createDeterministicHarnessRuntime({
+      providerId: `tui-protect-${randomUUID()}`,
+      zeroCostModels: true,
+      responder: (req) => {
+        if (req.prompt.system.includes('context summarization assistant')) {
+          summaryCalls += 1;
+          return '不应触发摘要';
+        }
+        return streamOf(
+          req.model,
+          assistantMessage([{ type: 'text', text: '长回复：' + 'R'.repeat(800) }]),
+        );
+      },
+    });
+    const runtime = await openRuntime({
+      profile: 'rihua',
+      taskId: 'tui-compaction-protect',
+      rootDir: tmpDir,
+      dryRun: true,
+      binding,
+      compactionPolicy: { triggerTokens: 900_000, keepRecentTokens: 40 },
+    });
+
+    await runtime.host.session.prompt('用户本轮唯一问题：不要被压没 ' + 'U'.repeat(200));
+    await expect(runtime.host.session.compact()).rejects.toThrow(/Compaction cancelled/);
+    expect(summaryCalls).toBe(0);
+    expect(runtime.blackboard.readLedgerLines()).toHaveLength(1);
+  }, 60_000);
+
+  it('M7-10 TUI 预算不足拦截摘要请求且 /new 会话仍保留预算与压缩守卫', async () => {
+    let summaryCalls = 0;
+    const binding = await createDeterministicHarnessRuntime({
+      providerId: `tui-budget-${randomUUID()}`,
+      zeroCostModels: true,
+      responder: (req) => {
+        if (req.prompt.system.includes('context summarization assistant')) {
+          summaryCalls += 1;
+          return '不应发出';
+        }
+        return streamOf(
+          req.model,
+          assistantMessage([{ type: 'text', text: '回答：' + 'B'.repeat(800) }]),
+        );
+      },
+    });
+    const runtime = await openRuntime({
+      profile: 'rihua',
+      taskId: 'tui-compaction-budget',
+      rootDir: tmpDir,
+      dryRun: true,
+      binding,
+      compactionPolicy: { triggerTokens: 900_000, keepRecentTokens: 40 },
+    });
+
+    await runtime.host.session.prompt('第一问 ' + 'A'.repeat(200));
+    await runtime.host.session.prompt('第二问 ' + 'B'.repeat(200));
+    // 把 scout 节点 llmCalls 预算压到当前已用的 2 次，此时手动 compact 必须被前置拦截（零调用）
+    runtime.ledger.updateBudgets({
+      scout: { tokens: 200_000, toolCalls: 20, llmCalls: 2, wallclockMs: 60_000 },
+    });
+    await expect(runtime.host.session.compact()).rejects.toThrow(/Compaction cancelled/);
+    expect(summaryCalls).toBe(0);
+
+    // /new 重建会话后，仍挂载同一预算包装器并拦截
+    await runtime.host.newSession();
+    expect(runtime.host.session.autoCompactionEnabled).toBe(true);
+    await runtime.host.session.prompt('新会话超限问题');
+    expect(runtime.blackboard.readTraceEntries().some((e) => e.kind === 'request.blocked')).toBe(true);
   }, 60_000);
 });

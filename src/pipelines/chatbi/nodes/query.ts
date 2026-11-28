@@ -1,5 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import { DefaultResourceLoader, SessionManager, createAgentSession } from '@earendil-works/pi-coding-agent';
+import { createCompactionDisabledExtension } from '../../../core/harness/compaction.js';
 import { createHarnessSettingsManager } from '../../../core/harness/structured-turn.js';
 import { wrapAgentStreamWithBudget } from '../../../core/harness/request-budget.js';
 import {
@@ -51,7 +52,7 @@ export async function runQueryAgent(options: QueryAgentOptions): Promise<QueryAg
     noExtensions: true, noSkills: true, noPromptTemplates: true, noThemes: true, noContextFiles: true,
     systemPromptOverride: () => QUERY_AGENT_SYSTEM_PROMPT,
     appendSystemPromptOverride: () => [],
-    extensionFactories: [calls.policy, (pi) => {
+    extensionFactories: [createCompactionDisabledExtension(), calls.policy, (pi) => {
       pi.on('before_agent_start', () => ({ systemPrompt: QUERY_AGENT_SYSTEM_PROMPT }));
     }],
   });
