@@ -91,6 +91,7 @@ M6 阶段收尾状态与证据索引见 [M6-project-showcase](docs/M6-project-sh
 - [M4 门禁报告](docs/M4-gate-report.md)：语义层、权限治理及 ChatBI 50 题 dry-run 首跑。
 - [M5 门禁报告](docs/M5-gate-report.md)：澄清、自纠错、口径裁决与工作台；含 2026-11-21 后续勘误。
 - [M5.5 门禁报告](docs/M5.5-gate-report.md)：统一路由、数据中台接入、会话记忆及用量统计。
+- [M7 门禁报告](docs/M7-gate-report.md)：Pi SDK 生态迁移（M7-0 预备 + 13 个执行包）签字状态、7 项判据与全量回归实测（纪律 v3.3）。
 - [真实模型 PRD 样例](docs/examples/prd-real-glm53flash-20261123.md)：`glm-5.3-flash` 基于模拟评论与模拟数仓产出的非降级 PRD 归档（覆盖率 6/6，评审 pass）。
 
 ### 评测口径与限制

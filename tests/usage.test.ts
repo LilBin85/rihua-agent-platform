@@ -393,5 +393,6 @@ describe('用量聚合（src/usage）', () => {
     } finally {
       fs.rmSync(cliRoot, { recursive: true, force: true });
     }
-  }, 30_000);
+    // 5 次真实 tsx 子进程启动：20 路并行满载时单次可达 6-10s，30s 会偶然触顶（M7 门禁实测 32929ms 超时，单跑 12.2s）
+  }, 120_000);
 });
