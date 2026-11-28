@@ -1,5 +1,7 @@
 import type { z } from 'zod';
+import path from 'node:path';
 import { type Clock, Blackboard, systemClock } from '../../core/blackboard.js';
+import { withTaskRunLock, type TaskLockOptions } from '../../core/harness/task-lock.js';
 import { evaluateBudget, resolveBudgets } from '../../core/budget-guard.js';
 import { ClarificationSchema } from '../../core/clarify.js';
 import {
@@ -110,6 +112,8 @@ export interface RunResearchOptions {
   /** M5.5-3：所属会话与轮次（落进 state，面板据此把追问串起来）。 */
   sessionId?: string;
   turn?: number;
+  /** M7-11：执行级互斥锁参数（测试用短超时注入；生产缺省 5s）。 */
+  lockOptions?: TaskLockOptions;
 }
 
 interface StepResult {
@@ -280,11 +284,23 @@ function resolveTaskBudgetPolicy(
 }
 
 /**
+ * 编排器入口（M7-11）：整段任务执行持 `.run.lock`，同 taskId 第二个进程 5s 内 fail-fast，
+ * 避免两个进程同时往同一任务目录写状态/账本/产物。
+ */
+export async function runResearch(options: RunResearchOptions): Promise<TaskState> {
+  return await withTaskRunLock(
+    path.join(options.rootDir, options.taskId),
+    () => runResearchExclusive(options),
+    options.lockOptions ?? {},
+  );
+}
+
+/**
  * 编排器：确定性控制流归这里，节点只负责自己那一步（第一性原理 #1）。
  * 四条守卫按架构 §4.4：status / budget / schema / wallclock。
  * M2-6：wallclock 超限不再 FAILED，而是跳过剩余节点转 FINALIZING（架构 §9.1 闸 4）。
  */
-export async function runResearch(options: RunResearchOptions): Promise<TaskState> {
+async function runResearchExclusive(options: RunResearchOptions): Promise<TaskState> {
   const clock = options.clock ?? systemClock;
   const blackboard = Blackboard.open(options.rootDir, options.taskId, RIHUA_LAYOUT, clock);
   const resolvedPolicy = resolveTaskBudgetPolicy(blackboard, options);

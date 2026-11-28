@@ -1,4 +1,6 @@
+import path from 'node:path';
 import { type Clock, Blackboard, systemClock } from '../../core/blackboard.js';
+import { withTaskRunLock, type TaskLockOptions } from '../../core/harness/task-lock.js';
 import { Ledger } from '../../core/ledger.js';
 import type { LlmProvider, NodeOutput, PlatformEvent, StateName, TaskState } from '../../core/types.js';
 import {
@@ -63,6 +65,8 @@ export interface ChatbiRunOptions {
   /** M5.5-3：所属会话与轮次（落进 state，面板据此把追问串起来）。 */
   sessionId?: string;
   turn?: number;
+  /** M7-11：执行级互斥锁参数（测试用短超时注入；生产缺省 5s）。 */
+  lockOptions?: TaskLockOptions;
 }
 
 const allPass = { status: true, budget: true, schema: true, wallclock: true };
@@ -93,7 +97,16 @@ function failedResult(taskId: string, question: string, gaps: string[]): ChatbiR
   });
 }
 
+/** 入口（M7-11）：整段任务执行持 `.run.lock`，同 taskId 第二个进程 fail-fast。 */
 export async function runChatbi(options: ChatbiRunOptions): Promise<ChatbiResult> {
+  return await withTaskRunLock(
+    path.join(options.rootDir, options.taskId),
+    () => runChatbiExclusive(options),
+    options.lockOptions ?? {},
+  );
+}
+
+async function runChatbiExclusive(options: ChatbiRunOptions): Promise<ChatbiResult> {
   const clock = options.clock ?? systemClock;
   const blackboard = Blackboard.open(options.rootDir, options.taskId, CHATBI_LAYOUT, clock);
   const ledger = new Ledger(blackboard, clock, CHATBI_NODE_BUDGETS);

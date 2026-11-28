@@ -288,6 +288,8 @@ tasks/_memory/{pipeline}/   # 跨任务长期记忆（M2.5，运行期、gitigno
 - **续跑语义**：崩溃/中断后重入，从 `state.json` 恢复，**已完成节点不重跑**；Scout 中断则从已保存的 batch 续采。
 - **记忆写入幂等（M2.5）**：`checkpoints.memory` 存在（无论 ok/degraded/failed）即跳过；状态为 `DONE` 但 checkpoint 缺失时补写一次，覆盖“FINALIZING 与记忆写入之间崩溃”的窗口。
 - **写冲突**：每节点只写自己的目录（单写者），Orchestrator 是唯一合并者，无并发写竞态。长期记忆同样单写者串行：只由编排层写，节点不得自写（R-MEM-02）；多进程并发写 store 明确不支持（与 §9.6 一致）。
+- **原子替换（M7-11）**：业务产物（`writeFile`/`writeJson`/`writeJsonl`）与 `state.json` 一律「同目录临时文件 + `rename`」发布，读者只会看到旧的完整版本或新的完整版本，崩溃不会留下半截文件；账本/事件/轨迹仍是单次 `appendFileSync` 追加（整文件替换会破坏「行数 == 调用次数」与并发追加语义）。
+- **执行互斥（M7-11）**：`runResearch` / `runChatbi` / 评测 runner 在整段任务执行期间持 `.run.lock`（与账本短锁 `.task.lock` 物理分立，否则同进程首次记账即自我死锁）；同 taskId 第二个进程 5s 内 fail-fast 退出，只回收同机已退出进程的锁，跨主机/存活未知/锁损坏一律 fail closed。
 
 ### 8.3 长期记忆（M2.5）
 

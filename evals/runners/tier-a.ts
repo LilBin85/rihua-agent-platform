@@ -1,8 +1,26 @@
-import type { AssistantMessage, Message, Tool } from '@earendil-works/pi-ai';
+import { randomUUID } from 'node:crypto';
+import path from 'node:path';
+import {
+  DefaultResourceLoader,
+  SessionManager,
+  createAgentSession,
+  defineTool,
+} from '@earendil-works/pi-coding-agent';
+import type { ExtensionFactory } from '@earendil-works/pi-coding-agent';
+import type { TSchema } from 'typebox';
+import { Type } from 'typebox';
 import { z } from 'zod';
 import { Blackboard, systemClock } from '../../src/core/blackboard.js';
-import { Ledger } from '../../src/core/ledger.js';
+import { BudgetExceededError, Ledger, type AttemptReservation } from '../../src/core/ledger.js';
 import { GLOBAL_BUDGET } from '../../src/core/constants.js';
+import { createCompactionDisabledExtension } from '../../src/core/harness/compaction.js';
+import { wrapAgentStreamWithBudget } from '../../src/core/harness/request-budget.js';
+import { createHarnessSettingsManager } from '../../src/core/harness/structured-turn.js';
+import {
+  attachSessionTraceRecorder,
+  type PolicyBlockedInput,
+} from '../../src/core/harness/trace-recorder.js';
+import { withTaskRunLock, type TaskLockOptions } from '../../src/core/harness/task-lock.js';
 import { NODE_BUDGETS, RIHUA_LAYOUT } from '../../src/pipelines/rihua/constants.js';
 import type { LlmProvider } from '../../src/core/types.js';
 import { InsightsSchema, PrdSchema, type Feature, type Review, type TaskState } from '../../src/pipelines/rihua/types.js';
@@ -14,9 +32,16 @@ import { EVAL_CONFIG, evalTaskId } from './harness.js';
  * A 档（架构 §10 对照基线）：一个强模型 agent 自主完成采集到 PRD，无编排骨架。
  * 工具只有 list_reviews 与 deliver_report 两个；deliver_report 即交付动作。
  * 产物落 tasks/evals/<taskId>/（与 B/C 同一目录契约），ledger 记录每次调用（R-BUD-01）。
+ *
+ * M7-11：真实分支从 legacy `provider.chat` 手写 loop 迁到 Pi AgentSession，
+ * 与 `nodes/scout.ts` 共用同一套 M7 通道（VirtualModel → 请求预算包装器 → 账本尝试状态机 → trace）。
+ * `--dry-run` 仍是确定性产物，不经 provider、不落账本行（只验证 harness 产物契约）。
  */
 
 const A_MAX_ROUNDS = 15;
+/** 单次请求最大输出 token：不显式给会按物理上限 131320 预扣，15 轮直接吃穿全局预算（M7-7c 实测教训）。 */
+const A_MAX_OUTPUT_TOKENS = 8_192;
+const A_TOOLS = ['list_reviews', 'deliver_report'] as const;
 
 const DeliverableSchema = z.object({
   summary: z.string().min(1),
@@ -25,7 +50,7 @@ const DeliverableSchema = z.object({
 });
 type ADeliverable = z.infer<typeof DeliverableSchema>;
 
-const LIST_REVIEWS_TOOL: Tool = {
+const LIST_REVIEWS_TOOL = {
   name: 'list_reviews',
   description: '按品类分页读取评论数据集，只读。返回 items 与 total；每条含 sourceId。',
   parameters: {
@@ -37,14 +62,23 @@ const LIST_REVIEWS_TOOL: Tool = {
     },
     required: ['category'],
   },
-};
+} as const;
 
-const DELIVER_REPORT_TOOL: Tool = {
+const DELIVER_REPORT_TOOL = {
   name: 'deliver_report',
   description:
     '提交最终调研交付物（只能调用一次，调用后任务结束）：summary 摘要、insights 洞察数组（每条含 statement 与支撑它的 sourceIds）、prd 完整 PRD 结构。字段约束见 parameters 里的 JSON Schema，必须逐字段满足。',
   parameters: z.toJSONSchema(DeliverableSchema),
-};
+} as const;
+
+/**
+ * Pi 工具声明要求 typebox `TSchema`，但这只是编译期形状：pi-ai 会把 `parameters` 原样作为
+ * JSON Schema 序列化给模型（`getJsonSchemaToolParameters` 直传）。因此这里把 Zod 产出的
+ * JSON Schema 直接交给 Pi，避免同一份契约在 Zod 与 TypeBox 里各写一遍导致漂移。
+ */
+function asToolParameters(schema: object): TSchema {
+  return schema as unknown as TSchema;
+}
 
 const A_SYSTEM_PROMPT = [
   '你是一名独立产品调研分析师，需要自主完成一次产品调研并交付成果。',
@@ -61,18 +95,6 @@ const ListArgsSchema = z.object({
   limit: z.number().int().min(1).max(200).default(50),
   offset: z.number().int().min(0).default(0),
 });
-
-interface ToolCall {
-  id: string;
-  name: string;
-  arguments: Record<string, unknown>;
-}
-
-function toolCallsOf(message: AssistantMessage): ToolCall[] {
-  return message.content.flatMap((block) =>
-    block.type === 'toolCall' ? [{ id: block.id, name: block.name, arguments: block.arguments as Record<string, unknown> }] : [],
-  );
-}
 
 /** dry-run 的确定性交付物：从已读评论构造，不调 provider，零成本（只验证 harness 管线）。 */
 function dryRunDeliverable(reviews: readonly Review[]): ADeliverable {
@@ -156,7 +178,30 @@ function renderPrdMarkdown(deliverable: ADeliverable): string {
   ].join('\n');
 }
 
-export async function runTierA(provider: LlmProvider, dryRun: boolean, tasksRoot: string): Promise<TaskState> {
+export interface TierARunOptions {
+  /** M7-11：执行级互斥锁参数（测试用短超时注入；生产缺省 5s）。 */
+  lockOptions?: TaskLockOptions;
+}
+
+/** 入口（M7-11）：整段评测任务持 `.run.lock`，同 taskId 第二个进程 fail-fast。 */
+export async function runTierA(
+  provider: LlmProvider,
+  dryRun: boolean,
+  tasksRoot: string,
+  options: TierARunOptions = {},
+): Promise<TaskState> {
+  return await withTaskRunLock(
+    path.join(tasksRoot, evalTaskId('A')),
+    () => runTierAExclusive(provider, dryRun, tasksRoot),
+    options.lockOptions ?? {},
+  );
+}
+
+async function runTierAExclusive(
+  provider: LlmProvider,
+  dryRun: boolean,
+  tasksRoot: string,
+): Promise<TaskState> {
   const clock = systemClock;
   const blackboard = Blackboard.open(tasksRoot, evalTaskId('A'), RIHUA_LAYOUT, clock);
   // A 档是 15 轮单 agent loop，不能套 analyst 的「单次调用+重试」档；
@@ -175,73 +220,254 @@ export async function runTierA(provider: LlmProvider, dryRun: boolean, tasksRoot
     reviews.push(...page.items);
     deliverable = dryRunDeliverable(reviews);
   } else {
-    const messages: Message[] = [
-      { role: 'user', content: `请开始调研并交付。命题：${EVAL_CONFIG.topic}`, timestamp: clock.now() },
-    ];
-    const tools = [LIST_REVIEWS_TOOL, DELIVER_REPORT_TOOL];
+    const runId = randomUUID();
+    const binding = await provider.createHarnessRuntime?.({ node: 'analyst' });
+    if (binding === undefined) throw new Error(`Provider "${provider.name}" 未配置 A 档 harness runtime`);
+    const cwd = process.cwd();
+    // Legacy A 档没有重试：显式关掉 Agent/摘要重试，锁死 provider retry = 0（R-ERR 口径不变）。
+    const settingsManager = createHarnessSettingsManager({
+      enabled: false,
+      maxRetries: 0,
+      provider: { maxRetries: 0 },
+    });
+    const admitted = new Map<string, AttemptReservation>();
+    const policyHook: { record?: (input: PolicyBlockedInput) => void } = {};
+    const turnsRef = { count: 0 };
+    let fatalError: unknown;
 
-    for (let round = 1; round <= A_MAX_ROUNDS && deliverable === null; round += 1) {
-      const reservation = ledger.reserve({
-        node: 'analyst',
-        type: 'llm',
-        name: `agent-a.turn.${round}`,
-        tokens: 0,
-        costCNY: 0,
-        startedMs: clock.now(),
-      });
-      let completion;
+    /** 账本自身失败不是业务失败：记录致命错误并终止本次运行，避免留下账目不完整的成功。 */
+    const settleTool = async (reservation: AttemptReservation, status: 'ok' | 'failed'): Promise<void> => {
       try {
-        completion = await provider.chat({ tier: 'strong', system: A_SYSTEM_PROMPT, messages, tools, node: 'analyst' });
+        await ledger.settleAttempt(reservation, {
+          status,
+          latencyMs: clock.now() - reservation.reservedAtMs,
+        });
       } catch (error) {
-        ledger.rollback(reservation);
+        fatalError ??= error;
         throw error;
       }
-      ledger.commit(reservation, {
-        tokens: completion.tokens,
-        costCNY: completion.costCNY,
-        cacheRead: completion.message.usage.cacheRead,
-        inputTokens: completion.message.usage.input,
-        outputTokens: completion.message.usage.output,
-      });
-      messages.push(completion.message);
+    };
 
-      for (const call of toolCallsOf(completion.message)) {
-        const toolReservation = ledger.reserve({ node: 'analyst', type: 'tool', name: call.name, tokens: 0, costCNY: 0 });
-        ledger.commit(toolReservation);
-        if (call.name === 'list_reviews') {
-          const parsed = ListArgsSchema.safeParse(call.arguments);
-          if (!parsed.success) {
-            gaps.push(`list_reviews 参数不合法（round ${round}）`);
-            continue;
-          }
-          const page = listReviews(parsed.data);
+    const runTool = async (
+      name: string,
+      callId: string,
+      rawArgs: unknown,
+    ): Promise<{ text: string; isError: boolean }> => {
+      const reservation = admitted.get(callId);
+      if (reservation === undefined) return { text: '工具调用未通过准入。', isError: true };
+      admitted.delete(callId);
+      try {
+        await ledger.markAttemptDispatching(reservation);
+      } catch (error) {
+        fatalError ??= error;
+        await ledger.releaseAttempt(reservation, 'tool dispatch transition failed');
+        throw error;
+      }
+
+      if (name === 'list_reviews') {
+        try {
+          const args = ListArgsSchema.parse(rawArgs);
+          const page = listReviews(args);
           // 增量 + 截断回传：只给新条目、文本截 80 字，避免 loop 上下文线性膨胀（全量回传实测单档烧 30 万 tokens）
           const seen = new Set(reviews.map((r) => r.sourceId));
           const fresh = page.items
             .filter((r) => !seen.has(r.sourceId))
             .map((r) => ({ sourceId: r.sourceId, rating: r.rating, text: r.text.slice(0, 80) }));
           reviews.push(...page.items);
-          messages.push({
-            role: 'toolResult',
-            toolCallId: call.id,
-            toolName: call.name,
-            content: [{ type: 'text', text: JSON.stringify({ total: page.total, newItems: fresh }) }],
-            isError: false,
-            timestamp: clock.now(),
-          });
-        } else if (call.name === 'deliver_report') {
-          const parsed = DeliverableSchema.safeParse(call.arguments);
-          if (!parsed.success) {
-            gaps.push(`deliver_report 未通过校验（round ${round}）：${parsed.error.message}`);
-            continue;
-          }
-          deliverable = parsed.data;
-        } else {
-          gaps.push(`未知工具 ${call.name}（round ${round}）`);
+          await settleTool(reservation, 'ok');
+          return { text: JSON.stringify({ total: page.total, newItems: fresh }), isError: false };
+        } catch (error) {
+          await settleTool(reservation, 'failed');
+          const message = error instanceof Error ? error.message : String(error);
+          gaps.push(`list_reviews 执行失败：${message}`);
+          return { text: `工具执行失败：${message}`, isError: true };
         }
       }
+
+      // 准入钩子已按同一 schema 校验过，这里只做类型收窄（不重复记缺口）。
+      deliverable = DeliverableSchema.parse(rawArgs);
+      await settleTool(reservation, 'ok');
+      return { text: '交付物已接收。', isError: false };
+    };
+
+    const tools = [
+      defineTool({
+        name: 'list_reviews',
+        label: 'list_reviews',
+        description: LIST_REVIEWS_TOOL.description,
+        parameters: Type.Object(
+          {
+            category: Type.String({ minLength: 1 }),
+            limit: Type.Optional(Type.Integer({ minimum: 1, maximum: 200 })),
+            offset: Type.Optional(Type.Integer({ minimum: 0 })),
+          },
+          { additionalProperties: false },
+        ),
+        annotations: { readOnlyHint: true },
+        execute: async (id, args) => {
+          const result = await runTool('list_reviews', id, args);
+          return {
+            content: [{ type: 'text', text: result.text }],
+            details: {},
+            ...(result.isError ? { isError: true } : {}),
+          };
+        },
+      }),
+      defineTool({
+        name: 'deliver_report',
+        label: 'deliver_report',
+        description: DELIVER_REPORT_TOOL.description,
+        parameters: asToolParameters(DELIVER_REPORT_TOOL.parameters),
+        execute: async (id, args) => {
+          const result = await runTool('deliver_report', id, args);
+          return {
+            content: [{ type: 'text', text: result.text }],
+            details: {},
+            ...(result.isError ? { isError: true } : {}),
+          };
+        },
+      }),
+    ];
+
+    /**
+     * 工具准入：白名单 → 预扣 → 交由 execute 执行后结算（与 Scout 同一套尝试状态机）。
+     *
+     * 参数 schema 校验由 Pi 在 `beforeToolCall` 之前用同一份 JSON Schema 完成（失败直接作为
+     * 工具错误回给模型，钩子不会触发，也不占预扣额度），因此这里只管白名单与额度。
+     */
+    const policy: ExtensionFactory = (pi) => {
+      pi.on('tool_call', async ({ toolName, toolCallId }) => {
+        if (!(A_TOOLS as readonly string[]).includes(toolName)) {
+          gaps.push(`未知工具 ${toolName}`);
+          policyHook.record?.({
+            target: 'tool',
+            toolName,
+            toolCallId,
+            code: 'tool_not_allowed',
+            reason: 'A 档只允许 list_reviews 与 deliver_report',
+          });
+          return { block: true, reason: '工具不在白名单中。' };
+        }
+        try {
+          const reservation = await ledger.reserveToolAttempt({
+            node: 'analyst',
+            runId,
+            toolCallId,
+            name: toolName,
+          });
+          admitted.set(toolCallId, reservation);
+          return undefined;
+        } catch (error) {
+          if (error instanceof BudgetExceededError) {
+            gaps.push(`工具额度已耗尽（${error.dimension}）`);
+            policyHook.record?.({
+              target: 'tool',
+              toolName,
+              toolCallId,
+              code: 'tool_budget_exhausted',
+              reason: `工具额度已耗尽（${error.dimension}）`,
+            });
+            return { block: true, reason: `工具额度已耗尽（${error.dimension}）。` };
+          }
+          fatalError = error;
+          policyHook.record?.({
+            target: 'tool',
+            toolName,
+            toolCallId,
+            code: 'tool_admission_failed',
+            reason: '工具准入失败',
+          });
+          return { block: true, reason: '工具准入失败。' };
+        }
+      });
+    };
+
+    const resourceLoader = new DefaultResourceLoader({
+      cwd,
+      agentDir: cwd,
+      settingsManager,
+      noExtensions: true,
+      noSkills: true,
+      noPromptTemplates: true,
+      noThemes: true,
+      noContextFiles: true,
+      systemPromptOverride: () => A_SYSTEM_PROMPT,
+      appendSystemPromptOverride: () => [],
+      // A 档无交互、无压缩（Legacy 语义）：settings 关自动压缩 + 钩子兜住手动路径。
+      extensionFactories: [createCompactionDisabledExtension(), policy],
+    });
+    await resourceLoader.reload();
+    const initial = binding.getModelForTier('strong');
+    const { sessionDir, sessionFile } = blackboard.sessionFileFor('analyst', 1, runId);
+    const { session } = await createAgentSession({
+      cwd,
+      modelRuntime: binding.modelRuntime,
+      model: initial.model,
+      thinkingLevel: initial.thinkingLevel,
+      tools: tools.map((tool) => tool.name),
+      customTools: tools,
+      resourceLoader,
+      settingsManager,
+      sessionManager: SessionManager.open(sessionFile, sessionDir, cwd),
+    });
+    const trace = attachSessionTraceRecorder(session, {
+      blackboard,
+      clock,
+      taskId: blackboard.taskId,
+      node: 'analyst',
+      runId,
+      round: 1,
+      getRequestId: () => `${runId}-turn-${turnsRef.count + 1}`,
+    });
+    policyHook.record = trace.recordPolicyBlocked;
+
+    try {
+      await session.bindExtensions({});
+      session.agent.toolExecution = 'sequential';
+      session.agent.streamFunction = wrapAgentStreamWithBudget(session.agent.streamFunction, {
+        ledger,
+        clock,
+        node: 'analyst',
+        runId,
+        round: 1,
+        requestedMaxOutputTokens: A_MAX_OUTPUT_TOKENS,
+        getRequestId: () => `${runId}-turn-${turnsRef.count + 1}`,
+        onBudgetRejected: (error) => {
+          gaps.push(`模型预算耗尽（${error.dimension}）`);
+        },
+      });
+      const previousFinishTurn = session.agent.finishTurn;
+      session.agent.finishTurn = async (turn, signal) => {
+        const previousDecision = await previousFinishTurn?.(turn, signal);
+        turnsRef.count += 1;
+        if (fatalError !== undefined) return { action: 'end' };
+        if (deliverable !== null) return { action: 'end' };
+        if (turn.message.stopReason === 'error' || turn.message.stopReason === 'aborted') {
+          if (!gaps.some((gap) => gap.includes('模型预算耗尽'))) gaps.push('A 档模型请求失败或已取消');
+          return { action: 'end' };
+        }
+        if (turnsRef.count >= A_MAX_ROUNDS) {
+          gaps.push(`A 档 ${A_MAX_ROUNDS} 轮内未提交 deliver_report`);
+          return { action: 'end' };
+        }
+        if (previousDecision?.action === 'end') {
+          gaps.push('A 档模型提前结束且未提交 deliver_report');
+          return { action: 'end' };
+        }
+        return { action: 'continue' };
+      };
+
+      await session.prompt(`请开始调研并交付。命题：${EVAL_CONFIG.topic}`, {
+        expandPromptTemplates: false,
+      });
+      if (fatalError !== undefined) throw fatalError;
+    } finally {
+      trace.unsubscribe();
+      session.dispose();
+      for (const [id, reservation] of admitted) {
+        await ledger.releaseAttempt(reservation, `tool ${id} did not dispatch`);
+      }
     }
-    if (deliverable === null) gaps.push(`A 档 ${A_MAX_ROUNDS} 轮内未提交 deliver_report`);
   }
 
   if (deliverable !== null) {

@@ -8,6 +8,7 @@ import {
   TASK_LOCK_RETRY_MS,
   TASK_LOCK_TIMEOUT_MS,
   TASK_LOCK_WRITE_GRACE_MS,
+  TASK_RUN_LOCK_FILE,
 } from '../constants.js';
 
 /**
@@ -344,6 +345,45 @@ export async function withTaskLock<T>(
   sleepFn?: (ms: number) => Promise<void>,
 ): Promise<T> {
   const handle = await acquireTaskLock(taskDir, options, sleepFn);
+  try {
+    return await fn();
+  } finally {
+    handle.release();
+  }
+}
+
+/**
+ * 任务执行级互斥锁（M7-11）：`runResearch` / `runChatbi` / 评测 runner 在整段任务执行期间持有。
+ *
+ * 与账本短锁（`.task.lock`）**物理分立**——同进程内账本每次预扣都要抢 `.task.lock`，
+ * 复用同一文件会让持锁任务在第一次记账时自我死锁。
+ * 语义沿用既有 fail-closed 规则：只回收同机已退出进程的锁，跨主机/存活未知/损坏一律抛错。
+ */
+export function acquireTaskRunLockSync(
+  taskDir: string,
+  options: TaskLockOptions = {},
+): TaskLockHandle {
+  return acquireTaskLockSync(taskDir, { ...options, lockFileName: TASK_RUN_LOCK_FILE });
+}
+
+export async function withTaskRunLock<T>(
+  taskDir: string,
+  fn: () => T | Promise<T>,
+  options: TaskLockOptions = {},
+): Promise<T> {
+  let handle: TaskLockHandle;
+  try {
+    handle = await acquireTaskLock(taskDir, { ...options, lockFileName: TASK_RUN_LOCK_FILE });
+  } catch (error) {
+    if (error instanceof TaskLockError && error.code === 'LOCK_TIMEOUT') {
+      throw new TaskLockError(
+        'LOCK_TIMEOUT',
+        `任务 ${path.basename(taskDir)} 正在其他进程中执行，拒绝并发运行：${error.message}`,
+        { cause: error },
+      );
+    }
+    throw error;
+  }
   try {
     return await fn();
   } finally {

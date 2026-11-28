@@ -61,7 +61,11 @@ export const TRACE_FILE = 'trace.jsonl';
 export const REQUESTS_FILE = 'requests.jsonl';
 /** 单任务跨进程排他短锁文件名（M7-1）：仅包裹毫秒级检查与单行追加，不跨网络持有。 */
 export const TASK_LOCK_FILE = '.task.lock';
-
+/**
+ * 任务执行级互斥锁（M7-11）：与账本短锁**物理分立**，否则持锁进程内第一次账本追加即自我死锁。
+ * 由 `runResearch` / `runChatbi` / 评测 runner 在整段任务执行期间持有。
+ */
+export const TASK_RUN_LOCK_FILE = '.run.lock';
 /** 任务内节点级会话记录子目录名（M7-1）。 */
 export const SESSIONS_DIR = 'sessions';
 

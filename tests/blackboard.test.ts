@@ -89,6 +89,36 @@ describe('blackboard 目录布局与落盘（架构 §8.1/§8.2）', () => {
     expect(fs.existsSync(blackboard.tracePath)).toBe(false);
   });
 
+  it('M7-11：writeJsonl 覆盖写为原子替换，内容完整且不留临时文件', () => {
+    blackboard.writeJsonl('scout', 'reviews.jsonl', [{ a: 1 }, { a: 2 }, { a: 3 }]);
+    blackboard.writeJsonl('scout', 'reviews.jsonl', [{ a: 9 }]);
+
+    expect(blackboard.readJsonl<{ a: number }>('scout', 'reviews.jsonl')).toEqual([{ a: 9 }]);
+    const leftovers = fs
+      .readdirSync(path.join(blackboard.taskDir, 'raw'))
+      .filter((name) => name.includes('.tmp-'));
+    expect(leftovers).toEqual([]);
+  });
+
+  it('M7-11：writeFile 是整体替换而非追加', () => {
+    blackboard.writeFile('analyst', 'insights.md', '第一版\n');
+    blackboard.writeFile('analyst', 'insights.md', '第二版\n');
+    expect(blackboard.readFile('analyst', 'insights.md')).toBe('第二版\n');
+  });
+
+  it('M7-11：写入失败时清理临时文件并抛原始错误', () => {
+    // 目标路径已是目录：rename 必然失败，用来验证临时文件被清理、错误不被吞
+    const target = path.join(blackboard.taskDir, 'raw', 'blocked.json');
+    fs.mkdirSync(target, { recursive: true });
+
+    expect(() => blackboard.writeFile('scout', 'blocked.json', '{}')).toThrow();
+    const leftovers = fs
+      .readdirSync(path.join(blackboard.taskDir, 'raw'))
+      .filter((name) => name.includes('.tmp-'));
+    expect(leftovers).toEqual([]);
+    expect(fs.statSync(target).isDirectory()).toBe(true);
+  });
+
   it('M7-6：blackboard 暴露 taskId，appendTrace/readTraceEntries 往返且与 events/ledger 物理隔离', () => {
     expect(blackboard.taskId).toBe('task-1');
     expect(blackboard.readTraceEntries()).toEqual([]);

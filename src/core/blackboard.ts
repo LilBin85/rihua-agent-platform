@@ -80,8 +80,28 @@ export class Blackboard {
     return dir === '.' ? path.join(this.taskDir, file) : path.join(this.taskDir, dir, file);
   }
 
+  /**
+   * 同目录临时文件 + `rename` 原子替换（M7-11）：读者只会看到旧的完整版本或新的完整版本，
+   * 崩溃/中断不可能留下半截业务产物。只承诺「无半截文件」，不承诺 fsync 级持久性
+   * （与 state.json、M7-5 会话文件同口径）。
+   */
+  private writeFileAtomic(absolutePath: string, content: string): void {
+    const temporary = `${absolutePath}.tmp-${process.pid}-${randomUUID()}`;
+    fs.writeFileSync(temporary, content, 'utf8');
+    try {
+      fs.renameSync(temporary, absolutePath);
+    } catch (error) {
+      try {
+        fs.unlinkSync(temporary);
+      } catch {
+        // 忽略临时文件清理异常，保留原始重命名错误
+      }
+      throw error;
+    }
+  }
+
   writeFile(node: NodeName, file: string, content: string): void {
-    fs.writeFileSync(this.pathFor(node, file), content, 'utf8');
+    this.writeFileAtomic(this.pathFor(node, file), content);
   }
 
   /** checkpoint 里记录的路径形态：相对任务目录、正斜杠，跨平台一致。 */
@@ -263,19 +283,7 @@ export class Blackboard {
 
   saveState(state: TaskState): void {
     const target = path.join(this.taskDir, STATE_FILE);
-    const content = `${JSON.stringify(TaskStateSchema.parse(state), null, 2)}\n`;
-    const temporary = `${target}.tmp-${process.pid}-${randomUUID()}`;
-    fs.writeFileSync(temporary, content, 'utf8');
-    try {
-      fs.renameSync(temporary, target);
-    } catch (error) {
-      try {
-        fs.unlinkSync(temporary);
-      } catch {
-        // 忽略临时文件清理异常，保留原始重命名错误
-      }
-      throw error;
-    }
+    this.writeFileAtomic(target, `${JSON.stringify(TaskStateSchema.parse(state), null, 2)}\n`);
   }
 }
 
