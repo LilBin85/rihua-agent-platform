@@ -5,6 +5,7 @@ import { runTierA } from './runners/tier-a.js';
 import { runTierC } from './runners/tier-c.js';
 import { EVAL_CONFIG, evalTaskId, readTierArtifact, type TierArtifact } from './runners/harness.js';
 import { assertEvalTargetsAvailable, resolveEvalIsolation } from './isolation.js';
+import { isTransientFailureText, runEvalAttempts } from './runners/retry.js';
 import {
   checkFeatureRules,
   checkPrdSections,
@@ -171,6 +172,8 @@ async function main(): Promise<void> {
       taskDirs: [
         path.join(isolation.tasksRoot, evalTaskId('A')),
         path.join(isolation.tasksRoot, evalTaskId('C')),
+        path.join(isolation.tasksRoot, evalTaskId('A', 2)),
+        path.join(isolation.tasksRoot, evalTaskId('C', 2)),
         path.join(isolation.memoryStoreRoot, '_memory', 'rihua-eval-c'),
       ],
       reportFiles: [reportPath, sheetPath, sideBySidePath],
@@ -189,13 +192,34 @@ async function main(): Promise<void> {
   process.stdout.write(
     `[eval] 评测开始（A 单 agent / C 混合，runId=${isolation.runId}，seed=${EVAL_CONFIG.seed}，${suffix}${scoreOnly ? '，仅重新打分' : ''}）\n`,
   );
+  const retryNotes: string[] = [];
   if (!scoreOnly) {
-    // A/C 互不依赖（独立任务目录与记忆 pipeline），并行跑压 wallclock
-    const [, stateC] = await Promise.all([
-      runTierA(provider, dryRun, isolation.tasksRoot),
-      runTierC(provider, { tasksRoot: isolation.tasksRoot, memoryStoreRoot: isolation.memoryStoreRoot }),
-    ]);
-    process.stdout.write(`[eval] C=${stateC.state}\n`);
+    // A/C 互不依赖（独立任务目录与记忆 pipeline），并行跑压 wallclock；
+    // 每次尝试用新的任务目录（终态任务不可原地重跑），重试只针对瞬态失败。
+    const attemptTier = async (tier: 'A' | 'C'): Promise<void> => {
+      await runEvalAttempts(
+        `${tier} 档`,
+        (attempt) => {
+          const taskId = evalTaskId(tier, attempt);
+          return tier === 'A'
+            ? runTierA(provider, dryRun, isolation.tasksRoot, { taskId })
+            : runTierC(provider, {
+                tasksRoot: isolation.tasksRoot,
+                memoryStoreRoot: isolation.memoryStoreRoot,
+                taskId,
+              });
+        },
+        (state) => state.state === 'FAILED' && isTransientFailureText((state.gaps ?? []).join(' ')),
+        {
+          attempts: dryRun ? 1 : 2,
+          onRetry: (info) =>
+            retryNotes.push(`${info.label}第 ${info.attempt} 次尝试失败（${info.reason}），开始重试`),
+        },
+      );
+    };
+    await Promise.all([attemptTier('A'), attemptTier('C')]);
+    const cState = readTierArtifact('C', isolation.tasksRoot).stateName;
+    process.stdout.write(`[eval] C=${cState}\n`);
   }
 
   const artifacts = [readTierArtifact('A', isolation.tasksRoot), readTierArtifact('C', isolation.tasksRoot)];
@@ -208,6 +232,7 @@ async function main(): Promise<void> {
     '',
     renderTable(rows),
     '',
+    ...(retryNotes.length === 0 ? [] : ['## 重试记录', '', ...retryNotes.map((note) => `- ${note}`), '']),
     '> 洞察质量（golden 1–5 分）为人工评分，见 golden 评分表；表中其余数字全部来自各档任务目录的 ledger.jsonl / 复算脚本（R-TST-05）。',
     '',
   ].join('\n');

@@ -17,6 +17,8 @@ function createDatasetToolset(): ScoutToolset {
 export interface TierCOptions {
   tasksRoot: string;
   memoryStoreRoot: string;
+  /** 评测入口重试时使用的任务目录标识；缺省 evalTaskId('C')。 */
+  taskId?: string;
 }
 
 /** C 档（本作品）：workflow 骨架 plan → scout → analyst → designer → critic，采集环节为 Scout agent loop。 */
@@ -24,7 +26,7 @@ export async function runTierC(provider: LlmProvider, options: TierCOptions): Pr
   const memoryStore = new MemoryStore(options.memoryStoreRoot, 'rihua-eval-c');
   return runResearch({
     rootDir: options.tasksRoot,
-    taskId: evalTaskId('C'),
+    taskId: options.taskId ?? evalTaskId('C'),
     topic: EVAL_CONFIG.topic,
     nodes: [
       createPlanNode({ provider, memoryStore }),

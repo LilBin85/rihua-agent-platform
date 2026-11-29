@@ -261,4 +261,17 @@ describe('A 档（tier-a）Pi AgentSession 迁移（M7-11）', () => {
     expect(fs.readFileSync(path.join(taskDir, 'analysis/insights.md'), 'utf8')).toContain('[dry-run]');
     expect(fs.existsSync(path.join(taskDir, 'ledger.jsonl'))).toBe(false);
   });
+
+  it('模型请求失败时把 provider 错误原文写进 gaps（供评测入口判定瞬态）', async () => {
+    const fake = createFakeProvider(() => {
+      const message = assistantMessage([], 'error');
+      message.errorMessage = 'Connection error: other side closed (UND_ERR_SOCKET)';
+      return message;
+    });
+
+    const state = await runTierA(fake.provider, false, tasksRoot, { lockOptions: FAST_LOCK });
+
+    expect(state.state).toBe('FAILED');
+    expect(state.gaps?.some((gap) => gap.includes('UND_ERR_SOCKET'))).toBe(true);
+  });
 });

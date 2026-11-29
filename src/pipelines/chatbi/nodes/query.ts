@@ -106,8 +106,10 @@ export async function runQueryAgent(options: QueryAgentOptions): Promise<QueryAg
       '请调用语义层工具取数；拿到结果后停止。',
     ].join('\n'), { expandPromptTemplates: false });
     calls.throwFatal();
-    if (session.agent.state.errorMessage && calls.outcome.gaps.length === 0) {
-      calls.outcome.gaps.push('查询模型请求失败或已取消');
+    if (session.agent.state.errorMessage) {
+      calls.outcome.gaps.push(
+        `查询模型请求失败或已取消（${session.agent.state.errorMessage}）`,
+      );
     }
     const { result, denied, ...rest } = calls.outcome;
     return { ...rest, ...(result === undefined ? {} : { result }), ...(denied === undefined ? {} : { denied }) };

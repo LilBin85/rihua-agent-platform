@@ -11,6 +11,7 @@ import type { ChatbiResult } from '../../src/pipelines/chatbi/types.js';
 import type { LlmProvider } from '../../src/core/types.js';
 import { isAdditiveMetric, recomputeAggregate } from './recompute.js';
 import { assertEvalTargetsAvailable, resolveEvalIsolation } from '../isolation.js';
+import { isTransientFailureText, runEvalAttempts } from '../runners/retry.js';
 
 /**
  * chatbi 50 题回归（M4-6）。
@@ -75,18 +76,30 @@ async function main(): Promise<void> {
   const connection = await dbInstance.connect();
 
   const outcomes: QuestionOutcome[] = [];
+  const retryNotes: string[] = [];
   try {
     fs.mkdirSync(rootDir, { recursive: true });
     for (const [index, question] of questions.entries()) {
       if (process.env.DEBUG_EVAL === '1') process.stderr.write(`[eval] ${index + 1}/50 ${question.id}\n`);
-      const result = await runChatbi({
-        rootDir,
-        taskId: `chatbi-eval-${question.id}`,
-        question: question.question,
-        provider,
-        toolset,
-        catalog,
-      });
+      const taskId = `chatbi-eval-${question.id}`;
+      const { value: result } = await runEvalAttempts(
+        `chatbi ${question.id}`,
+        (attempt) =>
+          runChatbi({
+            rootDir,
+            taskId: attempt === 1 ? taskId : `${taskId}-r${attempt}`,
+            question: question.question,
+            provider,
+            toolset,
+            catalog,
+          }),
+        (outcome) => outcome.state === 'FAILED' && isTransientFailureText((outcome.gaps ?? []).join(' ')),
+        {
+          attempts: dryRun ? 1 : 2,
+          onRetry: (info) =>
+            retryNotes.push(`${info.label}第 ${info.attempt} 次尝试失败（${info.reason}），开始重试`),
+        },
+      );
       if (process.env.DEBUG_EVAL === '1') process.stderr.write(`[eval] ${question.id} -> ${result.state}/${result.status}\n`);
       outcomes.push(await assess(question, result, connection));
     }
@@ -96,7 +109,7 @@ async function main(): Promise<void> {
     dataSource.close();
   }
 
-  report(outcomes, dryRun, outputPath, isolation.runId);
+  report(outcomes, dryRun, outputPath, isolation.runId, retryNotes);
 }
 
 function createRealProvider(): LlmProvider {
@@ -133,7 +146,13 @@ async function assess(
   return { question, result, pass: reasons.length === 0, reasons };
 }
 
-function report(outcomes: QuestionOutcome[], dryRun: boolean, outputPath: string, runId: string): void {
+function report(
+  outcomes: QuestionOutcome[],
+  dryRun: boolean,
+  outputPath: string,
+  runId: string,
+  retryNotes: readonly string[],
+): void {
   const categories: Question['expect'][] = ['answer', 'clarify', 'deny', 'empty'];
   const lines: string[] = [
     `# chatbi 50 题回归（${dryRun ? 'dry-run' : 'real'}，runId=${runId}）`,
@@ -155,6 +174,10 @@ function report(outcomes: QuestionOutcome[], dryRun: boolean, outputPath: string
   }
   const totalPassed = outcomes.filter((outcome) => outcome.pass).length;
   lines.push(`| 合计 | ${outcomes.length} | ${totalPassed} | ${((totalPassed / outcomes.length) * 100).toFixed(0)}% |`);
+
+  if (retryNotes.length > 0) {
+    lines.push('', '## 重试记录', '', ...retryNotes.map((note) => `- ${note}`));
+  }
 
   const failures = outcomes.filter((outcome) => !outcome.pass);
   if (failures.length > 0) {

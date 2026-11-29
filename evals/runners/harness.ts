@@ -26,8 +26,35 @@ export const CHECKLIST = JSON.parse(
 export type TierName = 'A' | 'C';
 
 /** 各档的任务 id：同一命题加档位后缀，互不覆盖。 */
-export function evalTaskId(tier: TierName): string {
-  return `eval-${tier}-${EVAL_CONFIG.seed}`;
+export function evalTaskId(tier: TierName, attempt = 1): string {
+  const base = `eval-${tier}-${EVAL_CONFIG.seed}`;
+  return attempt <= 1 ? base : `${base}-r${attempt}`;
+}
+
+/** 评测单元最多尝试次数（compare/chatbi 入口默认 2；这里只用于目录探测上限）。 */
+const MAX_EVAL_ATTEMPTS = 9;
+
+/** 已存在的最高 attempt 任务目录；`--score-only` 也能读到重试后的产物。 */
+export function resolveTierTaskId(tier: TierName, tasksRoot: string): string {
+  for (let attempt = MAX_EVAL_ATTEMPTS; attempt >= 2; attempt -= 1) {
+    const taskId = evalTaskId(tier, attempt);
+    if (fs.existsSync(path.join(tasksRoot, taskId))) return taskId;
+  }
+  return evalTaskId(tier);
+}
+
+function taskIdCandidates(tier: TierName): string[] {
+  return Array.from({ length: MAX_EVAL_ATTEMPTS }, (_, index) => evalTaskId(tier, index + 1));
+}
+
+function readTaskLedger(taskDir: string): LedgerLine[] {
+  const file = path.join(taskDir, 'ledger.jsonl');
+  if (!fs.existsSync(file)) return [];
+  return fs
+    .readFileSync(file, 'utf8')
+    .split('\n')
+    .filter((line) => line.trim().length > 0)
+    .map((line) => LedgerLineSchema.parse(JSON.parse(line)));
 }
 
 /**
@@ -69,7 +96,8 @@ export interface TierArtifact {
 
 /** 统一从任务目录读产物（各档同一读法，产物即契约）。 */
 export function readTierArtifact(tier: TierName, tasksRoot: string): TierArtifact {
-  const taskDir = path.join(tasksRoot, evalTaskId(tier));
+  const taskId = resolveTierTaskId(tier, tasksRoot);
+  const taskDir = path.join(tasksRoot, taskId);
   const read = (rel: string): string | null =>
     fs.existsSync(path.join(taskDir, rel)) ? fs.readFileSync(path.join(taskDir, rel), 'utf8') : null;
 
@@ -80,12 +108,11 @@ export function readTierArtifact(tier: TierName, tasksRoot: string): TierArtifac
       ? new Date(state.updatedAt).getTime() - new Date(state.startedAt).getTime()
       : 0;
 
-  const ledger = read('ledger.jsonl') === null
-    ? []
-    : (read('ledger.jsonl') as string)
-        .split('\n')
-        .filter((line) => line.trim().length > 0)
-        .map((line) => LedgerLineSchema.parse(JSON.parse(line)));
+  // 重试成本可追溯：base 与所有 -rN 目录的账本合并；产物只取最后一次尝试。
+  const ledger = taskIdCandidates(tier)
+    .map((candidate) => path.join(tasksRoot, candidate))
+    .filter((dir) => fs.existsSync(dir))
+    .flatMap((dir) => readTaskLedger(dir));
 
   const reviews = read('raw/reviews.jsonl') === null
     ? []
@@ -101,7 +128,7 @@ export function readTierArtifact(tier: TierName, tasksRoot: string): TierArtifac
 
   return {
     tier,
-    taskId: evalTaskId(tier),
+    taskId,
     stateName: state?.state ?? 'MISSING',
     insights: read('analysis/insights.md') === null ? [] : parseInsightsMarkdown(read('analysis/insights.md') as string),
     prdMd,

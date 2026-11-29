@@ -185,6 +185,8 @@ function renderPrdMarkdown(deliverable: ADeliverable): string {
 export interface TierARunOptions {
   /** M7-11：执行级互斥锁参数（测试用短超时注入；生产缺省 5s）。 */
   lockOptions?: TaskLockOptions;
+  /** 评测入口重试时使用的任务目录标识；缺省 evalTaskId('A')。 */
+  taskId?: string;
 }
 
 /** 入口（M7-11）：整段评测任务持 `.run.lock`，同 taskId 第二个进程 fail-fast。 */
@@ -194,9 +196,10 @@ export async function runTierA(
   tasksRoot: string,
   options: TierARunOptions = {},
 ): Promise<TaskState> {
+  const taskId = options.taskId ?? evalTaskId('A');
   return await withTaskRunLock(
-    path.join(tasksRoot, evalTaskId('A')),
-    () => runTierAExclusive(provider, dryRun, tasksRoot),
+    path.join(tasksRoot, taskId),
+    () => runTierAExclusive(provider, dryRun, tasksRoot, taskId),
     options.lockOptions ?? {},
   );
 }
@@ -205,9 +208,10 @@ async function runTierAExclusive(
   provider: LlmProvider,
   dryRun: boolean,
   tasksRoot: string,
+  taskId: string,
 ): Promise<TaskState> {
   const clock = systemClock;
-  const blackboard = Blackboard.open(tasksRoot, evalTaskId('A'), RIHUA_LAYOUT, clock);
+  const blackboard = Blackboard.open(tasksRoot, taskId, RIHUA_LAYOUT, clock);
   // A 档是 15 轮单 agent loop，不能套 analyst 的「单次调用+重试」档；
   // 用全局预算档做 A 档的 agent loop 上限（复用既有常量，不自造数字，R-TYP-04）
   const agentBudgets = { ...NODE_BUDGETS, analyst: GLOBAL_BUDGET };
@@ -449,7 +453,14 @@ async function runTierAExclusive(
         if (fatalError !== undefined) return { action: 'end' };
         if (deliverable !== null) return { action: 'end' };
         if (turn.message.stopReason === 'error' || turn.message.stopReason === 'aborted') {
-          if (!gaps.some((gap) => gap.includes('模型预算耗尽'))) gaps.push('A 档模型请求失败或已取消');
+          if (!gaps.some((gap) => gap.includes('模型预算耗尽'))) {
+            const detail = turn.message.errorMessage;
+            gaps.push(
+              detail === undefined
+                ? 'A 档模型请求失败或已取消'
+                : `A 档模型请求失败或已取消（${detail}）`,
+            );
+          }
           return { action: 'end' };
         }
         if (turnsRef.count >= A_MAX_ROUNDS) {
@@ -484,7 +495,7 @@ async function runTierAExclusive(
   }
 
   const state: TaskState = {
-    taskId: evalTaskId('A'),
+    taskId,
     state: deliverable === null ? 'FAILED' : 'DONE',
     startedAt: new Date(startedMs).toISOString(),
     updatedAt: new Date(clock.now()).toISOString(),
