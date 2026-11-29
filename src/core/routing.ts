@@ -337,7 +337,11 @@ export async function classifyByLlm(
       usage,
       ...(accounting !== undefined ? { settledInLedger: true } : {}),
     };
-  } catch {
+  } catch (error) {
+    // 不能静默：provider 配置错误与「模型输出不合法」都会走到这里，但排障要看得出区别。
+    // 路由不写 trace（失败时连会话都没建起来），所以落 stderr，CLI 侧直接可见。
+    const message = error instanceof Error ? error.message : String(error);
+    console.error(`路由分类失败（降级为不确定，转澄清）：${message}`);
     return null;
   } finally {
     trace?.unsubscribe();

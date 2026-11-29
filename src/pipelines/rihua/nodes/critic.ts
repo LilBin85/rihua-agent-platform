@@ -7,6 +7,7 @@ import {
   nodeOutputFile,
 } from '../constants.js';
 import { computeCitationCoverage } from '../citations.js';
+import type { Blackboard } from '../../../core/blackboard.js';
 import { runLlmNode } from '../../../core/llm-node.js';
 import type { LlmProvider, ModelTier } from '../models.js';
 import { applySkills, type CustomSkillInjection } from '../skills.js';
@@ -180,6 +181,34 @@ function renderReview(
   return lines.join('\n');
 }
 
+/**
+ * features.json 的读取：缺失 / 非法 JSON / schema 不合规一律降级为 0 条需求 + 原因（R-ERR-04）。
+ * 与「文件缺失」同口径：Critic 只是评审节点，产物坏了不该把整条任务打成 FAILED。
+ */
+function loadFeaturesFile(blackboard: Blackboard): {
+  features: Feature[];
+  issue: string | null;
+} {
+  const file = `design/${DESIGN_FEATURES_FILE}`;
+  const text = blackboard.readFile('designer', DESIGN_FEATURES_FILE);
+  if (text === null) return { features: [], issue: `${file} 缺失` };
+  let raw: unknown;
+  try {
+    raw = JSON.parse(text);
+  } catch (error) {
+    const reason = error instanceof Error ? error.message : String(error);
+    return { features: [], issue: `${file} 不是合法 JSON（${reason}）` };
+  }
+  const parsed = FeaturesFileSchema.safeParse(raw);
+  if (!parsed.success) {
+    const detail = parsed.error.issues
+      .map((issue) => `${issue.path.join('.') || '(root)'}: ${issue.message}`)
+      .join('; ');
+    return { features: [], issue: `${file} 校验失败（${detail}）` };
+  }
+  return { features: parsed.data.features, issue: null };
+}
+
 export interface CriticNodeOptions {
   provider: LlmProvider;
   customSkills?: readonly CustomSkillInjection[];
@@ -195,12 +224,9 @@ export function createCriticNode(options: CriticNodeOptions): NodeDefinition {
       const gaps: string[] = [];
 
       const prdMarkdown = ctx.blackboard.readFile('designer', nodeOutputFile('designer', ctx.round));
-      const featuresRaw = ctx.blackboard.readJsonOf('designer', DESIGN_FEATURES_FILE);
+      const { features, issue: featuresIssue } = loadFeaturesFile(ctx.blackboard);
       if (prdMarkdown === null) gaps.push('design/prd.md 缺失：评审只能基于空 PRD 进行');
-      if (featuresRaw === null) gaps.push('design/features.json 缺失：引用覆盖率按 0 条需求计算');
-
-      const features =
-        featuresRaw === null ? [] : FeaturesFileSchema.parse(featuresRaw).features;
+      if (featuresIssue !== null) gaps.push(`${featuresIssue}：引用覆盖率按 0 条需求计算`);
       const insightsMarkdown = ctx.blackboard.readFile('analyst', INSIGHTS_FILE) ?? '';
       const reviewSourceIds = new Set(
         ctx.blackboard

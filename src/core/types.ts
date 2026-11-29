@@ -115,6 +115,10 @@ export const RequestJournalEntrySchema = z.discriminatedUnion('state', [
       maxOutputTokens: z.number().int().positive(),
       budgetTokens: z.number().int().positive(),
       estimatedCostCNY: z.number().nonnegative(),
+      // M7-12：与工具预扣同构的 owner 身份。历史记录没有这两个字段时解析仍需通过，
+      // 读取侧把"缺失"当未知处理（未知一律不回收，宁可少算也不误杀在途调用）。
+      ownerPid: z.number().int().positive().optional(),
+      ownerHostname: z.string().min(1).optional(),
     }),
     RequestReservedSchema.extend({
       kind: z.literal('tool'),

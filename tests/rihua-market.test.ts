@@ -283,4 +283,29 @@ describe('final-report：数据中台事实段（代码渲染，含交付物与�
 
     fs.rmSync(rootDir, { recursive: true, force: true });
   });
+
+  it('features.json 损坏：final-report 不抛异常，缺口清单写明文件与校验错、按 0 条需求计算', () => {
+    const clock = fakeClock();
+    const rootDir = fs.mkdtempSync(path.join(os.tmpdir(), 'rihua-market-final-broken-'));
+    const blackboard = Blackboard.open(rootDir, 'task-1', RIHUA_LAYOUT, clock);
+    blackboard.initState('task-1');
+    blackboard.writeFile('designer', 'features.json', JSON.stringify({ features: [{ id: '' }] }));
+
+    const report = buildFinalReport({
+      taskId: 'task-1',
+      topic: TOPIC,
+      round: 1,
+      degraded: false,
+      gaps: ['已有一个既有缺口'],
+      blackboard,
+      clock,
+    });
+
+    expect(report).toContain('PRD 需求：0 条');
+    expect(report).toContain('design/features.json 校验失败');
+    expect(report).toContain('PRD 需求与引用覆盖率按 0 条计算');
+    expect(report).toContain('已有一个既有缺口');
+
+    fs.rmSync(rootDir, { recursive: true, force: true });
+  });
 });

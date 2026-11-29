@@ -11,7 +11,7 @@ import {
   nodeOutputFile,
 } from '../constants.js';
 import { MarketSnapshotSchema, renderMarketMarkdown } from '../market.js';
-import { FeaturesFileSchema, ReviewSchema } from '../types.js';
+import { FeaturesFileSchema, ReviewSchema, type Feature } from '../types.js';
 
 /**
  * FINALIZING：唯一合并者（架构 §4.2 / §8.2）。
@@ -57,12 +57,40 @@ function listDeliverables(blackboard: Blackboard, round: number): Deliverable[] 
   }));
 }
 
+/**
+ * features.json 的读取：缺失 / 非法 JSON / schema 不合规一律降级为 0 条需求 + 原因（R-ERR-04）。
+ * 与 Critic 同口径（节点之间不互相 import，故此处保留一份等价实现）。
+ */
+function loadFeaturesFile(blackboard: Blackboard): {
+  features: Feature[];
+  issue: string | null;
+} {
+  const file = `design/${DESIGN_FEATURES_FILE}`;
+  const text = blackboard.readFile('designer', DESIGN_FEATURES_FILE);
+  if (text === null) return { features: [], issue: `${file} 缺失` };
+  let raw: unknown;
+  try {
+    raw = JSON.parse(text);
+  } catch (error) {
+    const reason = error instanceof Error ? error.message : String(error);
+    return { features: [], issue: `${file} 不是合法 JSON（${reason}）` };
+  }
+  const parsed = FeaturesFileSchema.safeParse(raw);
+  if (!parsed.success) {
+    const detail = parsed.error.issues
+      .map((issue) => `${issue.path.join('.') || '(root)'}: ${issue.message}`)
+      .join('; ');
+    return { features: [], issue: `${file} 校验失败（${detail}）` };
+  }
+  return { features: parsed.data.features, issue: null };
+}
+
 /** 架构 §3：final-report.md 的正文（纯函数，除注入的 blackboard 外无外部依赖）。 */
 export function buildFinalReport(input: FinalizeInput): string {
   const { blackboard, round } = input;
 
-  const featuresRaw = blackboard.readJsonOf('designer', DESIGN_FEATURES_FILE);
-  const features = featuresRaw === null ? [] : FeaturesFileSchema.parse(featuresRaw).features;
+  const { features, issue: featuresIssue } = loadFeaturesFile(blackboard);
+  const gaps = featuresIssue === null ? input.gaps : [...input.gaps, `${featuresIssue}：PRD 需求与引用覆盖率按 0 条计算`];
   const insightsMarkdown = blackboard.readFile('analyst', INSIGHTS_FILE) ?? '';
   const insightCitations = parseInsightCitations(insightsMarkdown);
 
@@ -129,10 +157,10 @@ export function buildFinalReport(input: FinalizeInput): string {
   }
 
   lines.push('## 四、缺口清单', '');
-  if (input.gaps.length === 0) {
+  if (gaps.length === 0) {
     lines.push('（无）', '');
   } else {
-    for (const gap of input.gaps) lines.push(`- ${gap}`);
+    for (const gap of gaps) lines.push(`- ${gap}`);
     lines.push('');
   }
 

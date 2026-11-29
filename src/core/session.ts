@@ -465,6 +465,33 @@ interface ConversationHandle {
   readonly data: ConversationData;
 }
 
+/**
+ * 修剪末尾在途半行（M7-12）。
+ *
+ * `readConversation` 只是跳过末尾半行、不修：下一次 append 会把它和合法行粘成非末行，
+ * 之后整段会话永久不可读（没有修复路径）。这里在写路径（`ensureConversation`，
+ * 调用方已持会话锁）把它截到上一个换行。
+ *
+ * 末行能解析成功（只是缺换行）时不动，避免误删一条完整记录。
+ */
+function repairTrailingPartialLine(file: string): void {
+  const raw = fs.readFileSync(file, 'utf8');
+  if (raw.length === 0 || raw.endsWith('\n')) return;
+  const lastBreak = raw.lastIndexOf('\n');
+  if (lastBreak < 0) return;
+  const tail = raw.slice(lastBreak + 1);
+  if (tail.length === 0) return;
+  try {
+    JSON.parse(tail);
+    // 完整行只是缺换行：补一个换行，否则下一次 append 会把它和新行粘成一行。
+    fs.appendFileSync(file, '\n', 'utf8');
+    return;
+  } catch {
+    // 真正的半行：截到上一个换行（含）。半行本来就没写完，丢弃不损失已完成的轮次。
+  }
+  fs.truncateSync(file, Buffer.byteLength(raw.slice(0, lastBreak + 1), 'utf8'));
+}
+
 /** 确保固定 conversation 文件存在：新文件写 marker；旧格式首次写入时一次性迁移。 */
 function ensureConversation(rootDir: string, sessionId: string): ConversationHandle {
   const dir = sessionDirectoryOf(rootDir, sessionId);
@@ -472,7 +499,9 @@ function ensureConversation(rootDir: string, sessionId: string): ConversationHan
 
   if (lstatOrNull(file) !== null) {
     assertRegularFile(file, '会话文件');
-    return { dir, file, data: readConversation(file, sessionId) };
+    const data = readConversation(file, sessionId);
+    repairTrailingPartialLine(file);
+    return { dir, file, data };
   }
 
   const legacyFile = path.join(dir, SESSION_TURNS_FILE);

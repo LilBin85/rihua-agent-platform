@@ -8,6 +8,7 @@ import {
   detectProcessLiveness,
   withTaskLock,
   withTaskLockSync,
+  type ProcessLiveness,
   type TaskLockOptions,
 } from './harness/task-lock.js';
 import type {
@@ -298,6 +299,23 @@ export function buildAttemptJournalMap(
 }
 
 /**
+ * 在途预扣能否安全回收（M7-12）：只有「同机 + 进程确证已退出」才算崩溃残留。
+ *
+ * 跨机、进程存活、owner 字段缺失（M7-12 之前的历史记录）一律不回收——
+ * 少算一笔额度会在界面上看得见，误杀在途调用则会让原调用 settle 抛错、任务直接失败。
+ */
+function isRecoverableReservation(
+  reserved: ReservedJournalEntry,
+  hostname: string,
+  isProcessAlive: (pid: number) => ProcessLiveness,
+): boolean {
+  const { ownerPid, ownerHostname } = reserved;
+  if (ownerPid === undefined || ownerHostname === undefined) return false;
+  if (ownerHostname !== hostname) return false;
+  return isProcessAlive(ownerPid) === 'dead';
+}
+
+/**
  * 写侧幂等崩溃恢复（M7-1 §8.3.4）：
  * - 崩溃点 A（仅 reserved，无 dispatching 且无账本行）：补写 `released` 释放预扣；
  * - 崩溃点 B（已 dispatching，无同 attemptId 账本行）：按保守预扣补写 `status='failed', usageEstimated=true` 账本行后再补 `settled`；
@@ -334,10 +352,9 @@ export function recoverRequestJournal(
     const existingLine = ledgerByAttemptId.get(attemptId);
     const { reserved } = record;
     if (
-      reserved.kind === 'tool' &&
       record.releasedReason === undefined &&
       record.settledStatus === undefined &&
-      (reserved.ownerHostname !== hostname || isProcessAlive(reserved.ownerPid) !== 'dead')
+      !isRecoverableReservation(reserved, hostname, isProcessAlive)
     ) {
       continue;
     }
@@ -627,6 +644,17 @@ export class Ledger {
     return this.blackboard.loadState()?.taskId ?? path.basename(this.blackboard.taskDir);
   }
 
+  /**
+   * 当前 Ledger 的 owner 身份（M7-12）：与任务锁同一口径，允许注入 pid/hostname——
+   * 测试用「已死 pid」模拟崩溃进程，生产用真实进程身份。
+   */
+  private ownerIdentity(): { ownerPid: number; ownerHostname: string } {
+    return {
+      ownerPid: this.lockOptions.pid ?? process.pid,
+      ownerHostname: this.lockOptions.hostname ?? os.hostname(),
+    };
+  }
+
   /** 获取最新只读投影快照。 */
   accountingProjection(): TaskAccountingProjection {
     return this.refreshProjection();
@@ -748,6 +776,8 @@ export class Ledger {
           maxOutputTokens,
           budgetTokens,
           estimatedCostCNY,
+          // M7-12：LLM 预扣也必须带 owner，否则第二个 Ledger 构造时会把在途调用当崩溃残留回收。
+          ...this.ownerIdentity(),
         });
         this.refreshProjection();
 
@@ -798,8 +828,7 @@ export class Ledger {
         state: 'reserved',
         kind: 'tool',
         name: input.name,
-        ownerPid: process.pid,
-        ownerHostname: this.lockOptions.hostname ?? os.hostname(),
+        ...this.ownerIdentity(),
       });
       this.refreshProjection();
       return { ...identity, kind: 'tool', reservedAtMs };

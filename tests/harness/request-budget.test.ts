@@ -29,6 +29,9 @@ import { CNY_PRICE_PER_MILLION_TOKENS, calculateCnyCost } from '../../src/core/l
 import type { PipelineLayout } from '../../src/core/pipeline.js';
 import { fakeClock } from '../helpers/clock.js';
 
+/** 几乎不可能存在的 pid：用来模拟「已崩溃的进程」（M7-12 起在途预扣只回收同机已退出进程的）。 */
+const DEAD_PID = 0x7ffffff;
+
 const TEST_LAYOUT: PipelineLayout = {
   initialState: 'INIT',
   terminalStates: ['DONE', 'FAILED'],
@@ -498,7 +501,7 @@ describe('M7-1 Request Budget 包装器、跨进程短锁与三点崩溃恢复',
     // --- 崩溃点 A：reserved 落盘后崩溃（未进入 dispatching） ---
     const bbA = Blackboard.open(rootDir, 'crash-a', TEST_LAYOUT, clock);
     bbA.initState('crash-a');
-    const ledgerA1 = new Ledger(bbA, clock, { plan: budget });
+    const ledgerA1 = new Ledger(bbA, clock, { plan: budget }, { pid: DEAD_PID });
     const wrapCrashA = wrapAgentStreamWithBudget(
       (m) => createTextCompletionStream(m, '{"ok":true}'),
       {
@@ -530,7 +533,7 @@ describe('M7-1 Request Budget 包装器、跨进程短锁与三点崩溃恢复',
     // --- 崩溃点 B：dispatching 落盘后崩溃（无账本行） ---
     const bbB = Blackboard.open(rootDir, 'crash-b', TEST_LAYOUT, clock);
     bbB.initState('crash-b');
-    const ledgerB1 = new Ledger(bbB, clock, { plan: budget });
+    const ledgerB1 = new Ledger(bbB, clock, { plan: budget }, { pid: DEAD_PID });
     const wrapCrashB = wrapAgentStreamWithBudget(
       (m) => createTextCompletionStream(m, '{"ok":true}'),
       {
@@ -570,7 +573,7 @@ describe('M7-1 Request Budget 包装器、跨进程短锁与三点崩溃恢复',
     // --- 崩溃点 C：ledger.jsonl 已写入，但在写 settled 前中断 ---
     const bbC = Blackboard.open(rootDir, 'crash-c', TEST_LAYOUT, clock);
     bbC.initState('crash-c');
-    const ledgerC1 = new Ledger(bbC, clock, { plan: budget });
+    const ledgerC1 = new Ledger(bbC, clock, { plan: budget }, { pid: DEAD_PID });
     const wrapCrashC = wrapAgentStreamWithBudget(
       (m) =>
         createTextCompletionStream(m, '{"ok":true}', {

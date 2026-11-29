@@ -18,6 +18,9 @@ import {
 } from '../src/core/ledger.js';
 import { fakeClock } from './helpers/clock.js';
 
+/** 几乎不可能存在的 pid：用来模拟「已崩溃的进程」，而不真的结束当前进程。 */
+const DEAD_PID = 0x7ffffff;
+
 describe('ledger 预扣式核算（R-BUD-03）', () => {
   let rootDir: string;
   let blackboard: Blackboard;
@@ -255,8 +258,11 @@ describe('M7-1 请求预扣日志、四态流转、三点崩溃恢复与分栏�
   });
 
   it('三点崩溃恢复：A(reserved后释放) / B(dispatching后保守结算) / C(已写账本仅补settled)', async () => {
+    // M7-12：在途预扣只回收「同机 + 进程确证已退出」的，所以用已死 pid 模拟崩溃进程。
+    const crashLedger = new Ledger(blackboard, fakeClock(), NODE_BUDGETS, { pid: DEAD_PID });
+
     // 崩溃点 A：仅 reserved
-    await ledger.reserveAttempt({
+    await crashLedger.reserveAttempt({
       node: 'plan',
       runId: 'run-a',
       requestId: 'req-a',
@@ -269,7 +275,7 @@ describe('M7-1 请求预扣日志、四态流转、三点崩溃恢复与分栏�
     });
 
     // 崩溃点 B：已 dispatching，未写 ledger
-    const resB = await ledger.reserveAttempt({
+    const resB = await crashLedger.reserveAttempt({
       node: 'plan',
       runId: 'run-b',
       requestId: 'req-b',
@@ -280,10 +286,10 @@ describe('M7-1 请求预扣日志、四态流转、三点崩溃恢复与分栏�
       modelMaxOutputTokens: 4_000,
       estimatedCostCNY: 0.005,
     });
-    await ledger.markAttemptDispatching(resB);
+    await crashLedger.markAttemptDispatching(resB);
 
     // 崩溃点 C：已写 ledger，但短锁 3b 写 settled 前中断
-    const resC = await ledger.reserveAttempt({
+    const resC = await crashLedger.reserveAttempt({
       node: 'plan',
       runId: 'run-c',
       requestId: 'req-c',
@@ -294,9 +300,9 @@ describe('M7-1 请求预扣日志、四态流转、三点崩溃恢复与分栏�
       modelMaxOutputTokens: 4_000,
       estimatedCostCNY: 0.004,
     });
-    await ledger.markAttemptDispatching(resC);
+    await crashLedger.markAttemptDispatching(resC);
     await expect(
-      ledger.settleAttempt(resC, {
+      crashLedger.settleAttempt(resC, {
         status: 'ok',
         actualUsage: { tokens: 900, costCNY: 0.0012 },
         afterLedgerAppend: () => {
@@ -335,6 +341,71 @@ describe('M7-1 请求预扣日志、四态流转、三点崩溃恢复与分栏�
     const proj = reopened.accountingProjection().perNode.get('plan');
     expect(proj?.estimatedCostCNY).toBeCloseTo(0.005);
     expect(proj?.usageEstimatedCalls).toBe(1);
+  });
+
+  it('同机存活的在途 LLM 预扣不被第二个 Ledger 回收', async () => {
+    // M7-12 回归：以前只有工具预扣带 owner，LLM 预扣会被任何第二个 Ledger 误当崩溃残留回收，
+    // 原调用随后 settle 就抛 RequestJournalTransitionError（或预算少计）。
+    const live = new Ledger(blackboard, fakeClock(), NODE_BUDGETS);
+    const reservation = await live.reserveAttempt({
+      node: 'plan',
+      runId: 'run-live',
+      requestId: 'req-live',
+      attemptId: 'att-live',
+      modelId: 'glm-5.3-flash',
+      estimatedInputTokens: 400,
+      requestedMaxOutputTokens: 600,
+      modelMaxOutputTokens: 4_000,
+      estimatedCostCNY: 0.002,
+    });
+
+    // 第二个 Ledger 构造会跑一次崩溃恢复：在途预扣必须原样保留
+    new Ledger(blackboard, fakeClock(), NODE_BUDGETS);
+    expect(blackboard.readRequestJournalEntries().map((entry) => entry.state)).toEqual(['reserved']);
+
+    await live.markAttemptDispatching(reservation);
+    await live.settleAttempt(reservation, {
+      status: 'ok',
+      actualUsage: { tokens: 900, costCNY: 0.0012 },
+    });
+    expect(blackboard.readRequestJournalEntries().map((entry) => entry.state)).toEqual([
+      'reserved',
+      'dispatching',
+      'settled',
+    ]);
+    expect(blackboard.readLedgerLines()).toHaveLength(1);
+    // 结算发生在第二个 Ledger 构造之后：投影按落盘重算，不能停留在预扣值（1000）。
+    expect(new Ledger(blackboard, fakeClock(), NODE_BUDGETS).usedOf('plan')).toEqual({
+      tokens: 900,
+      toolCalls: 0,
+      llmCalls: 1,
+    });
+  });
+
+  it('同机已退出进程的 LLM 预扣被回收为保守失败行', async () => {
+    // 已派发（dispatching）后进程死亡：重启只能按保守预扣补一条 failed 账本行。
+    const crashed = new Ledger(blackboard, fakeClock(), NODE_BUDGETS);
+    const reservation = await crashed.reserveAttempt({
+      node: 'plan',
+      runId: 'run-dead',
+      requestId: 'req-dead',
+      attemptId: 'att-dead',
+      modelId: 'glm-5.3-flash',
+      estimatedInputTokens: 400,
+      requestedMaxOutputTokens: 600,
+      modelMaxOutputTokens: 4_000,
+      estimatedCostCNY: 0.002,
+    });
+    await crashed.markAttemptDispatching(reservation);
+
+    // 用 isProcessAlive 注入"持锁进程已退出"，跨平台可复现（不赌某个 pid 一定不存在）。
+    const restarted = new Ledger(blackboard, fakeClock(), NODE_BUDGETS, {
+      isProcessAlive: () => 'dead',
+    });
+    const lines = blackboard.readLedgerLines();
+    expect(lines).toHaveLength(1);
+    expect(lines[0]).toMatchObject({ status: 'failed', usageEstimated: true });
+    expect(restarted.usedOf('plan').tokens).toBe(lines[0]?.budgetTokens);
   });
 
   it('实际耗用超出预扣时标记 overrun 并阻断该节点后续新调用', async () => {

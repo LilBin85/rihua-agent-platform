@@ -323,8 +323,8 @@ function artifactRefs(taskDir: string, task: TaskState): ArtifactRef[] {
 
 /** 任务快照：面板一次拿到渲染所需的全部只读事实（事件、账本聚合、checkpoint、产物）。 */
 export function readTaskSnapshot(rootDir: string, taskId: string): TaskSnapshot | null {
-  const taskDir = path.join(rootDir, taskId);
-  if (!isDirectory(taskDir)) return null;
+  const taskDir = resolveTaskDirectory(rootDir, taskId);
+  if (taskDir === null) return null;
   const task = readState(taskDir);
   if (task === null) return null;
 
@@ -379,13 +379,22 @@ export function readArtifact(
   if (normalized.split('/')[0] === 'sessions') {
     throw new ArtifactPathError(`原始 transcript 不提供预览：${relativePath}`);
   }
-  const taskDir = path.resolve(rootDir, taskId);
+  const taskDir = resolveTaskDirectory(rootDir, taskId);
+  if (taskDir === null) {
+    throw new ArtifactPathError(`任务不存在：${taskId}`);
+  }
   const target = path.resolve(taskDir, relativePath);
   if (!target.startsWith(taskDir + path.sep)) {
     throw new ArtifactPathError(`产物路径必须位于任务目录内：${relativePath}`);
   }
   if (!fs.existsSync(target) || !fs.statSync(target).isFile()) {
     throw new ArtifactPathError(`产物不存在：${relativePath}`);
+  }
+  // 符号链接指向目录外时，字面路径仍在任务目录内：按真实路径再校验一次（与 readTaskSessions 同口径）。
+  const realTaskDir = fs.realpathSync(taskDir);
+  const realTarget = fs.realpathSync(target);
+  if (!realTarget.startsWith(realTaskDir + path.sep)) {
+    throw new ArtifactPathError(`产物路径必须位于任务目录内：${relativePath}`);
   }
   const sizeBytes = fs.statSync(target).size;
   if (sizeBytes > INSPECT_MAX_ARTIFACT_BYTES) {
@@ -484,12 +493,13 @@ function summarizeSessionFile(
 }
 
 /**
- * M7-6：读取任务内节点会话文件（`tasks/<id>/sessions/<node>/*.jsonl`）的安全元数据。
+ * 按 taskId 定位任务目录的唯一守卫（fail-closed）：拒绝空串、保留目录、路径分隔符、`..`
+ * 与符号链接，并要求解析结果正好是 rootDir 的下一层。
  *
- * 仅做逐行 JSON 统计，绝不调用 SessionManager.open，绝不返回消息正文、摘要正文或宿主绝对路径；
- * 拒绝越界 taskId 与符号链接（fail-closed）；任务不存在或无有效 state.json 时返回 null。
+ * 为什么必须有：面板的 taskId 来自 URL，而路由正则 `[^/]+` 会收下解码后的 `..\`
+ * （`/api/tasks/..%5C/artifact` → `path.resolve(rootDir, '..\\')` = 仓库根）。
  */
-export function readTaskSessions(rootDir: string, taskId: string): NodeSessionMeta[] | null {
+export function resolveTaskDirectory(rootDir: string, taskId: string): string | null {
   if (
     taskId.length === 0 ||
     RESERVED_DIRS.has(taskId) ||
@@ -503,6 +513,18 @@ export function readTaskSessions(rootDir: string, taskId: string): NodeSessionMe
   if (path.dirname(taskDir) !== root) return null;
   const taskStat = lstatOrNull(taskDir);
   if (taskStat === null || taskStat.isSymbolicLink() || !taskStat.isDirectory()) return null;
+  return taskDir;
+}
+
+/**
+ * M7-6：读取任务内节点会话文件（`tasks/<id>/sessions/<node>/*.jsonl`）的安全元数据。
+ *
+ * 仅做逐行 JSON 统计，绝不调用 SessionManager.open，绝不返回消息正文、摘要正文或宿主绝对路径；
+ * 拒绝越界 taskId 与符号链接（fail-closed）；任务不存在或无有效 state.json 时返回 null。
+ */
+export function readTaskSessions(rootDir: string, taskId: string): NodeSessionMeta[] | null {
+  const taskDir = resolveTaskDirectory(rootDir, taskId);
+  if (taskDir === null) return null;
   if (readState(taskDir) === null) return null;
 
   const sessionsRoot = path.join(taskDir, SESSIONS_DIR);

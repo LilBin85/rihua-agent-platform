@@ -1,5 +1,6 @@
 import type { NodeSessionMeta } from '../../core/inspect';
-import type { CustomSkillInjection } from '../../contracts/agent-settings';
+import type { AgentSettingsFile, CustomSkillInjection, McpServerSetting } from '../../contracts/agent-settings';
+import type { DataOverview, MetricUsage, SemanticDoc, WarehouseStats } from '../../contracts/data-platform';
 
 /** 面板前端的 HTTP 契约：只经 HTTP/SSE 取数，不直接触碰文件系统（R-LAY-09）。 */
 
@@ -79,31 +80,10 @@ export async function deleteSession(conversationId: string): Promise<void> {
 }
 
 export type ManagedSkillNode = CustomSkillInjection['nodes'][number];
-
-export interface ManagedMcpServer {
-  name: string;
-  type: 'stdio' | 'http';
-  command?: string;
-  args?: string[];
-  cwd?: string;
-  env?: Record<string, string>;
-  url?: string;
-  headers?: Record<string, string>;
-  enabled: boolean;
-  description?: string;
-}
-
-export interface ManagedSkill {
-  id: string;
-  name: string;
-  content: string;
-  nodes: ManagedSkillNode[];
-}
-
-export interface AgentSettings {
-  mcpServers: ManagedMcpServer[];
-  skills: ManagedSkill[];
-}
+/** 以下三个视图模型直接派生自设置契约（ADR 0013），前端不再维护第二套形状。 */
+export type ManagedMcpServer = McpServerSetting;
+export type ManagedSkill = CustomSkillInjection;
+export type AgentSettings = AgentSettingsFile;
 
 export function fetchAgentSettings(): Promise<AgentSettings> {
   return fetchJson('/api/agent-settings');
@@ -125,73 +105,16 @@ export function deleteManagedSkill(id: string): Promise<AgentSettings> {
   return fetchJson(`/api/skills/${encodeURIComponent(id)}`, { method: 'DELETE' });
 }
 
-export interface SemanticDoc {
-  synthetic: boolean;
-  source: string;
-  metrics: {
-    name: string;
-    label: string;
-    description: string;
-    expression: string;
-    columns: string[];
-    unit: string;
-    aliases: string[];
-    dimensions: string[];
-    certified: boolean;
-    table: string;
-    time: { column: string; granularities: string[]; default: string };
-  }[];
-  dimensions: {
-    name: string;
-    label: string;
-    table: string;
-    identifier: string;
-    join: { factKey: string; dimKey: string };
-    timeKey: boolean;
-  }[];
-  roles: { name: string; label: string; metrics: string[]; scope: { dimension: string; values: string[] }[] }[];
-}
-
-export interface TableStat {
-  table: string;
-  rows: number;
-  columns: { name: string; type: string }[];
-  sample: Record<string, unknown>[];
-  nullRate?: { column: string; ratio: number };
-}
-
-export interface WarehouseStats {
-  available: boolean;
-  note?: string;
-  tables: TableStat[];
-  dateRange?: { min: string; max: string };
-}
-
-export interface MetricUsage {
-  totalAnswers: number;
-  byMetric: { name: string; count: number }[];
-}
-
-/** 展示层聚合（第七轮）：图上数字的统计范围必须与实际口径一致（scopeNote 随图展示）。 */
-export interface OverviewMetricRef {
-  metric: string;
-  label: string;
-  unit: string;
-}
-
-export interface OverviewSeries {
-  label: string;
-  values: number[];
-}
-
-export interface DataOverview {
-  available: boolean;
-  note?: string;
-  scopeNote: string;
-  range: { start: string; end: string };
-  radar: { dimensions: OverviewMetricRef[]; series: OverviewSeries[] };
-  trend: { metric: string; label: string; unit: string; periods: string[]; series: OverviewSeries[] };
-}
+/** 数据中台的读模型形状由 `contracts/data-platform.ts` 定义（唯一真源），这里只做再导出。 */
+export type {
+  DataOverview,
+  MetricUsage,
+  OverviewMetricRef,
+  OverviewSeries,
+  SemanticDoc,
+  TableStat,
+  WarehouseStats,
+} from '../../contracts/data-platform';
 
 export interface DataPlatform {
   semantic: SemanticDoc;

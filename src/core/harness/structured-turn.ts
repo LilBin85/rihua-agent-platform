@@ -520,6 +520,11 @@ export async function runHarnessStructuredTurn<T>(
       ...retryGaps,
       `LLM 输出连续 ${HARNESS_SELF_CORRECT_MAX} 次未通过 schema 校验（最后一次：${lastFailure}）`,
     ]);
+  } catch (error) {
+    // runLlmNode 的契约是「异常也返回失败信封 + gaps」：抛出去会把整个任务打成 FAILED，
+    // 而这类失败（扩展绑定、会话创建、setModel、prompt）本来是可降级的。
+    const message = error instanceof Error ? error.message : String(error);
+    return envelope(failureStatus, undefined, [...retryGaps, `模型会话执行失败：${message}`]);
   } finally {
     trace.unsubscribe();
     unsubscribe();

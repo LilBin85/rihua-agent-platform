@@ -1,5 +1,6 @@
 import { z } from 'zod';
 import type { Clock } from '../../core/blackboard.js';
+import { canonicalCategory } from './clarify.js';
 import { MARKET_METRIC_NAMES, MARKET_WINDOW } from './constants.js';
 
 /**
@@ -89,7 +90,7 @@ export async function collectMarketSnapshot(
       const result = await query.queryMetric({
         metric,
         timeRange: MARKET_WINDOW,
-        filters: [{ dimension: 'category', values: [category] }],
+        filters: [{ dimension: 'category', values: [canonicalCategory(category)] }],
       });
       const value = scalarOf(result);
       if (value === null) {

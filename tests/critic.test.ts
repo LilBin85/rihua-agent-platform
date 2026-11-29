@@ -235,4 +235,28 @@ describe('Critic 节点：产出 review-r{n}.md 与覆盖率标注', () => {
     expect(markdown).toContain('未产出');
     expect(markdown).toContain('缺口清单');
   });
+
+  it('features.json 校验失败：降级 0 需求 + 写明文件与校验错的 gap，不把任务打成 FAILED', async () => {
+    const env = createEnv([feature('F-1', ['I-1'])]);
+    env.blackboard.writeFile('designer', DESIGN_FEATURES_FILE, JSON.stringify({ features: 'not-an-array' }));
+    const output = await run(env, createScriptedProvider(() => reviewJson(4.2)));
+
+    expect(output.status).toBe('ok');
+    const data = output.data as { coverage: CitationCoverage };
+    expect(data.coverage.totalClaims).toBe(0);
+    expect(output.gaps?.join('；')).toContain('design/features.json 校验失败（features');
+    expect(output.gaps?.join('；')).toContain('引用覆盖率按 0 条需求计算');
+    const markdown = env.blackboard.readFile('critic', 'review-r1.md') ?? '';
+    expect(markdown).toContain('design/features.json 校验失败');
+  });
+
+  it('features.json 不是合法 JSON：同样降级 0 需求 + gap（与文件缺失同口径）', async () => {
+    const env = createEnv([feature('F-1', ['I-1'])]);
+    env.blackboard.writeFile('designer', DESIGN_FEATURES_FILE, '{"features": [');
+    const output = await run(env, createScriptedProvider(() => reviewJson(4.2)));
+
+    expect(output.status).toBe('ok');
+    expect((output.data as { coverage: CitationCoverage }).coverage.totalClaims).toBe(0);
+    expect(output.gaps?.join('；')).toContain('design/features.json 不是合法 JSON');
+  });
 });

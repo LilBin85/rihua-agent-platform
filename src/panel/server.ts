@@ -3,13 +3,6 @@ import fs from 'node:fs';
 import http from 'node:http';
 import path from 'node:path';
 import {
-  EVENTS_FILE,
-  LEDGER_FILE,
-  REQUESTS_FILE,
-  STATE_FILE,
-  TRACE_FILE,
-} from '../core/constants.js';
-import {
   ArtifactPathError,
   listTasks,
   readArtifact,
@@ -70,9 +63,6 @@ const DEFAULT_POLL_INTERVAL_MS = 1_000;
 
 /** 已发起但任务目录迟迟不出现（CLI 起不来）时，SSE 最多等这么久再明确报错并断开。 */
 const TASK_APPEAR_TIMEOUT_MS = 30_000;
-/** 面板保存/读取与 CLI 运行时共用同一份契约（ADR 0013），此处不再定义第二套校验。 */
-const settingsSchema = AgentSettingsFileSchema;
-type PanelAgentSettings = AgentSettingsFile;
 
 const CONTENT_TYPES: Record<string, string> = {
   '.html': 'text/html; charset=utf-8',
@@ -141,18 +131,6 @@ function readBody(req: http.IncomingMessage, maxBytes = 64 * 1024): Promise<unkn
   });
 }
 
-/** 快照其余字段不变时不必推帧：用状态/事件/账本/请求/轨迹五个文件的 mtime+size 作为变更令牌。 */
-function changeToken(taskDir: string): string {
-  return [STATE_FILE, EVENTS_FILE, LEDGER_FILE, REQUESTS_FILE, TRACE_FILE]
-    .map((file) => {
-      const target = path.join(taskDir, file);
-      if (!fs.existsSync(target)) return `${file}:none`;
-      const stat = fs.statSync(target);
-      return `${file}:${stat.mtimeMs}:${stat.size}`;
-    })
-    .join('|');
-}
-
 function streamTask(
   req: http.IncomingMessage,
   res: http.ServerResponse,
@@ -169,8 +147,6 @@ function streamTask(
   // 若一直不写任何字节，客户端连"连接已建立"都感知不到（fetch 会卡在等响应）。
   res.write(': connected\n\n');
 
-  const taskDir = path.join(rootDir, taskId);
-  let lastToken = '';
   let waitingSince = Date.now();
   const push = (): void => {
     const snapshot = readTaskSnapshot(rootDir, taskId);
@@ -184,9 +160,7 @@ function streamTask(
       return;
     }
     waitingSince = Date.now();
-    const token = changeToken(taskDir);
-    if (token === lastToken) return;
-    lastToken = token;
+    // 每帧都推：单连接 1Hz 的重复帧代价可忽略，比较五个文件 mtime+size 反而更贵（每帧 5 次 statSync）。
     res.write(`data: ${JSON.stringify(snapshot)}\n\n`);
   };
 
@@ -257,20 +231,29 @@ export function createPanelServer(options: PanelServerOptions = {}): http.Server
 
   return http.createServer((req, res) => {
     const url = new URL(req.url ?? '/', 'http://127.0.0.1');
-    const pathname = decodeURIComponent(url.pathname);
+    // 解码失败（如 `GET /%`）必须回 400：这里抛出会成为未捕获异常，直接打崩面板进程。
+    let pathname: string;
+    try {
+      pathname = decodeURIComponent(url.pathname);
+    } catch {
+      sendJson(res, 400, { error: '非法 URL 编码' });
+      return;
+    }
+    // 管理路由同源准入（原规则）：跨站配置写入一律拒绝。
     if (req.method !== 'GET' && (pathname === '/api/mcp' || pathname === '/api/skills' || /^\/api\/(?:mcp|skills)\//.test(pathname)) && !isSameLocalOrigin(req)) {
       sendJson(res, 403, { error: '拒绝跨站管理请求' });
       return;
     }
 
-    const readSettings = (): PanelAgentSettings => {
+    const readSettings = (): AgentSettingsFile => {
       const raw = readJsonDocument(settingsFile);
       if (raw !== null && typeof raw === 'object' && !Array.isArray(raw) && Object.keys(raw).length === 0) {
         return { mcpServers: [], skills: [] };
       }
-      return settingsSchema.parse(raw);
+      return AgentSettingsFileSchema.parse(raw);
     };
-    const saveSettings = (settings: PanelAgentSettings): void => writeJsonDocument(settingsFile, settingsSchema.parse(settings));
+    const saveSettings = (settings: AgentSettingsFile): void =>
+      writeJsonDocument(settingsFile, AgentSettingsFileSchema.parse(settings));
 
     if (pathname === '/api/agent-settings' && req.method === 'GET') {
       try {
@@ -288,7 +271,7 @@ export function createPanelServer(options: PanelServerOptions = {}): http.Server
           const settings = readSettings();
           if (pathname === '/api/mcp') {
             const server = McpServerSettingSchema.parse(body);
-            settingsSchema.parse({ mcpServers: [server], skills: [] });
+            AgentSettingsFileSchema.parse({ mcpServers: [server], skills: [] });
             if (settings.mcpServers.some((item) => item.name === server.name)) throw new Error(`MCP 已存在：${server.name}`);
             settings.mcpServers.push(server);
           } else {
@@ -344,6 +327,15 @@ export function createPanelServer(options: PanelServerOptions = {}): http.Server
 
     // 工作台：发起任务（M5 整改 + M5.5-2 统一入口）。子进程跑 CLI，响应只回 taskId，进度走既有 SSE。
     if (pathname === '/api/dispatch' && req.method === 'POST') {
+      // CSRF 兜底：跨站简单请求（no-cors 表单 / text-plain）不可能带 JSON content-type，
+      // 而 dispatch 会真 spawn 付费任务，所以非同源时必须证明是 JSON 请求体。
+      if (
+        !isSameLocalOrigin(req) &&
+        !(req.headers['content-type'] ?? '').toLowerCase().startsWith('application/json')
+      ) {
+        sendJson(res, 415, { error: '发起任务必须使用 application/json' });
+        return;
+      }
       void readBody(req)
         .then((body) => {
           const rawMode = (body as { mode?: string }).mode;
@@ -469,7 +461,8 @@ export function createPanelServer(options: PanelServerOptions = {}): http.Server
         sendJson(res, 200, { deleted: deleteRoute[1] });
       } catch (error) {
         const message = error instanceof Error ? error.message : String(error);
-        sendJson(res, 400, { error: message });
+        // 运行中的任务不能删（.run.lock 被存活进程持有）——与删会话同口径，不是 400。
+        sendJson(res, error instanceof TaskLockError ? 409 : 400, { error: message });
       }
       return;
     }

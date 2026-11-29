@@ -209,6 +209,36 @@ describe('业务会话 Pi v3 存储（M7-5）', () => {
     expect(readSessionTurns(rootDir, 's1')).toHaveLength(3);
   });
 
+  it('末尾在途半行在下一次写入前被修剪（否则会话永久不可读）', () => {
+    beginSessionTurn(rootDir, 's1', { taskId: 'task-a', pipeline: 'chatbi', input: '一' });
+    commitSessionTurn(rootDir, 's1', { taskId: 'task-a', draft: { status: 'ok', summary: '一' } });
+
+    // 模拟上一次 append 被中途杀掉：文件末尾留下半行 JSON（无换行）
+    const file = conversationFile(rootDir, 's1');
+    fs.appendFileSync(file, '{"customType":"harness.turn","data":{"half', 'utf8');
+
+    // 读取容忍半行（旧行为不变）
+    expect(readSessionTurns(rootDir, 's1').map((item) => item.turn)).toEqual([1]);
+
+    // 下一次写入前必须修剪：否则半行和新行粘成非末行，之后整段会话永久不可读
+    expect(beginSessionTurn(rootDir, 's1', { taskId: 'task-b', pipeline: 'chatbi', input: '二' }).turn).toBe(2);
+    expect(fs.readFileSync(file, 'utf8').endsWith('\n')).toBe(true);
+    expect(() => readSessionTurns(rootDir, 's1')).not.toThrow();
+  });
+
+  it('末行完整但缺换行时只补写，不丢记录', () => {
+    beginSessionTurn(rootDir, 's1', { taskId: 'task-a', pipeline: 'chatbi', input: '一' });
+    commitSessionTurn(rootDir, 's1', { taskId: 'task-a', draft: { status: 'ok', summary: '一' } });
+    const file = conversationFile(rootDir, 's1');
+    const before = fs.readFileSync(file, 'utf8');
+    // 去掉末尾换行：内容仍是完整 JSON 行
+    fs.writeFileSync(file, before.replace(/\n$/, ''), 'utf8');
+
+    expect(beginSessionTurn(rootDir, 's1', { taskId: 'task-b', pipeline: 'chatbi', input: '二' }).turn).toBe(2);
+    // 已提交的轮次不能因为补换行而丢
+    expect(readSessionTurns(rootDir, 's1').map((item) => item.turn)).toEqual([1]);
+  });
+
   it('迁移中断可重试：清理同目录残留临时文件', () => {
     seedLegacyTurns(rootDir, 's1', [
       { v: 1, sessionId: 's1', turn: 1, taskId: 'task-a', pipeline: 'chatbi', input: '一', at: 't1', summary: '一' },

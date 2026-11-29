@@ -11,9 +11,32 @@ import { ClarificationSchema, type Clarification } from '../../core/clarify.js';
 
 export const RIHUA_CATEGORIES = ['洗衣凝珠', '洗衣液', '衣物柔顺剂'] as const;
 
+/**
+ * 调研侧品类名 → 数仓 `dim_product.category` 的 canonical 值。
+ *
+ * 两个数据集对同一品类用了不同写法（评论集 `衣物柔顺剂`，数仓 `柔顺剂`），
+ * 直接把命题里的品类当过滤值会让该品类 4 个市场指标静默返回 0 行。
+ * 唯一真源是 `data/dw/semantic-model.yaml` 的 `dimensions[category].values`，
+ * 由 `tests/rihua-category-canonical.test.ts` 逐项比对，漂移即红。
+ */
+const DW_CATEGORY_ALIASES: Readonly<Record<string, string>> = {
+  衣物柔顺剂: '柔顺剂',
+};
+
+/** 归一品类名；已经是 canonical 值或没有映射项时原样返回（不猜）。 */
+export function canonicalCategory(category: string): string {
+  return DW_CATEGORY_ALIASES[category] ?? category;
+}
+
 /** 返回 null = 命题已指明品类（或本会话上一轮已确定品类），可正常规划；否则返回带候选品类的澄清请求。 */
 export function detectTopicAmbiguity(topic: string, priorCategory?: string): Clarification | null {
-  if (RIHUA_CATEGORIES.some((category) => topic.includes(category))) return null;
+  if (
+    RIHUA_CATEGORIES.some(
+      (category) => topic.includes(category) || topic.includes(canonicalCategory(category)),
+    )
+  ) {
+    return null;
+  }
   // M5.5-3：本会话上一轮已确定品类时不再重复澄清（追问"再深入看看"属于同类调研）
   if (priorCategory !== undefined && RIHUA_CATEGORIES.some((category) => category === priorCategory)) {
     return null;

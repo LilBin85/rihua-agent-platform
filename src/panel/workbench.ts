@@ -4,9 +4,21 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { parse } from 'yaml';
 import { SESSIONS_DIR } from '../core/constants.js';
+import { acquireTaskRunLockSync, TaskLockError } from '../core/harness/task-lock.js';
 import { deriveTaskId } from '../core/task-id.js';
 import { RESERVED_DIRS } from '../core/inspect.js';
 import { sessionDirectoryOf } from '../core/session.js';
+import {
+  parseSemanticDoc,
+  type DataOverview,
+  type DimensionDoc,
+  type MetricDoc,
+  type MetricUsage,
+  type OverviewSeries,
+  type SemanticDoc,
+  type TableStat,
+  type WarehouseStats,
+} from '../contracts/data-platform.js';
 
 /**
  * 工作台读模型（M5）：发起任务 / 删除任务 / 数据中台。
@@ -132,12 +144,32 @@ export function removePathWithin(rootDir: string, target: string): void {
   walk(path.resolve(target));
 }
 
+/**
+ * 删除前确认任务没有在跑：探一次 `.run.lock`（timeoutMs 0 = 不等待，死进程的锁会被回收）。
+ * 拿不到锁就抛 `TaskLockError`，服务端据此回 409（与删会话同口径，不删运行中的任务）。
+ */
+function assertTaskNotRunning(taskDir: string): void {
+  let handle;
+  try {
+    handle = acquireTaskRunLockSync(taskDir, { timeoutMs: 0 });
+  } catch (error) {
+    if (error instanceof TaskLockError) {
+      throw new TaskLockError('LOCK_TIMEOUT', `任务正在执行，拒绝删除：${path.basename(taskDir)}`, {
+        cause: error,
+      });
+    }
+    throw error;
+  }
+  handle.release();
+}
+
 /** 删除一个任务目录（含产物与 transcript）。 */
 export function deleteTask(rootDir: string, taskId: string): void {
   const { root, taskDir } = resolveTaskDirectory(rootDir, taskId);
   if (!fs.existsSync(taskDir) || !fs.statSync(taskDir).isDirectory()) {
     throw new Error(`任务不存在：${taskId}`);
   }
+  assertTaskNotRunning(taskDir);
   removePathWithin(root, taskDir);
   if (fs.existsSync(taskDir)) throw new Error(`删除未生效（目录仍存在）：${taskId}`);
 }
@@ -167,90 +199,13 @@ export function deleteConversationStore(rootDir: string, sessionId: string): boo
 // 数据中台：指标字典（YAML，含血缘）+ 数仓统计（DuckDB 只读）
 // ---------------------------------------------------------------------------
 
-export interface MetricDoc {
-  name: string;
-  label: string;
-  description: string;
-  expression: string;
-  /** 表达式里用到的物理列（f.revenue → revenue），面板展示血缘与字段清单用。 */
-  columns: string[];
-  unit: string;
-  aliases: string[];
-  dimensions: string[];
-  certified: boolean;
-  table: string;
-  time: { column: string; granularities: string[]; default: string };
-}
-
-export interface DimensionDoc {
-  name: string;
-  label: string;
-  table: string;
-  identifier: string;
-  join: { factKey: string; dimKey: string };
-  timeKey: boolean;
-}
-
-export interface RoleDoc {
-  name: string;
-  label: string;
-  metrics: string[];
-  scope: { dimension: string; values: string[] }[];
-}
-
-export interface SemanticDoc {
-  synthetic: boolean;
-  source: string;
-  metrics: MetricDoc[];
-  dimensions: DimensionDoc[];
-  roles: RoleDoc[];
-}
-
-/** 从聚合表达式里取物理列名（只认 `f.<列>` 形式，与语义层表达式的约定一致）。 */
-function expressionColumns(expression: string): string[] {
-  const found = new Set<string>();
-  for (const match of expression.matchAll(/\bf\.([a-z_][a-z0-9_]*)/g)) {
-    if (match[1] !== undefined) found.add(match[1]);
-  }
-  return [...found];
-}
-
+/**
+ * 面板自行解析语义层 YAML（不 import mcp/*）：字段形状的唯一来源是
+ * `contracts/data-platform.ts` 的 `SemanticDocSchema`，映射（含 `columns` 血缘派生）
+ * 也在那里，这里只做"读文件 + 解析"。
+ */
 export function readSemanticDoc(): SemanticDoc {
-  const model = parse(fs.readFileSync(SEMANTIC_YAML, 'utf8')) as Record<string, unknown>;
-  return {
-    synthetic: model.synthetic as boolean,
-    source: model.source as string,
-    metrics: (model.metrics as Record<string, unknown>[]).map((metric) => {
-      const expression = metric.expression as string;
-      return {
-        name: metric.name as string,
-        label: metric.label as string,
-        description: metric.description as string,
-        expression,
-        columns: expressionColumns(expression),
-        unit: metric.unit as string,
-        aliases: (metric.aliases as string[] | undefined) ?? [],
-        dimensions: metric.dimensions as string[],
-        certified: metric.certified as boolean,
-        table: metric.table as string,
-        time: metric.time as MetricDoc['time'],
-      };
-    }),
-    dimensions: (model.dimensions as Record<string, unknown>[]).map((dimension) => ({
-      name: dimension.name as string,
-      label: dimension.label as string,
-      table: dimension.table as string,
-      identifier: dimension.identifier as string,
-      join: dimension.join as DimensionDoc['join'],
-      timeKey: dimension.timeKey === true,
-    })),
-    roles: (model.roles as Record<string, unknown>[]).map((role) => ({
-      name: role.name as string,
-      label: role.label as string,
-      metrics: role.metrics as string[],
-      scope: role.scope as RoleDoc['scope'],
-    })),
-  };
+  return parseSemanticDoc(parse(fs.readFileSync(SEMANTIC_YAML, 'utf8')));
 }
 
 /**
@@ -272,23 +227,6 @@ function plain(value: unknown): unknown {
 
 function plainRow(row: Record<string, unknown>): Record<string, unknown> {
   return Object.fromEntries(Object.entries(row).map(([key, value]) => [key, plain(value)]));
-}
-
-export interface TableStat {
-  table: string;
-  rows: number;
-  columns: { name: string; type: string }[];
-  /** 前 3 行样例（帮读者确认"这张表是什么"）。 */
-  sample: Record<string, unknown>[];
-  /** 关键列空值率（0–1），数据质量的最小事实。 */
-  nullRate?: { column: string; ratio: number };
-}
-
-export interface WarehouseStats {
-  available: boolean;
-  note?: string;
-  tables: TableStat[];
-  dateRange?: { min: string; max: string };
 }
 
 const WAREHOUSE_TABLES = [
@@ -361,12 +299,6 @@ export async function readWarehouseStats(): Promise<WarehouseStats> {
   }
 }
 
-export interface MetricUsage {
-  /** 统计到的已作答任务数（含问数每次口径的出现次数）。 */
-  totalAnswers: number;
-  byMetric: { name: string; count: number }[];
-}
-
 /**
  * 指标使用热度：从每个任务的 answer/result.json 里读实际用到的指标并计数。
  * 这是真实使用数据（不是造出来的热度），也是"哪些口径最常被问"的答案。
@@ -412,27 +344,6 @@ export function readMetricUsage(rootDir: string, maxTasks = 200): MetricUsage {
  *   不存在第二条取数通道（R-LAY-09：panel 不 import mcp）；
  * - SQL 里的标识符全部来自 YAML（受 `IDENTIFIER` 白名单校验），不含用户输入。
  */
-export interface OverviewMetricRef {
-  metric: string;
-  label: string;
-  unit: string;
-}
-
-export interface OverviewSeries {
-  label: string;
-  values: number[];
-}
-
-export interface DataOverview {
-  available: boolean;
-  note?: string;
-  /** 图上数字的统计范围（角色权限范围与时间窗），必须与图一起展示。 */
-  scopeNote: string;
-  range: { start: string; end: string };
-  radar: { dimensions: OverviewMetricRef[]; series: OverviewSeries[] };
-  trend: { metric: string; label: string; unit: string; periods: string[]; series: OverviewSeries[] };
-}
-
 /**
  * 雷达的六个维度：金额 / 件数 / 单量 / 客单价 / 评论数 / 评分。
  * 差评率刻意不进雷达——它"越低越好"，和其它五项"越高越好"混在一张图里必然被读反。

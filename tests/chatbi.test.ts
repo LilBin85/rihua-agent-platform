@@ -378,4 +378,58 @@ describe('chatbi 状态机（M4-5）', () => {
     expect(state.sessionId).toBe('s-test');
     expect(state.turn).toBe(2);
   });
+
+  it('终态任务缺 result.json：显式失败，不静默从头重跑（不新增账本/事件，状态不变）', async () => {
+    const config = { understanding: UNDERSTANDING, queryToolArgs: QUERY_ARGS };
+    const first = await run(config, async () => queryResult());
+    expect(first.state).toBe('DONE');
+
+    const taskDir = path.join(rootDir, 'task-chatbi');
+    const linesOf = (file: string): string[] =>
+      fs.readFileSync(path.join(taskDir, file), 'utf8').trim().split('\n');
+    const ledgerBefore = linesOf('ledger.jsonl');
+    const eventsBefore = linesOf('events.jsonl');
+    fs.rmSync(path.join(taskDir, 'answer', 'result.json'));
+
+    await expect(run(config, async () => queryResult())).rejects.toThrow(/answer\/result\.json 缺失/);
+
+    expect(linesOf('ledger.jsonl')).toHaveLength(ledgerBefore.length);
+    expect(linesOf('events.jsonl')).toHaveLength(eventsBefore.length);
+    const state = JSON.parse(fs.readFileSync(path.join(taskDir, 'state.json'), 'utf8')) as { state: string };
+    expect(state.state).toBe('DONE');
+  });
+
+  it('终态任务 result.json 不合契约：显式失败并给出校验原因，不重跑', async () => {
+    await run({ understanding: UNDERSTANDING, queryToolArgs: QUERY_ARGS }, async () => queryResult());
+    const taskDir = path.join(rootDir, 'task-chatbi');
+    fs.writeFileSync(path.join(taskDir, 'answer', 'result.json'), '{"metric":"gmv"}\n', 'utf8');
+
+    await expect(
+      run({ understanding: UNDERSTANDING, queryToolArgs: QUERY_ARGS }, async () => queryResult()),
+    ).rejects.toThrow(/不符合 ChatbiResultSchema/);
+  });
+
+  it('非终态续跑：首个状态转移事件的 from 取持久化状态，不再硬编码 ASKED', async () => {
+    const config = { understanding: UNDERSTANDING, queryToolArgs: QUERY_ARGS };
+    await run(config, async () => queryResult());
+
+    const taskDir = path.join(rootDir, 'task-chatbi');
+    const statePath = path.join(taskDir, 'state.json');
+    const persisted = JSON.parse(fs.readFileSync(statePath, 'utf8')) as Record<string, unknown>;
+    fs.writeFileSync(statePath, JSON.stringify({ ...persisted, state: 'QUERYING' }), 'utf8');
+    const eventsBefore = fs.readFileSync(path.join(taskDir, 'events.jsonl'), 'utf8').trim().split('\n').length;
+
+    await run(config, async () => queryResult());
+
+    const events = fs
+      .readFileSync(path.join(taskDir, 'events.jsonl'), 'utf8')
+      .trim()
+      .split('\n')
+      .slice(eventsBefore)
+      .map((line) => JSON.parse(line) as { name: string; from: string; to: string });
+    expect(events.find((event) => event.name === 'state.transition')).toMatchObject({
+      from: 'QUERYING',
+      to: 'UNDERSTANDING',
+    });
+  });
 });

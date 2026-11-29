@@ -186,10 +186,17 @@ export function eventToStory(event: PlatformEvent): TimelineStory | null {
   return null;
 }
 
-export function eventsToStories(events: readonly PlatformEvent[]): TimelineStory[] {
+/**
+ * 事件 → 展示用叙事，附带稳定 id（events.jsonl 只追加，旧事件序号不变），
+ * 供列表以稳定 key 渲染：新事件插到列表前面时，已展开的行不会错挂到别的行上。
+ */
+export function eventsToStories(events: readonly PlatformEvent[]): (TimelineStory & { id: string })[] {
   return events
-    .map(eventToStory)
-    .filter((story): story is TimelineStory => story !== null)
+    .map((event, index) => {
+      const story = eventToStory(event);
+      return story === null ? null : { ...story, id: `event-${index}` };
+    })
+    .filter((story): story is TimelineStory & { id: string } => story !== null)
     .reverse();
 }
 
@@ -265,6 +272,32 @@ export function buildRuntimeTimeline(
   const rows: { order: number; item: RuntimeTimelineItem }[] = [];
   let order = 0;
 
+  /**
+   * trace 行的公共字段只写一处：id 规则（`trace-<序号>`）、时间戳、来源、节点、order 递增
+   * 都在这里，各分支只给 label/detail/tone 与差异字段（durationMs/depth）。
+   */
+  const pushTrace = (
+    index: number,
+    entry: TraceEntry,
+    fields: Pick<RuntimeTimelineItem, 'label' | 'detail' | 'tone'> & { depth?: number; durationMs?: number },
+  ): void => {
+    rows.push({
+      order: order++,
+      item: {
+        id: `trace-${index}`,
+        ts: entry.ts,
+        source: 'trace',
+        kind: entry.kind,
+        node: entry.node,
+        label: fields.label,
+        detail: fields.detail,
+        ...(fields.durationMs === undefined ? {} : { durationMs: fields.durationMs }),
+        depth: fields.depth ?? 0,
+        tone: fields.tone,
+      },
+    });
+  };
+
   for (let index = 0; index < events.length; index += 1) {
     const event = events[index];
     if (event === undefined) continue;
@@ -334,24 +367,14 @@ export function buildRuntimeTimeline(
     const entry = trace[index];
     if (entry === undefined || entry.kind === 'message.end') continue;
 
-    const id = `trace-${index}`;
     const nodeText = nodeLabel(entry.node);
 
     if (entry.kind === 'agent.start') {
       if (endedAgents.has(entry.runId)) continue;
-      rows.push({
-        order: order++,
-        item: {
-          id,
-          ts: entry.ts,
-          source: 'trace',
-          kind: entry.kind,
-          node: entry.node,
-          label: `${nodeText} · 启动会话`,
-          detail: entry.modelId === undefined ? '运行中' : `模型 ${entry.modelId}`,
-          depth: 0,
-          tone: 'dim',
-        },
+      pushTrace(index, entry, {
+        label: `${nodeText} · 启动会话`,
+        detail: entry.modelId === undefined ? '运行中' : `模型 ${entry.modelId}`,
+        tone: 'dim',
       });
       continue;
     }
@@ -359,78 +382,42 @@ export function buildRuntimeTimeline(
     if (entry.kind === 'agent.end') {
       const statusText =
         entry.outcome === 'ok' ? '正常结束' : entry.outcome === 'aborted' ? '已中止' : '异常结束';
-      rows.push({
-        order: order++,
-        item: {
-          id,
-          ts: entry.ts,
-          source: 'trace',
-          kind: entry.kind,
-          node: entry.node,
-          label: `${nodeText} · 会话结束`,
-          detail: `${statusText} · 耗时 ${entry.durationMs}ms${entry.willRetry ? '（待重试）' : ''}`,
-          durationMs: entry.durationMs,
-          depth: 0,
-          tone: entry.outcome === 'ok' ? 'ok' : 'bad',
-        },
+      pushTrace(index, entry, {
+        label: `${nodeText} · 会话结束`,
+        detail: `${statusText} · 耗时 ${entry.durationMs}ms${entry.willRetry ? '（待重试）' : ''}`,
+        durationMs: entry.durationMs,
+        tone: entry.outcome === 'ok' ? 'ok' : 'bad',
       });
       continue;
     }
 
     if (entry.kind === 'turn.start') {
       if (endedTurns.has(`${entry.runId}:${entry.turnIndex}`)) continue;
-      rows.push({
-        order: order++,
-        item: {
-          id,
-          ts: entry.ts,
-          source: 'trace',
-          kind: entry.kind,
-          node: entry.node,
-          label: `${nodeText} · 回合 #${entry.turnIndex}`,
-          detail: '进行中',
-          depth: 0,
-          tone: 'dim',
-        },
+      pushTrace(index, entry, {
+        label: `${nodeText} · 回合 #${entry.turnIndex}`,
+        detail: '进行中',
+        tone: 'dim',
       });
       continue;
     }
 
     if (entry.kind === 'turn.end') {
-      rows.push({
-        order: order++,
-        item: {
-          id,
-          ts: entry.ts,
-          source: 'trace',
-          kind: entry.kind,
-          node: entry.node,
-          label: `${nodeText} · 回合 #${entry.turnIndex}`,
-          detail: `耗时 ${entry.durationMs}ms · 工具结果 ${entry.toolResultCount} 项${entry.isError ? ' · 出错' : ''}`,
-          durationMs: entry.durationMs,
-          depth: 0,
-          tone: entry.isError ? 'bad' : 'dim',
-        },
+      pushTrace(index, entry, {
+        label: `${nodeText} · 回合 #${entry.turnIndex}`,
+        detail: `耗时 ${entry.durationMs}ms · 工具结果 ${entry.toolResultCount} 项${entry.isError ? ' · 出错' : ''}`,
+        durationMs: entry.durationMs,
+        tone: entry.isError ? 'bad' : 'dim',
       });
       continue;
     }
 
     if (entry.kind === 'tool.start') {
-      const key = `${entry.runId}:${entry.toolCallId}`;
-      if (endedTools.has(key)) continue;
-      rows.push({
-        order: order++,
-        item: {
-          id,
-          ts: entry.ts,
-          source: 'trace',
-          kind: entry.kind,
-          node: entry.node,
-          label: `${nodeText} · 工具 ${entry.toolName}`,
-          detail: `调用中 · 参数 ${formatBytes(entry.argsBytes)}`,
-          depth: depthOf(entry.runId, entry.parentToolCallId),
-          tone: 'dim',
-        },
+      if (endedTools.has(`${entry.runId}:${entry.toolCallId}`)) continue;
+      pushTrace(index, entry, {
+        label: `${nodeText} · 工具 ${entry.toolName}`,
+        detail: `调用中 · 参数 ${formatBytes(entry.argsBytes)}`,
+        depth: depthOf(entry.runId, entry.parentToolCallId),
+        tone: 'dim',
       });
       continue;
     }
@@ -449,138 +436,76 @@ export function buildRuntimeTimeline(
       }
       parts.push(`结果 ${formatBytes(entry.resultBytes)}`);
       if (entry.isError) parts.push('失败');
-      rows.push({
-        order: order++,
-        item: {
-          id,
-          ts: entry.ts,
-          source: 'trace',
-          kind: entry.kind,
-          node: entry.node,
-          label: `${nodeText} · 工具 ${entry.toolName}`,
-          detail: parts.join(' · '),
-          ...(entry.durationMs === undefined ? {} : { durationMs: entry.durationMs }),
-          depth: depthOf(entry.runId, entry.parentToolCallId),
-          tone: !entry.executed ? 'warn' : entry.isError ? 'bad' : 'ok',
-        },
+      pushTrace(index, entry, {
+        label: `${nodeText} · 工具 ${entry.toolName}`,
+        detail: parts.join(' · '),
+        durationMs: entry.durationMs,
+        depth: depthOf(entry.runId, entry.parentToolCallId),
+        tone: !entry.executed ? 'warn' : entry.isError ? 'bad' : 'ok',
       });
       continue;
     }
 
     if (entry.kind === 'policy.blocked') {
       const subject = entry.toolName ?? (entry.target === 'llm' ? '模型调用' : '工具调用');
-      rows.push({
-        order: order++,
-        item: {
-          id,
-          ts: entry.ts,
-          source: 'trace',
-          kind: entry.kind,
-          node: entry.node,
-          label: `${nodeText} · 策略拦截`,
-          detail: `${subject}（${entry.code}）：${entry.reason}`,
-          depth: depthOf(entry.runId, entry.parentToolCallId),
-          tone: 'warn',
-        },
+      pushTrace(index, entry, {
+        label: `${nodeText} · 策略拦截`,
+        detail: `${subject}（${entry.code}）：${entry.reason}`,
+        depth: depthOf(entry.runId, entry.parentToolCallId),
+        tone: 'warn',
       });
       continue;
     }
 
     if (entry.kind === 'request.start') {
       if (endedRequests.has(`${entry.runId}:${entry.attemptId}`)) continue;
-      rows.push({
-        order: order++,
-        item: {
-          id,
-          ts: entry.ts,
-          source: 'trace',
-          kind: entry.kind,
-          node: entry.node,
-          label: `${nodeText} · 模型请求`,
-          detail: `${entry.modelId} · 预估输入 ${entry.estimatedInputTokens} tokens`,
-          depth: 0,
-          tone: 'dim',
-        },
+      pushTrace(index, entry, {
+        label: `${nodeText} · 模型请求`,
+        detail: `${entry.modelId} · 预估输入 ${entry.estimatedInputTokens} tokens`,
+        tone: 'dim',
       });
       continue;
     }
 
     if (entry.kind === 'request.end') {
-      const statusText =
-        entry.status === 'ok' ? '成功' : entry.status === 'aborted' ? '取消' : '失败';
+      const statusText = entry.status === 'ok' ? '成功' : entry.status === 'aborted' ? '取消' : '失败';
       const tags: string[] = [];
       if (entry.usageEstimated === true) tags.push('保守估算');
       if (entry.overrun === true) tags.push('超预扣');
-      rows.push({
-        order: order++,
-        item: {
-          id,
-          ts: entry.ts,
-          source: 'trace',
-          kind: entry.kind,
-          node: entry.node,
-          label: `${nodeText} · 模型请求`,
-          detail: `${entry.modelId} · ${statusText} · 耗时 ${entry.durationMs}ms${tags.length > 0 ? `（${tags.join('、')}）` : ''}`,
-          durationMs: entry.durationMs,
-          depth: 0,
-          tone: entry.status === 'ok' && entry.overrun !== true ? 'ok' : entry.overrun === true ? 'warn' : 'bad',
-        },
+      pushTrace(index, entry, {
+        label: `${nodeText} · 模型请求`,
+        detail: `${entry.modelId} · ${statusText} · 耗时 ${entry.durationMs}ms${tags.length > 0 ? `（${tags.join('、')}）` : ''}`,
+        durationMs: entry.durationMs,
+        tone: entry.status === 'ok' && entry.overrun !== true ? 'ok' : entry.overrun === true ? 'warn' : 'bad',
       });
       continue;
     }
 
     if (entry.kind === 'request.blocked') {
       const dim = BUDGET_DIMENSION_LABEL[entry.dimension] ?? entry.dimension;
-      rows.push({
-        order: order++,
-        item: {
-          id,
-          ts: entry.ts,
-          source: 'trace',
-          kind: entry.kind,
-          node: entry.node,
-          label: `${nodeText} · 预算拦截`,
-          detail: `${entry.modelId} · 触发${dim}（上限 ${entry.limit}）`,
-          depth: 0,
-          tone: 'bad',
-        },
+      pushTrace(index, entry, {
+        label: `${nodeText} · 预算拦截`,
+        detail: `${entry.modelId} · 触发${dim}（上限 ${entry.limit}）`,
+        tone: 'bad',
       });
       continue;
     }
 
     if (entry.kind === 'request.retry') {
-      rows.push({
-        order: order++,
-        item: {
-          id,
-          ts: entry.ts,
-          source: 'trace',
-          kind: entry.kind,
-          node: entry.node,
-          label: `${nodeText} · 请求重试`,
-          detail: `第 ${entry.attempt}/${entry.maxAttempts} 次 · 等待 ${entry.delayMs}ms${entry.reason ? ` · ${entry.reason}` : ''}`,
-          depth: 0,
-          tone: 'warn',
-        },
+      pushTrace(index, entry, {
+        label: `${nodeText} · 请求重试`,
+        detail: `第 ${entry.attempt}/${entry.maxAttempts} 次 · 等待 ${entry.delayMs}ms${entry.reason ? ` · ${entry.reason}` : ''}`,
+        tone: 'warn',
       });
       continue;
     }
 
     if (entry.kind === 'compaction.start') {
       if (endedCompactions.has(`${entry.runId}:${entry.source}`)) continue;
-      rows.push({
-        order: order++,
-        item: {
-          id,
-          ts: entry.ts,
-          source: 'trace',
-          kind: entry.kind,
-          node: entry.node,
-          label: `${nodeText} · 上下文压缩`,
-          detail: `${COMPACTION_SOURCE_LABEL[entry.source] ?? entry.source}（${COMPACTION_REASON_LABEL[entry.reason] ?? entry.reason}）`,
-          depth: 0,
-          tone: 'dim',
-        },
+      pushTrace(index, entry, {
+        label: `${nodeText} · 上下文压缩`,
+        detail: `${COMPACTION_SOURCE_LABEL[entry.source] ?? entry.source}（${COMPACTION_REASON_LABEL[entry.reason] ?? entry.reason}）`,
+        tone: 'dim',
       });
       continue;
     }
@@ -597,19 +522,10 @@ export function buildRuntimeTimeline(
       }
       if (entry.aborted) parts.push('已中止');
       else if (entry.isError) parts.push('失败');
-      rows.push({
-        order: order++,
-        item: {
-          id,
-          ts: entry.ts,
-          source: 'trace',
-          kind: entry.kind,
-          node: entry.node,
-          label: `${nodeText} · 上下文压缩`,
-          detail: parts.join(' · '),
-          depth: 0,
-          tone: entry.isError || entry.aborted ? 'warn' : 'dim',
-        },
+      pushTrace(index, entry, {
+        label: `${nodeText} · 上下文压缩`,
+        detail: parts.join(' · '),
+        tone: entry.isError || entry.aborted ? 'warn' : 'dim',
       });
     }
   }

@@ -97,6 +97,37 @@ function failedResult(taskId: string, question: string, gaps: string[]): ChatbiR
   });
 }
 
+/**
+ * 终态任务的 answer/result.json：缺失 / 非法 JSON / 不合契约一律显式失败（R-ERR-03/04）。
+ * 不静默从头重跑：那会重复消耗预算并覆盖既有产物，且状态机不会回到起点。
+ */
+function readTerminalResult(blackboard: Blackboard, taskId: string, stateName: string): ChatbiResult {
+  const file = 'answer/result.json';
+  const invalid = (reason: string): Error =>
+    new Error(
+      `终态任务 ${taskId}（state=${stateName}）的 ${file} ${reason}：拒绝静默重跑整条流水线（会重复消耗预算并覆盖既有产物），请人工确认后清理任务目录`,
+    );
+
+  const raw = blackboard.readFile('answer', 'result.json');
+  if (raw === null) throw invalid('缺失');
+
+  let json: unknown;
+  try {
+    json = JSON.parse(raw);
+  } catch (error) {
+    throw invalid(`不是合法 JSON（${error instanceof Error ? error.message : String(error)}）`);
+  }
+
+  const parsed = ChatbiResultSchema.safeParse(json);
+  if (!parsed.success) {
+    const detail = parsed.error.issues
+      .map((issue) => `${issue.path.join('.') || '(root)'}: ${issue.message}`)
+      .join('; ');
+    throw invalid(`不符合 ChatbiResultSchema（${detail}）`);
+  }
+  return parsed.data;
+}
+
 /** 入口（M7-11）：整段任务执行持 `.run.lock`，同 taskId 第二个进程 fail-fast。 */
 export async function runChatbi(options: ChatbiRunOptions): Promise<ChatbiResult> {
   return await withTaskRunLock(
@@ -153,14 +184,12 @@ async function runChatbiExclusive(options: ChatbiRunOptions): Promise<ChatbiResu
   };
 
   if (CHATBI_LAYOUT.terminalStates.includes(state.state)) {
-    const raw = blackboard.readJsonOf('answer', 'result.json');
-    const parsed = ChatbiResultSchema.safeParse(raw);
-    if (parsed.success) return parsed.data;
+    return readTerminalResult(blackboard, options.taskId, state.state);
   }
 
   try {
     // ① UNDERSTANDING：单次 LLM（R-NOD-01），输出结构化请求
-    transition('UNDERSTANDING', 'ASKED', '开始解析问题');
+    transition('UNDERSTANDING', state.state, '开始解析问题');
     if (options.sessionContext !== undefined) {
       // M5.5-3：带上会话上文时发一条事件（面板可见"这一轮参考了前几轮"）
       blackboard.appendEvent({

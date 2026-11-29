@@ -1,3 +1,5 @@
+import { round } from './chart-math';
+
 /**
  * 展示层词表（M5 交互整改第三轮）：任何内部标识符都不上屏。
  *
@@ -130,16 +132,12 @@ export function formatAxis(value: number, unit: string | undefined): string {
   const prefix = unit === 'CNY' ? '¥' : '';
   const suffix = unit === 'ratio' ? '%' : '';
   const scaled = unit === 'ratio' ? value * 100 : value;
-  if (Math.abs(scaled) >= 100_000_000) return `${prefix}${trimZero(scaled / 100_000_000)}亿${suffix}`;
-  if (Math.abs(scaled) >= 10_000) return `${prefix}${trimZero(scaled / 10_000)}万${suffix}`;
+  if (Math.abs(scaled) >= 100_000_000) return `${prefix}${round(scaled / 100_000_000)}亿${suffix}`;
+  if (Math.abs(scaled) >= 10_000) return `${prefix}${round(scaled / 10_000)}万${suffix}`;
   if (Math.abs(scaled) >= 100 || Number.isInteger(scaled)) {
     return `${prefix}${Math.round(scaled).toLocaleString('zh-CN')}${suffix}`;
   }
-  return `${prefix}${trimZero(scaled)}${suffix}`;
-}
-
-function trimZero(value: number): string {
-  return String(Math.round(value * 10) / 10);
+  return `${prefix}${round(scaled)}${suffix}`;
 }
 
 /** 数值 + 单位的人话格式化（百分比两位小数、金额千分位、计数整数）。 */
