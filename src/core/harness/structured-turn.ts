@@ -39,8 +39,14 @@ import { attachSessionTraceRecorder } from './trace-recorder.js';
  */
 
 export const HARNESS_SELF_CORRECT_MAX = 3;
-/** 结构化 JSON 单轮默认最大输出 token 上限（避免物理模型 128k maxTokens 一次预扣吃光节点总预算，阻断后续重试）。 */
-export const DEFAULT_STRUCTURED_MAX_OUTPUT_TOKENS = 4_096;
+/**
+ * 结构化 JSON 单轮默认最大输出 token 上限。
+ *
+ * 4096 实测不够：glm-5.3-flash 的 thinking 会吃满 4096，导致可见文本为 0
+ * （C 档真实跑批 analyst/designer 共 5 次 stopReason=length、textlen=0）；
+ * A 档中文 PRD 交付物已用 16k 验证。该值只影响单次预扣上限，实际计费按真实输出。
+ */
+export const DEFAULT_STRUCTURED_MAX_OUTPUT_TOKENS = 16_384;
 
 export interface HarnessRetrySettingsOverride {
   readonly enabled?: boolean;
@@ -87,9 +93,27 @@ export function buildStructuredSystemPrompt(system: string, schema: z.ZodType<un
     system,
     '',
     '输出格式：只输出一个 JSON 对象，不要 Markdown 代码块，不要任何解释文字。',
+    'JSON 字符串值内不得出现英文双引号（"）；需要引用时用中文引号「」。',
     '字段约束（JSON Schema）：',
     JSON.stringify(z.toJSONSchema(schema)),
   ].join('\n');
+}
+
+/**
+ * 重试提示（F3）：长度截断与 JSON 解析失败的根因不同，提示必须能执行；
+ * 保留“上一次输出未通过校验”前缀，兼容既有用例与日志检索。
+ */
+export function buildCorrectionPrompt(
+  lastValidationError: string,
+  lastStopReason: string | undefined,
+): string {
+  const hint =
+    lastStopReason === 'length'
+      ? '上次输出因达到长度上限被截断：请先输出完整 JSON 对象，减少思考与解释文字。'
+      : lastValidationError.startsWith('输出不是合法 JSON')
+        ? '上次输出无法解析为 JSON：请检查字符串值内没有英文双引号、没有裸换行，并输出完整 JSON 对象。'
+        : '请修正后重新输出，只输出一个 JSON 对象。';
+  return `上一次输出未通过校验：${lastValidationError}\n${hint}`;
 }
 
 /**
@@ -406,6 +430,7 @@ export async function runHarnessStructuredTurn<T>(
     await session.bindExtensions({});
 
     let lastValidationError = '';
+    let lastStopReason: string | undefined;
 
     for (let attempt = 1; attempt <= HARNESS_SELF_CORRECT_MAX; attempt += 1) {
       currentRequestId = `${runId}-turn-${attempt}`;
@@ -454,7 +479,7 @@ export async function runHarnessStructuredTurn<T>(
       const promptText =
         attempt === 1
           ? ladder.prompt
-          : `上一次输出未通过校验：${lastValidationError}\n请修正后重新输出，只输出一个 JSON 对象。`;
+          : buildCorrectionPrompt(lastValidationError, lastStopReason);
 
       await session.prompt(promptText, { expandPromptTemplates: false });
 
@@ -486,11 +511,14 @@ export async function runHarnessStructuredTurn<T>(
       }
 
       lastValidationError = validation.error;
+      lastStopReason = lastAssistant.stopReason;
     }
 
+    const lastFailure =
+      lastStopReason === 'length' ? '输出达到长度上限' : lastValidationError;
     return envelope('failed', undefined, [
       ...retryGaps,
-      `LLM 输出连续 ${HARNESS_SELF_CORRECT_MAX} 次未通过 schema 校验（最后一次：${lastValidationError}）`,
+      `LLM 输出连续 ${HARNESS_SELF_CORRECT_MAX} 次未通过 schema 校验（最后一次：${lastFailure}）`,
     ]);
   } finally {
     trace.unsubscribe();

@@ -7,6 +7,10 @@ import { z } from 'zod';
 import { Blackboard, type Clock } from '../src/core/blackboard.js';
 import { Ledger } from '../src/core/ledger.js';
 import { runLlmNode } from '../src/core/llm-node.js';
+import {
+  DEFAULT_STRUCTURED_MAX_OUTPUT_TOKENS,
+  buildCorrectionPrompt,
+} from '../src/core/harness/structured-turn.js';
 import type { NodeOutput } from '../src/pipelines/rihua/types.js';
 import { fakeClock } from './helpers/clock.js';
 import { createScriptedProvider } from './helpers/fake-llm-provider.js';
@@ -64,6 +68,8 @@ describe('LLM 节点骨架：校验、纠错重试与记账（架构 §9.3、R-B
     expect(output.status).toBe('ok');
     expect(output.data).toEqual({ topic: '洗衣凝珠', count: 3 });
     expect(provider.calls).toBe(1);
+    // F3：thinking 会吃满 4096，结构化节点默认值改为 16k（预扣上限，不是实际计费）
+    expect(provider.dispatches[0]?.options?.maxTokens).toBe(DEFAULT_STRUCTURED_MAX_OUTPUT_TOKENS);
 
     const board = Blackboard.open(rootDir, 'task-1', RIHUA_LAYOUT, fakeClock());
     const ledger = board.readLedgerLines();
@@ -131,6 +137,17 @@ describe('LLM 节点骨架：校验、纠错重试与记账（架构 §9.3、R-B
 
     expect(output.status).toBe('ok');
     expect(provider.calls).toBe(1);
+  });
+
+  it('长度截断失败的重试提示指出长度上限（F3 真实失败模式）', () => {
+    const prompt = buildCorrectionPrompt('模型未返回任何文本内容', 'length');
+    expect(prompt).toContain('未通过校验');
+    expect(prompt).toContain('长度上限');
+  });
+
+  it('JSON 解析失败的重试提示禁止英文双引号（F3 真实失败模式）', () => {
+    const prompt = buildCorrectionPrompt('输出不是合法 JSON：Expected ...', 'stop');
+    expect(prompt).toContain('英文双引号');
   });
 
   it('provider 抛错：退避重试 3 次后降级返回（不再上抛），每次调用留一行 failed 审计', async () => {

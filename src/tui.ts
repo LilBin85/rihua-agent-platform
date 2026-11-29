@@ -45,7 +45,6 @@ import {
 } from './core/harness/model-runtime.js';
 import { wrapAgentStreamWithBudget } from './core/harness/request-budget.js';
 import {
-  DEFAULT_STRUCTURED_MAX_OUTPUT_TOKENS,
   createHarnessSettingsManager,
 } from './core/harness/structured-turn.js';
 import {
@@ -72,6 +71,11 @@ const TUI_TIER: ModelTier = 'cheap';
 /** M7-10（R-MEM-07 §17.1）：TUI 交互会话 Pi 原生 compaction 阈值与保留窗口常量。 */
 const TUI_COMPACT_TRIGGER_TOKENS = 64_000;
 const TUI_COMPACT_KEEP_RECENT_TOKENS = 16_000;
+/**
+ * TUI 每轮输出上限（M7-7c 实测口径）：交互式会话会连续多轮，必须显式钳制单次预扣，
+ * 但不复用结构化节点的 16k 默认值，避免每轮预留从 4k 涨到 16k。
+ */
+const TUI_MAX_OUTPUT_TOKENS = 4_096;
 /** dry-run 的确定性回答（不联网、零成本；只用来看链路是否通）。 */
 const TUI_DRY_RUN_REPLY = '（dry-run）TUI 链路已连通；未调用真实模型。';
 const LIST_REVIEWS_TOOL = 'list_reviews';
@@ -355,8 +359,8 @@ function attachTuiSession(
     operationName: 'tui.chat',
     deadlineMs: options.deadlineMs,
     // 交互式会话会连续多轮：不设调用方输出上限时，单次预扣会按物理模型 128k 上限吃掉大半预算
-    // （M7-1 的 DEFAULT_STRUCTURED_MAX_OUTPUT_TOKENS 注释同源问题）。
-    requestedMaxOutputTokens: DEFAULT_STRUCTURED_MAX_OUTPUT_TOKENS,
+    // （M7-7c 实测；与结构化节点 16k 默认值分开，避免交互会话每轮预留变大）。
+    requestedMaxOutputTokens: TUI_MAX_OUTPUT_TOKENS,
     onBudgetRejected: (error) => {
       process.stderr.write(
         `\n预算拒绝：节点 ${error.node} 已用尽（${error.dimension}，上限 ${error.limit}），本次请求未发出\n`,
