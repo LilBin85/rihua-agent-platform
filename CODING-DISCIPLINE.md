@@ -5,7 +5,7 @@
 
 | 项 | 内容 |
 |---|---|
-| 文档状态 | v3.4（M6 已通过；2026-11-25 新增 M7 阶段并完成 M7-0 签字；2026-11-26 完成 M7-1…M7-5 签字通过；2026-11-27 完成 M7-6/M7-7a/M7-7b 签字与设置文件契约层 contracts/ 验收（ADR 0013）、M7-7c TUI 签字通过（ADR 0014）、M7-8 全量回归签字通过；2026-11-28 完成 M7-9 `R-MEM-07` 纪律修订、M7-10 Pi 原生 compaction、M7-11 遗留收口（原子写/执行锁/tier-a AgentSession）签字通过，并收口 M7 总门禁（见 [docs/M7-gate-report.md](docs/M7-gate-report.md)）；M7 阶段关闭；2026-11-29 用户批准 v3.4 新增 R-TST-08（A/C 跑批触发条件，见 docs/discipline/evaluation.md），其余规则不变） |
+| 文档状态 | v3.4（M6 已通过；2026-11-25 新增 M7 阶段并完成 M7-0 签字；2026-11-26 完成 M7-1…M7-5 签字通过；2026-11-27 完成 M7-6/M7-7a/M7-7b 签字与设置文件契约层 contracts/ 验收（ADR 0013）、M7-7c TUI 签字通过（ADR 0014）、M7-8 全量回归签字通过；2026-11-28 完成 M7-9 `R-MEM-07` 纪律修订、M7-10 Pi 原生 compaction、M7-11 遗留收口（原子写/执行锁/tier-a AgentSession）签字通过，并收口 M7 总门禁（见 [docs/M7-gate-report.md](docs/M7-gate-report.md)）；M7 阶段关闭；2026-11-29 用户批准 v3.4 新增 R-TST-08（A/C 跑批触发条件，见 docs/discipline/evaluation.md）；2026-11-29 用户批准 v3.5 记忆写入闭环（M8-1/M8-2，ADR 0017；R-MEM-03 增补 update/delete 失效来源），其余规则不变） |
 | 适用范围 | 全仓库、全阶段（M1–M7）；脚手架落地后回填附录 B |
 | 上位文档 | `docs/platform-blueprint.md`（平台级）、`docs/rihua-agent-architecture.md`（应用一） |
 | 规则编号 | `R-<域>-<序号>`；域：ENV/FLOW/LAY/TYP/NOD/BUD/ERR/OBS/TST/DAT/DOC/EXC/SIM/CHG |

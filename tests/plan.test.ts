@@ -173,15 +173,14 @@ describe('Plan × 长期记忆召回（M2.5-2 / R-MEM-04/05）', () => {
     return { clock, blackboard, ledger: new Ledger(blackboard, clock, NODE_BUDGETS) };
   }
 
-  function planProviderWithPriorFindings(priorFindings: unknown): ScriptedProvider {
+  function planProviderFor(topic: string, category = '洗衣凝珠'): ScriptedProvider {
     return createScriptedProvider(() =>
       JSON.stringify({
-        topic: TOPIC,
-        scope: { category: '洗衣凝珠', region: '全国', audience: '年轻家庭' },
+        topic,
+        scope: { category, region: '全国', audience: '年轻家庭' },
         dataSources: ['dataset'],
         targetReviewCount: 200,
         deliverables: ['insights'],
-        priorFindings,
       }),
     );
   }
@@ -191,15 +190,14 @@ describe('Plan × 长期记忆召回（M2.5-2 / R-MEM-04/05）', () => {
     return JSON.stringify(provider.requests[0]?.messages ?? []);
   }
 
-  it('召回命中：prompt 注入 <memory> 块；合法 priorFindings 原样回填 plan.json', async () => {
+  it('召回命中：prompt 注入 <memory> 块（M8-1：残留词重合才注入）', async () => {
     const store = createStore();
-    const provider = planProviderWithPriorFindings([
-      { memoryId: MEMORY_SEED.id, text: '外膜溶解是洗衣凝珠差评第一归因' },
-    ]);
+    const topic = '洗衣凝珠差评第一归因';
+    const provider = planProviderFor(topic);
     const envState = env();
     const output = await createPlanNode({ provider, memoryStore: store }).run({
       taskId: 'task-1',
-      topic: TOPIC,
+      topic,
       round: 1,
       blackboard: envState.blackboard,
       ledger: envState.ledger,
@@ -209,20 +207,33 @@ describe('Plan × 长期记忆召回（M2.5-2 / R-MEM-04/05）', () => {
     expect(output.status).toBe('ok');
     expect(promptMessagesJson(provider)).toContain('<memory>');
     expect(promptMessagesJson(provider)).toContain('历史记忆');
+    expect(promptMessagesJson(provider)).toContain(MEMORY_SEED.id);
     const plan = ResearchPlanSchema.parse(output.data);
-    expect(plan.priorFindings).toEqual([
-      { memoryId: MEMORY_SEED.id, text: '外膜溶解是洗衣凝珠差评第一归因' },
-    ]);
-    const onDisk = ResearchPlanSchema.parse(envState.blackboard.readJsonOf('plan', PLAN_FILE));
-    expect(onDisk.priorFindings).toHaveLength(1);
+    expect(plan.topic).toBe(topic);
+    expect(envState.blackboard.readJsonOf('plan', PLAN_FILE)).not.toBeNull();
   });
 
-  it('伪造 memoryId / 篡改 text 的 priorFindings 被丢弃并记 gap + audit reject（R-MEM-05）', async () => {
+  it('品类只写别名（凝珠）也能召回（M8-1 别名）', async () => {
     const store = createStore();
-    const provider = planProviderWithPriorFindings([
-      { memoryId: 'mem-forged0', text: '编造的结论' },
-      { memoryId: MEMORY_SEED.id, text: '被篡改的文本' },
-    ]);
+    const topic = '凝珠的差评集中在哪';
+    const provider = planProviderFor(topic);
+    const envState = env();
+    const output = await createPlanNode({ provider, memoryStore: store }).run({
+      taskId: 'task-1',
+      topic,
+      round: 1,
+      blackboard: envState.blackboard,
+      ledger: envState.ledger,
+      clock: envState.clock,
+    });
+
+    expect(output.status).toBe('ok');
+    expect(promptMessagesJson(provider)).toContain('<memory>');
+  });
+
+  it('同品类但无残留词重合时不注入 <memory> 块（不再用品类名冒充相关性）', async () => {
+    const store = createStore();
+    const provider = planProviderFor(TOPIC);
     const envState = env();
     const output = await createPlanNode({ provider, memoryStore: store }).run({
       taskId: 'task-1',
@@ -234,18 +245,12 @@ describe('Plan × 长期记忆召回（M2.5-2 / R-MEM-04/05）', () => {
     });
 
     expect(output.status).toBe('ok');
-    expect(ResearchPlanSchema.parse(output.data).priorFindings).toBeUndefined();
-    expect(output.gaps?.some((gap) => gap.includes('priorFindings 校验丢弃 2 条'))).toBe(true);
-    const audit = fs
-      .readFileSync(path.join(store.dir, 'audit.jsonl'), 'utf8')
-      .trim()
-      .split('\n')
-      .map((line) => JSON.parse(line) as { op: string; count?: number });
-    expect(audit.some((line) => line.op === 'reject' && line.count === 2)).toBe(true);
+    expect(promptMessagesJson(provider)).not.toContain('<memory>');
+    expect(envState.blackboard.readJsonOf('plan', PLAN_FILE)).not.toBeNull();
   });
 
   it('无召回命中（跨品类命题）时不注入 <memory> 块，plan 正常产出', async () => {
-    const provider = planProviderWithPriorFindings(undefined);
+    const provider = planProviderFor('完全无关的命题：智能牙刷');
     const envState = env();
     const output = await createPlanNode({
       provider,

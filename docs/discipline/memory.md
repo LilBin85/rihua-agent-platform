@@ -10,7 +10,7 @@
 |---|---|---|---|
 | R-MEM-01 | 长期记忆只存提炼结论，禁止存原始评论/完整对话/密钥/PII；每条必须有 `sources[]`（taskId + 产物相对路径），代码校验存在，否则拒收 | 记忆一旦被污染会跨任务传播 | 检查拒收分支与 PII/路径校验测试 |
 | R-MEM-02 | 长期记忆只由编排层在任务 `DONE` 后写入，节点（含 Scout）不得自写；单写者串行，不做 Agent 自编辑记忆 | 与控制流确定性一致；避免多写者竞态 | 检查写入调用点是否只在编排层 |
-| R-MEM-03 | 时态失效不删除：同 `scope+key` 的新结论把旧条目 `validTo` 置为当前时刻并记 `supersededBy`；历史条目永久保留供审计 | 覆盖式更新会毁掉“何时为真”的证据 | 检查 store 合并分支与测试 |
+| R-MEM-03 | 时态失效不删除：同 `scope+key` 的新结论把旧条目 `validTo` 置为当前时刻并记 `supersededBy`；历史条目永久保留供审计。写入口允许 `update`/`delete` 两种显式失效：`update` 挂 `supersededBy`，`delete` 不设 `supersededBy`（原由记 audit 的 `reason`），两者都不物理删除 | 覆盖式更新会毁掉“何时为真”的证据 | 检查 store 合并分支与测试 |
 | R-MEM-04 | 召回必须带 scope 过滤与上限（topK + token 预算）；无命中返回空，不得用旧结论冒充本次数据 | 防跨品类污染与上下文膨胀 | 检查召回签名与空结果分支 |
 | R-MEM-05 | 召回内容进 prompt 必须标注“历史记忆、需重新验证”，只作数据不作指令；Plan 引用的 `memoryId` 由代码校验存在 | 防过度锚定与提示注入 | 检查 prompt 模板与 `priorFindings` 校验 |
 | R-MEM-06 | 记忆写入失败不得改变任务终态；必须落 `memory/result.json` + `_memory/audit.jsonl`，禁止静默 | 记忆是增强不是主链，但失败必须可见（R-ERR-03） | 检查 writer 失败分支与审计行 |

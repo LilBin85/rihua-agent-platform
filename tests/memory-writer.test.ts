@@ -5,9 +5,10 @@ import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { Blackboard, type Clock } from '../src/core/blackboard.js';
 import { Ledger } from '../src/core/ledger.js';
-import { MemoryStore } from '../src/pipelines/rihua/memory/store.js';
+import { memoryIdOf, MemoryStore } from '../src/pipelines/rihua/memory/store.js';
 import { createMemoryWriter } from '../src/pipelines/rihua/memory/writer.js';
 import { INSIGHTS_FILE, REVIEWS_FILE } from '../src/pipelines/rihua/constants.js';
+import type { MemoryEntry } from '../src/pipelines/rihua/types.js';
 import { fakeClock } from './helpers/clock.js';
 import { createScriptedProvider, type ScriptedProvider } from './helpers/fake-llm-provider.js';
 
@@ -18,6 +19,7 @@ function candidatesJson(candidates: unknown[]): string {
 }
 
 const VALID_CANDIDATE = {
+  op: 'add',
   kind: 'insight',
   key: '外膜溶解',
   text: '外膜溶解是洗衣凝珠差评第一归因',
@@ -145,5 +147,166 @@ describe('MemoryWriter（M2.5-3 / 架构 §8.3 写入路径）', () => {
     expect(second.data?.skipped).toBe(1);
     expect(second.data?.writtenIds).toHaveLength(0);
     expect(store.readEntries().entries).toHaveLength(1);
+  });
+
+  it('round>1：features.json 按自身文件名装配（不被 prd-r{n}.md 顶替），其来源候选能通过白名单', async () => {
+    board.writeFile('designer', 'prd-r2.md', '# PRD r2\n\n冷水速溶外膜方案\n');
+    board.writeJson('designer', 'features.json', {
+      features: [
+        {
+          id: 'F-1',
+          name: '冷水速溶外膜',
+          description: '改进外膜配方',
+          priority: 'P0',
+          userStory: '作为用户，我希望快洗也溶解',
+          acceptanceCriteria: ['残留率低于 1%'],
+          insightIds: ['I-1'],
+        },
+      ],
+    });
+    const featureCandidate = {
+      ...VALID_CANDIDATE,
+      key: '冷水速溶',
+      text: '需求清单把冷水速溶列为 P0',
+      sourcePath: 'design/features.json',
+    };
+    const provider = createScriptedProvider(() => candidatesJson([featureCandidate]));
+
+    const output = await createMemoryWriter({ provider, store })({
+      taskId: TASK,
+      round: 2,
+      blackboard: board,
+      ledger,
+      clock,
+    });
+
+    expect(output.status).toBe('ok');
+    expect(output.data?.writtenIds).toHaveLength(1);
+    const prompt = JSON.stringify(provider.requests[0]?.messages);
+    expect(prompt).toContain('[sourcePath=design/features.json]');
+    expect(prompt).toContain('[sourcePath=design/prd-r2.md]');
+    // 旧缺陷会把 prd-r2 同时当 features 装两次：这里必须只出现一次
+    expect(prompt.split('[sourcePath=design/prd-r2.md]')).toHaveLength(2);
+  });
+
+  function seedExisting(
+    text = '旧结论：外膜溶解是差评第一归因',
+    category = '洗衣凝珠',
+  ): MemoryEntry {
+    const entry: MemoryEntry = {
+      v: 1,
+      id: memoryIdOf(category, 'insight', '外膜溶解', text),
+      kind: 'insight',
+      key: '外膜溶解',
+      scope: { category },
+      text,
+      confidence: 0.9,
+      importance: 4,
+      sources: [{ taskId: 'task-seed', path: 'analysis/insights.md' }],
+      validFrom: '2026-11-01T00:00:00.000Z',
+      validTo: null,
+      supersedes: [],
+    };
+    store.saveEntries([entry]);
+    return entry;
+  }
+
+  function readAudit(): { op: string; reason?: string; ids?: string[] }[] {
+    return fs
+      .readFileSync(path.join(store.dir, 'audit.jsonl'), 'utf8')
+      .trim()
+      .split('\n')
+      .map((line) => JSON.parse(line) as { op: string; reason?: string; ids?: string[] });
+  }
+
+  it('写时合并 update：引用已有 memoryId 时旧条目失效、新条目 supersedes，条数不增（M8-2）', async () => {
+    const old = seedExisting();
+    const provider = createScriptedProvider(() =>
+      candidatesJson([
+        {
+          ...VALID_CANDIDATE,
+          op: 'update',
+          memoryId: old.id,
+          text: '本次数据修正：外膜溶解仍是一级归因，冷水速溶可缓解',
+        },
+      ]),
+    );
+
+    const output = await runWriter(provider);
+
+    expect(output.status).toBe('ok');
+    expect(output.data?.updated).toBe(1);
+    expect(output.data?.added).toBe(0);
+    const entries = store.readEntries().entries;
+    expect(entries).toHaveLength(2); // 旧条目保留（失效）+ 新条目
+    expect(entries.find((entry) => entry.id === old.id)!.validTo).not.toBeNull();
+    expect(readAudit().some((line) => line.op === 'update')).toBe(true);
+  });
+
+  it('写时合并 delete：只失效不删除，audit 记 reason（R-MEM-03）', async () => {
+    const old = seedExisting();
+    const provider = createScriptedProvider(() =>
+      candidatesJson([{ op: 'delete', memoryId: old.id, reason: '本次数据推翻了该结论' }]),
+    );
+
+    const output = await runWriter(provider);
+
+    expect(output.status).toBe('ok');
+    expect(output.data?.deleted).toBe(1);
+    const entries = store.readEntries().entries;
+    expect(entries).toHaveLength(1);
+    expect(entries[0]!.validTo).not.toBeNull();
+    expect(entries[0]!.supersededBy).toBeUndefined();
+    const deleteLine = readAudit().find((line) => line.op === 'delete');
+    expect(deleteLine?.reason).toContain('推翻');
+  });
+
+  it('伪造 / 跨品类 memoryId 与 add 携带 memoryId 一律拒收，不落库（R-MEM-01）', async () => {
+    const old = seedExisting();
+    const cross = seedExisting('跨品类结论', '洗衣液');
+    // seedExisting 会覆盖 store：重建两份有效条目
+    store.saveEntries([old, cross]);
+    const provider = createScriptedProvider(() =>
+      candidatesJson([
+        { ...VALID_CANDIDATE, op: 'update', memoryId: 'mem-forged0' },
+        { ...VALID_CANDIDATE, op: 'update', memoryId: cross.id },
+        { ...VALID_CANDIDATE, memoryId: old.id },
+      ]),
+    );
+
+    const output = await runWriter(provider);
+
+    expect(output.status).toBe('ok');
+    expect(output.data?.added).toBe(0);
+    expect(output.data?.updated).toBe(0);
+    expect(output.data?.rejected).toHaveLength(3);
+    expect(store.readEntries().entries.filter((entry) => entry.validTo === null)).toHaveLength(2);
+  });
+
+  it('装配均分预算：insights 再长也不挤掉 review / final-report，截断写进 gaps（M8-3）', async () => {
+    const long = (label: string): string => `${label}\n${'占'.repeat(4000)}`;
+    board.writeFile('analyst', INSIGHTS_FILE, long('## 洞察'));
+    board.writeFile('designer', 'features.json', JSON.stringify({ note: '占'.repeat(4000) }));
+    board.writeFile('designer', 'prd.md', long('# PRD'));
+    board.writeFile('critic', 'review-r1.md', long('## 评审'));
+    board.writeFile('finalize', 'final-report.md', long('# 最终报告'));
+
+    const provider = createScriptedProvider(() => candidatesJson([VALID_CANDIDATE]));
+    const output = await runWriter(provider);
+
+    expect(output.status).toBe('ok');
+    const prompt = JSON.stringify(provider.requests[0]?.messages);
+    for (const artifactPath of [
+      'analysis/insights.md',
+      'design/features.json',
+      'design/prd.md',
+      'review/review-r1.md',
+      'final-report.md',
+    ]) {
+      expect(prompt).toContain(`[sourcePath=${artifactPath}]`);
+    }
+    expect(prompt).toContain('【降级：上下文已截断');
+    const result = JSON.parse(board.readFile('memory', 'result.json')!) as { gaps?: string[] };
+    expect(result.gaps?.filter((gap) => gap.includes('已截断'))).toHaveLength(5);
   });
 });

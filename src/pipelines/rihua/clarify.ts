@@ -23,18 +23,42 @@ const DW_CATEGORY_ALIASES: Readonly<Record<string, string>> = {
   衣物柔顺剂: '柔顺剂',
 };
 
+/**
+ * 用户口语里对品类的其他叫法（M8-1）。
+ *
+ * 只用于「命题提到的是哪个品类」的识别与长期记忆召回；落库口径仍走
+ * `canonicalCategory`。用户说「凝珠」时不能因为没写全称就当成没品类。
+ */
+export const RIHUA_CATEGORY_ALIASES: Readonly<Record<string, readonly string[]>> = {
+  洗衣凝珠: ['凝珠'],
+  洗衣液: [],
+  衣物柔顺剂: ['柔顺剂'],
+};
+
 /** 归一品类名；已经是 canonical 值或没有映射项时原样返回（不猜）。 */
 export function canonicalCategory(category: string): string {
   return DW_CATEGORY_ALIASES[category] ?? category;
 }
 
+/** 品类在文本里的所有可识别写法（含数仓 canonical 与口语别名）。 */
+export function categoryMentions(category: string): readonly string[] {
+  return [category, canonicalCategory(category), ...(RIHUA_CATEGORY_ALIASES[category] ?? [])];
+}
+
+/**
+ * 识别文本里提到的品类；按 `RIHUA_CATEGORIES` 顺序取第一个命中，未命中返回 null（不猜）。
+ * 多个品类同时出现时以数组顺序为准——这是确定性规则，不需要模型裁决。
+ */
+export function detectCategory(text: string): string | null {
+  for (const category of RIHUA_CATEGORIES) {
+    if (categoryMentions(category).some((term) => text.includes(term))) return category;
+  }
+  return null;
+}
+
 /** 返回 null = 命题已指明品类（或本会话上一轮已确定品类），可正常规划；否则返回带候选品类的澄清请求。 */
 export function detectTopicAmbiguity(topic: string, priorCategory?: string): Clarification | null {
-  if (
-    RIHUA_CATEGORIES.some(
-      (category) => topic.includes(category) || topic.includes(canonicalCategory(category)),
-    )
-  ) {
+  if (detectCategory(topic) !== null) {
     return null;
   }
   // M5.5-3：本会话上一轮已确定品类时不再重复澄清（追问"再深入看看"属于同类调研）

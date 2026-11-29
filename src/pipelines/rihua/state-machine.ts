@@ -352,7 +352,7 @@ async function runResearchExclusive(options: RunResearchOptions): Promise<TaskSt
       from: 'DONE',
       to: 'DONE',
       guards: allPass(),
-      reason: `长期记忆写入 ${output.status}（${output.data?.writtenIds.length ?? 0} 条写入）`,
+      reason: `长期记忆写入 ${output.status}（新增 ${output.data?.added ?? 0} / 更新 ${output.data?.updated ?? 0} / 删除 ${output.data?.deleted ?? 0} 条）`,
     });
     return blackboard.loadState() ?? done;
   }

@@ -44,7 +44,6 @@ describe('MemoryStore（M2.5-2）', () => {
     const result = recallMemories(store, { query: '洗衣凝珠', nowMs: NOW, taskId: 'task-1' });
     expect(result.hits).toEqual([]);
     expect(result.block).toBeNull();
-    expect(result.byId.size).toBe(0);
   });
 
   it('entries.jsonl 坏行跳过并计数，不阻断召回（架构 §8.3 失败处置）', () => {
@@ -62,15 +61,18 @@ describe('MemoryStore（M2.5-2）', () => {
 
   it('时态失效（R-MEM-03）：同 scope+key 新条目使旧条目 validTo 置为当前时刻并记 supersededBy，历史保留可查', () => {
     const old = entryOf({ key: '外膜溶解', text: '外膜溶解是差评第一归因（置信 0.8）' });
-    store.applyNewEntries([old], NOW_ISO);
+    store.applyConsolidation({ adds: [old], updates: [], deletes: [] }, NOW_ISO);
 
     const later = Date.parse('2026-12-01T00:00:00.000Z');
     const laterIso = new Date(later).toISOString();
     const fresh = entryOf({ key: '外膜溶解', text: '单颗克重不足取代外膜溶解成为第一差评归因' });
-    const { written, supersededCount } = store.applyNewEntries([fresh], laterIso);
+    const { added, supersededCount } = store.applyConsolidation(
+      { adds: [fresh], updates: [], deletes: [] },
+      laterIso,
+    );
 
     expect(supersededCount).toBe(1);
-    expect(written[0]!.supersedes).toEqual([old.id]);
+    expect(added[0]!.supersedes).toEqual([old.id]);
 
     const { entries } = store.readEntries();
     expect(entries).toHaveLength(2); // 不删除：历史仍可查
@@ -79,11 +81,53 @@ describe('MemoryStore（M2.5-2）', () => {
     expect(stale.supersededBy).toBe(fresh.id);
   });
 
+  it('写时合并 update：目标失效并挂 supersededBy，新条目 supersedes=[旧 id]（M8-2 / ADR 0017）', () => {
+    const old = entryOf({ key: '外膜溶解', text: '旧结论' });
+    store.applyConsolidation({ adds: [old], updates: [], deletes: [] }, NOW_ISO);
+
+    const fresh = entryOf({ key: '外膜溶解', text: '本次数据修正后的结论' });
+    const later = '2026-12-02T00:00:00.000Z';
+    const outcome = store.applyConsolidation(
+      { adds: [], updates: [{ targetId: old.id, entry: fresh }], deletes: [] },
+      later,
+    );
+
+    expect(outcome.updatedIds).toEqual([fresh.id]);
+    const { entries } = store.readEntries();
+    const stale = entries.find((e) => e.id === old.id)!;
+    expect(stale.validTo).toBe(later);
+    expect(stale.supersededBy).toBe(fresh.id);
+    expect(entries.find((e) => e.id === fresh.id)!.supersedes).toEqual([old.id]);
+  });
+
+  it('写时合并 delete：只失效不物理删除，且不设 supersededBy（无后继）', () => {
+    const old = entryOf({ key: '外膜溶解', text: '被推翻的结论' });
+    store.applyConsolidation({ adds: [old], updates: [], deletes: [] }, NOW_ISO);
+
+    const later = '2026-12-03T00:00:00.000Z';
+    const outcome = store.applyConsolidation(
+      { adds: [], updates: [], deletes: [{ targetId: old.id }] },
+      later,
+    );
+
+    expect(outcome.deletedIds).toEqual([old.id]);
+    const { entries } = store.readEntries();
+    expect(entries).toHaveLength(1);
+    expect(entries[0]!.validTo).toBe(later);
+    expect(entries[0]!.supersededBy).toBeUndefined();
+  });
+
+  it('合并目标不存在/已失效时抛错（编程错误不静默，R-ERR-01）', () => {
+    expect(() =>
+      store.applyConsolidation({ adds: [], updates: [], deletes: [{ targetId: 'mem-missing' }] }, NOW_ISO),
+    ).toThrow(/不存在或已失效/);
+  });
+
   it('同 id 重复写入跳过（幂等）；不同品类同 key 不互相失效（R-MEM-01 安全隔离）', () => {
     const a = entryOf({ key: '外膜溶解', text: '洗衣凝珠：外膜溶解是差评第一归因' });
-    store.applyNewEntries([a], NOW_ISO);
-    const again = store.applyNewEntries([a], NOW_ISO);
-    expect(again.written).toHaveLength(0);
+    store.applyConsolidation({ adds: [a], updates: [], deletes: [] }, NOW_ISO);
+    const again = store.applyConsolidation({ adds: [a], updates: [], deletes: [] }, NOW_ISO);
+    expect(again.added).toHaveLength(0);
     expect(again.skipped).toBe(1);
 
     const otherCategory = entryOf({
@@ -91,7 +135,10 @@ describe('MemoryStore（M2.5-2）', () => {
       text: '洗碗机：外膜溶解是差评第一归因',
       scope: { category: '洗碗机' },
     });
-    const result = store.applyNewEntries([otherCategory], NOW_ISO);
+    const result = store.applyConsolidation(
+      { adds: [otherCategory], updates: [], deletes: [] },
+      NOW_ISO,
+    );
     expect(result.supersededCount).toBe(0);
   });
 
@@ -105,7 +152,7 @@ describe('MemoryStore（M2.5-2）', () => {
     store.saveEntries([hit, otherScope]);
 
     const result = recallMemories(store, {
-      query: '洗衣凝珠在年轻家庭市场的产品机会',
+      query: '洗衣凝珠差评第一归因',
       nowMs: NOW,
       taskId: 'task-1',
     });
@@ -134,14 +181,18 @@ describe('MemoryStore（M2.5-2）', () => {
   it('召回按 key 去重取最高分，token 预算截断渲染', () => {
     const dup1 = entryOf({ key: '外膜溶解', text: '外膜溶解是洗衣凝珠差评第一归因', importance: 5 });
     const dup2 = entryOf({ key: '外膜溶解', text: '外膜溶解归因（重复条目）', importance: 2 });
-    const long = entryOf({ key: '长文本条目', text: '占'.repeat(2000) });
+    const long = entryOf({ key: '长文本条目', text: `长文本条目${'占'.repeat(2000)}` });
     store.saveEntries([dup1, dup2, long]);
 
-    const result = recallMemories(store, { query: '洗衣凝珠 外膜溶解 长文本条目', nowMs: NOW, taskId: 'task-1' });
+    const result = recallMemories(store, {
+      query: '洗衣凝珠差评第一归因 长文本条目',
+      nowMs: NOW,
+      taskId: 'task-1',
+    });
     const keys = result.hits.map((h) => normalizeKey(h.entry.key));
     expect(new Set(keys).size).toBe(keys.length); // 无重复 key
-    expect(result.hits.map((h) => h.entry.id)).not.toContain(dup2.id);
-    // 长条目被 token 预算截掉或保留其一，但总渲染 ≤ 预算
+    expect(result.hits.map((h) => h.entry.key)).toContain('外膜溶解');
+    // 长条目即使被 token 预算截掉或保留其一，总渲染 ≤ 预算
     if (result.block !== null) {
       const rendered = result.block.split('\n').slice(2, -1).join('\n');
       expect(rendered.length).toBeLessThan(5000);

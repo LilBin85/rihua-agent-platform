@@ -93,13 +93,6 @@ export const ResearchScopeSchema = z.object({
   audience: z.string().min(1),
 });
 
-/** Plan 输出的历史记忆回填（R-MEM-05：memoryId 与 text 由代码校验，不符即丢弃）。 */
-export const PriorFindingSchema = z.object({
-  memoryId: z.string().min(1),
-  text: z.string().min(1),
-});
-export type PriorFinding = z.infer<typeof PriorFindingSchema>;
-
 export const PLAN_TARGET_REVIEW_MIN = 100;
 export const PLAN_TARGET_REVIEW_MAX = 300;
 
@@ -111,8 +104,6 @@ export const ResearchPlanSchema = z.object({
   deliverables: z.array(z.string().min(1)).min(1),
   /** M2-7：可选的节点预算覆盖（合并时会被全局上限钳制）。 */
   budget: PlanBudgetSchema.optional(),
-  /** M2.5：历史记忆回填（≤5 条；Plan 节点代码校验后保留，不符即丢弃并记 gap）。 */
-  priorFindings: z.array(PriorFindingSchema).max(5).optional(),
 });
 export type ResearchPlan = z.infer<typeof ResearchPlanSchema>;
 
@@ -126,7 +117,6 @@ export const PlanModelResearchSchema = z.object({
   dataSources: z.array(DataSourceSchema).min(1),
   targetReviewCount: z.number().int().min(PLAN_TARGET_REVIEW_MIN).max(PLAN_TARGET_REVIEW_MAX),
   deliverables: z.array(z.string().min(1)).min(1),
-  priorFindings: z.array(PriorFindingSchema).max(5).optional(),
 });
 export type PlanModelResearch = z.infer<typeof PlanModelResearchSchema>;
 
@@ -312,14 +302,30 @@ export const MemoryEntrySchema = z.object({
 });
 export type MemoryEntry = z.infer<typeof MemoryEntrySchema>;
 
+/**
+ * 写入决策（M8-2 / ADR 0017）：模型对「同品类已有记忆 + 本次产物」输出 op。
+ * - `add` 新结论；`update` 修正/补全（必须 memoryId + 新证据 sourcePath）；
+ * - `delete` 被本次数据推翻（必须 memoryId + reason，不得因“本次没提到”就删）。
+ *
+ * schema 保持扁平（字段可空、按 op 由代码校验必填），避免 discriminatedUnion 生成
+ * anyOf 拖累 glm 的 JSON 稳定性（C 档实测 JSON 失败率是既有风险）。
+ */
+export const MemoryOpSchema = z.enum(['add', 'update', 'delete']);
+export type MemoryOp = z.infer<typeof MemoryOpSchema>;
+
 /** LLM（MemoryWriter）产出的候选：模型不自证，校验归代码（裁决 #18，M2.5-3 消费）。 */
 export const MemoryCandidateSchema = z.object({
-  kind: MemoryKindSchema,
-  key: z.string().max(40),
-  text: z.string().max(400),
-  confidence: z.number().min(0).max(1),
-  importance: z.number().int().min(1).max(5),
-  sourcePath: z.string().min(1),
+  op: MemoryOpSchema,
+  /** update/delete 的目标；只能取自 prompt 的「已有记忆」列表。 */
+  memoryId: z.string().max(64).optional(),
+  /** delete 的理由（审计用；命中 PII 一律拒收）。 */
+  reason: z.string().max(200).optional(),
+  kind: MemoryKindSchema.optional(),
+  key: z.string().max(40).optional(),
+  text: z.string().max(400).optional(),
+  confidence: z.number().min(0).max(1).optional(),
+  importance: z.number().int().min(1).max(5).optional(),
+  sourcePath: z.string().min(1).optional(),
   sourceIds: z.array(z.string()).optional(),
 });
 export type MemoryCandidate = z.infer<typeof MemoryCandidateSchema>;
@@ -330,12 +336,12 @@ export const MemoryCandidateListSchema = z.object({
 
 /**
  * audit.jsonl 行（R-OBS-04：不写正文/PII）。
- * op=recall 记 ids/scores；write 记 ids；reject/skip/fail 记 reason 与计数。
+ * op=recall 记 ids/count；write/update/delete 记 ids；reject/skip/fail 记 reason 与计数。
  */
 export const MemoryAuditLineSchema = z.object({
   v: z.literal(1),
   ts: z.string().min(1),
-  op: z.enum(['recall', 'write', 'reject', 'skip', 'fail']),
+  op: z.enum(['recall', 'write', 'update', 'delete', 'reject', 'skip', 'fail']),
   taskId: z.string().min(1),
   ids: z.array(z.string()).optional(),
   count: z.number().int().nonnegative().optional(),
@@ -343,13 +349,17 @@ export const MemoryAuditLineSchema = z.object({
 });
 export type MemoryAuditLine = z.infer<typeof MemoryAuditLineSchema>;
 
-/** memory/result.json 的形态（架构 §8.1：MemoryWriter 专属写区）。 */
+/** memory/result.json 的形态（架构 §8.1：MemoryWriter 专属写区；M8-2 增 op 计数）。 */
 export const MemoryWriteResultSchema = z.object({
   status: z.enum(['ok', 'degraded', 'failed']),
   reason: z.string().min(1).optional(),
   writtenIds: z.array(z.string()),
+  added: z.number().int().nonnegative().default(0),
+  updated: z.number().int().nonnegative().default(0),
+  deleted: z.number().int().nonnegative().default(0),
   rejected: z.array(z.object({ key: z.string(), reason: z.string() })),
   skipped: z.number().int().nonnegative(),
   supersededCount: z.number().int().nonnegative(),
+  gaps: z.array(z.string().min(1)).optional(),
 });
 export type MemoryWriteResult = z.infer<typeof MemoryWriteResultSchema>;

@@ -4,8 +4,7 @@ import { createDryRunProvider, createZhipuProvider, loadZhipuConfig, ProviderNot
 import { runResearch } from '../src/pipelines/rihua/state-machine.js';
 import type { NodeDefinition } from '../src/pipelines/rihua/state-machine.js';
 import type { TaskState } from '../src/pipelines/rihua/types.js';
-import { LedgerLineSchema, ResearchPlanSchema } from '../src/pipelines/rihua/types.js';
-import { PLAN_FILE } from '../src/pipelines/rihua/constants.js';
+import { LedgerLineSchema } from '../src/pipelines/rihua/types.js';
 import { createAnalystNode } from '../src/pipelines/rihua/nodes/analyst.js';
 import { createCriticNode } from '../src/pipelines/rihua/nodes/critic.js';
 import { createDesignerNode } from '../src/pipelines/rihua/nodes/designer.js';
@@ -21,7 +20,7 @@ import { summarizeLedger } from './score.js';
 /**
  * 记忆专项：冷/热对比（架构 §10 附页协议，不改 golden 集）。
  * 协议：同品类两个 held-out 命题；冷启动用空 store，其 DONE 写入的记忆供
- * 预热跑命题 2 时召回。指标：召回命中（priorFindings 条数）、token/成本差（ledger）、
+ * 预热跑命题 2 时召回。指标：召回条数（audit.jsonl 的 op=recall）、token/成本差（ledger）、
  * 洞察质量人工评分（评分表留空）；记忆污染数由人工对照 audit.jsonl 判定。
  * 用法：EVAL_RUN_ID=<id> pnpm eval:memory <--dry-run|--real> [--run-id <id>]
  */
@@ -68,17 +67,27 @@ interface MemRow {
   run: string;
   topic: string;
   state: string;
-  priorFindings: number;
+  recallCount: number;
   tokens: number;
   costCNY: number;
   llmCalls: number;
 }
 
-function readRow(run: string, topic: string, tasksRoot: string): MemRow {
+/** 最近一次 `op=recall` 的命中条数（M8-1 起以 audit 为准，不再依赖 plan.priorFindings）。 */
+function readRecallCount(auditPath: string, taskId: string): number {
+  if (!fs.existsSync(auditPath)) return 0;
+  let count = 0;
+  for (const line of fs.readFileSync(auditPath, 'utf8').split('\n')) {
+    if (line.trim().length === 0) continue;
+    const parsed = JSON.parse(line) as { op?: string; taskId?: string; count?: number };
+    if (parsed.op === 'recall' && parsed.taskId === taskId) count = parsed.count ?? 0;
+  }
+  return count;
+}
+
+function readRow(run: string, topic: string, tasksRoot: string, auditPath: string): MemRow {
   const taskDir = path.join(tasksRoot, memTaskId(topic));
   const state = JSON.parse(fs.readFileSync(path.join(taskDir, 'state.json'), 'utf8')) as TaskState;
-  const parsedPlan = ResearchPlanSchema.safeParse(JSON.parse(fs.readFileSync(path.join(taskDir, PLAN_FILE), 'utf8')));
-  const priors = parsedPlan.success ? parsedPlan.data.priorFindings ?? [] : [];
   const ledger = fs
     .readFileSync(path.join(taskDir, 'ledger.jsonl'), 'utf8')
     .split('\n')
@@ -89,7 +98,7 @@ function readRow(run: string, topic: string, tasksRoot: string): MemRow {
     run,
     topic,
     state: state.state,
-    priorFindings: priors.length,
+    recallCount: readRecallCount(auditPath, memTaskId(topic)),
     tokens: summary.tokens,
     costCNY: summary.costCNY,
     llmCalls: summary.llmCalls,
@@ -123,15 +132,31 @@ async function main(): Promise<void> {
   await runMemTier(provider, HELD_OUT_TOPICS[0], isolation);
   const warmState = await runMemTier(provider, HELD_OUT_TOPICS[1], isolation);
 
-  const rows = [
-    readRow('冷启动', HELD_OUT_TOPICS[0], isolation.tasksRoot),
-    readRow('预热', HELD_OUT_TOPICS[1], isolation.tasksRoot),
-  ];
   const store = new MemoryStore(isolation.memoryStoreRoot, MEMORY_PIPELINE);
   const auditPath = path.join(store.dir, 'audit.jsonl');
+  const rows = [
+    readRow('冷启动', HELD_OUT_TOPICS[0], isolation.tasksRoot, auditPath),
+    readRow('预热', HELD_OUT_TOPICS[1], isolation.tasksRoot, auditPath),
+  ];
   const auditLines = fs.existsSync(auditPath)
     ? fs.readFileSync(auditPath, 'utf8').split('\n').filter((l) => l.trim().length > 0)
     : [];
+  const warmResultPath = path.join(
+    isolation.tasksRoot,
+    memTaskId(HELD_OUT_TOPICS[1]),
+    'memory',
+    'result.json',
+  );
+  const warmResult = fs.existsSync(warmResultPath)
+    ? (JSON.parse(fs.readFileSync(warmResultPath, 'utf8')) as {
+        status?: string;
+        added?: number;
+        updated?: number;
+        deleted?: number;
+        rejected?: unknown[];
+        gaps?: string[];
+      })
+    : {};
 
   const report = [
     `# 记忆专项：冷/热对比（${isolation.mode}，runId=${isolation.runId}，seed=${EVAL_CONFIG.seed}）`,
@@ -140,14 +165,15 @@ async function main(): Promise<void> {
     `1. 冷启动：${HELD_OUT_TOPICS[0]}（空 store）`,
     `2. 预热：${HELD_OUT_TOPICS[1]}（store 已含冷启动 DONE 写入的记忆）`,
     '',
-    '| 轮 | 终态 | priorFindings（召回命中） | tokens | ¥ | LLM 调用 |',
+    '| 轮 | 终态 | 召回条数（audit） | tokens | ¥ | LLM 调用 |',
     '|---|---|---|---|---|---|',
     ...rows.map(
-      (r) => `| ${r.run} | ${r.state} | ${r.priorFindings} | ${r.tokens} | ${r.costCNY.toFixed(4)} | ${r.llmCalls} |`,
+      (r) => `| ${r.run} | ${r.state} | ${r.recallCount} | ${r.tokens} | ${r.costCNY.toFixed(4)} | ${r.llmCalls} |`,
     ),
     '',
+    `- 预热写入结果：status=${warmResult.status ?? 'n/a'}，add=${warmResult.added ?? 0} / update=${warmResult.updated ?? 0} / delete=${warmResult.deleted ?? 0} / reject=${(warmResult.rejected ?? []).length}`,
     `- 记忆审计行数：${auditLines.length}（audit.jsonl：${auditPath}）`,
-    '- 口径：dry-run 下 Plan 为确定性输出，不回填 priorFindings；召回链路以 audit.jsonl 与真实跑批为准',
+    '- 口径：dry-run 下 Plan 为确定性输出，召回条数以 audit.jsonl 的 op=recall 为准',
     '- token/成本差：由上表 ledger 数字直接相减，不复述、不手填（R-TST-05）',
     '- 洞察质量（人工 1–5 分）：冷启动 ____ ｜ 预热 ____',
     '- 记忆污染数（人工对照 audit.jsonl 与本次数据判定）：____',

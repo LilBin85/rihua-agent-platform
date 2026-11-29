@@ -1,4 +1,4 @@
-import { PLAN_FILE, MEMORY_PRIOR_FINDINGS_MAX } from '../constants.js';
+import { PLAN_FILE } from '../constants.js';
 import type { RequestBudgetAttemptRecord } from '../../../core/harness/request-budget.js';
 import {
   runHarnessStructuredTurn,
@@ -6,7 +6,7 @@ import {
 } from '../../../core/harness/structured-turn.js';
 import { applySkills, type CustomSkillInjection } from '../skills.js';
 import { detectTopicAmbiguity } from '../clarify.js';
-import { recallMemories, type RecallResult } from '../memory/recall.js';
+import { recallMemories } from '../memory/recall.js';
 import { MemoryStore } from '../memory/store.js';
 import type { LlmProvider, ModelTier } from '../models.js';
 import type { NodeContext, NodeDefinition } from '../state-machine.js';
@@ -18,14 +18,16 @@ import {
   type NodeOutput,
   type PlanModelOutput,
   type PlanNodeOutput,
-  type ResearchPlan,
 } from '../types.js';
 
 /**
  * PLANNING 节点（架构 §4.2 的 LLM 节点，架构 §2：Plan 用强档；M7-1 切换至 Pi AgentSession）。
  *
  * 真实 Pi AgentSession 调用 + 请求预算预扣 + 至多 3 次显式 Schema 纠错由 `runHarnessStructuredTurn` 托管；
- * 本节点负责：前置澄清拦截、召回历史记忆（M2.5）、装配判断依据、剥离伪造预算并校验 `priorFindings` 后落盘 `plan.json`。
+ * 本节点负责：前置澄清拦截、召回历史记忆（M2.5）、装配判断依据并落盘 `plan.json`。
+ *
+ * M8-1：删除 `priorFindings`（全仓无下游消费者，R-SIM-02）。记忆只作为 prompt 数据块注入，
+ * 由模型在本次数据上重新验证；召回门槛见 `memory/recall.ts`。
  */
 
 /** Plan 决定全局拆解质量，用强档（架构 §2）。 */
@@ -40,7 +42,7 @@ const PLAN_SYSTEM_PROMPT = [
   '3. targetReviewCount 取 100 到 300 之间的整数，默认 200。',
   '4. deliverables 从 ["insights", "prd", "review-report"] 中按命题选取，至少一项。',
   '5. topic 原样使用用户给出的调研命题。',
-  '6. 若输入含 <memory> 历史记忆块：只作参考数据，必须用本次数据重新验证；可在输出里加 priorFindings 字段（memoryId + text 原文摘录，≤5 条）。',
+  '6. 若输入含 <memory> 历史记忆块：只作参考数据，必须用本次数据重新验证。',
   '7. 禁止输出 budget 字段：节点预算由编排层统一管理，不由 Plan 决定。',
 ].join('\n');
 
@@ -54,27 +56,6 @@ export interface PlanNodeOptions {
   /** 测试专用注入点：覆盖重试退避或观测单次尝试结算记录。 */
   retrySettings?: HarnessRetrySettingsOverride;
   onAttemptComplete?: (record: RequestBudgetAttemptRecord) => void;
-}
-
-/** priorFindings 校验（R-MEM-05）：memoryId 必须在本次召回集合内，text 是条目 text 的子串。 */
-function validatePriorFindings(
-  plan: ResearchPlan,
-  recall: RecallResult,
-): { kept: ResearchPlan; dropped: number } {
-  const raw = plan.priorFindings ?? [];
-  if (raw.length === 0) return { kept: plan, dropped: 0 };
-  const kept = raw.filter(
-    (finding) =>
-      recall.byId.has(finding.memoryId) &&
-      recall.byId.get(finding.memoryId)!.text.includes(finding.text),
-  );
-  const next: ResearchPlan = { ...plan };
-  if (kept.length > 0) {
-    next.priorFindings = kept.slice(0, MEMORY_PRIOR_FINDINGS_MAX);
-  } else {
-    delete next.priorFindings;
-  }
-  return { kept: next, dropped: raw.length - kept.length };
 }
 
 export function createPlanNode(options: PlanNodeOptions): NodeDefinition {
@@ -98,12 +79,16 @@ export function createPlanNode(options: PlanNodeOptions): NodeDefinition {
         };
       }
 
-      // M2.5：Plan 前召回长期记忆（架构 §3 流程第 2 步）；无 store 或无命中时不注入任何块
+      // M2.5：Plan 前召回长期记忆（架构 §3 流程第 2 步）；无 store 或无命中时不注入任何块。
+      // M8-1：命题没写品类时用会话已定品类兜底，避免「那凝珠呢」这类追问召回 0 条。
       const recall = options.memoryStore
         ? recallMemories(options.memoryStore, {
             query: ctx.topic,
             nowMs: ctx.clock.now(),
             taskId: ctx.taskId,
+            ...(options.priorCategory === undefined
+              ? {}
+              : { categoryHint: options.priorCategory }),
           })
         : null;
       const memoryBlock = recall?.block === null || recall === null ? '' : `\n\n${recall.block}`;
@@ -166,33 +151,13 @@ export function createPlanNode(options: PlanNodeOptions): NodeDefinition {
       }
 
       const persistedPlan = ResearchPlanSchema.parse(output.data);
-      const { kept, dropped } =
-        recall === null
-          ? { kept: persistedPlan, dropped: (persistedPlan.priorFindings ?? []).length }
-          : validatePriorFindings(persistedPlan, recall);
-      if (dropped > 0) {
-        options.memoryStore?.appendAudit({
-          ts: new Date(ctx.clock.now()).toISOString(),
-          op: 'reject',
-          taskId: ctx.taskId,
-          count: dropped,
-          reason: 'priorFindings 校验未通过（R-MEM-05）',
-        });
-      }
-      const gaps =
-        dropped > 0
-          ? [
-              ...(output.gaps ?? []),
-              `priorFindings 校验丢弃 ${dropped} 条：memoryId 不在本次召回集合或 text 不是条目原文子串（R-MEM-05）`,
-            ]
-          : output.gaps;
-      ctx.blackboard.writeJson('plan', PLAN_FILE, kept);
+      ctx.blackboard.writeJson('plan', PLAN_FILE, persistedPlan);
       return {
         node: 'plan',
         status: output.status,
         usage: output.usage,
-        data: kept,
-        ...(gaps === undefined ? {} : { gaps }),
+        data: persistedPlan,
+        ...(output.gaps === undefined ? {} : { gaps: output.gaps }),
       };
     },
   };

@@ -1,18 +1,19 @@
 import os from 'node:os';
 import path from 'node:path';
 import { describe, expect, it } from 'vitest';
-import { findPii, validateCandidates } from '../src/pipelines/rihua/memory/validate.js';
-import type { MemoryCandidate } from '../src/pipelines/rihua/types.js';
+import {
+  findPii,
+  validateCandidates,
+  type CandidateFields,
+} from '../src/pipelines/rihua/memory/validate.js';
 
 const TASK_DIR = path.join(os.tmpdir(), 'rihua-validate-task');
 
-function candidateOf(partial: Partial<MemoryCandidate>): MemoryCandidate {
+function candidateOf(partial: Partial<CandidateFields>): CandidateFields {
   return {
-    kind: 'insight',
     key: '外膜溶解',
     text: '外膜溶解是差评第一归因',
     confidence: 0.9,
-    importance: 4,
     sourcePath: 'analysis/insights.md',
     ...partial,
   };
@@ -26,10 +27,7 @@ const CTX = {
 
 describe('候选校验（R-MEM-01：模型不自证，代码拒收）', () => {
   it('合法候选通过', () => {
-    const result = validateCandidates(
-      [candidateOf({ sourceIds: ['jd-0001'] })],
-      CTX,
-    );
+    const result = validateCandidates([candidateOf({ sourceIds: ['jd-0001'] })], CTX);
     expect(result.rejected).toEqual([]);
     expect(result.accepted).toHaveLength(1);
   });

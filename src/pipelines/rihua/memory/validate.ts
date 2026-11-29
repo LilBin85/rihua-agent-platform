@@ -1,6 +1,5 @@
 import path from 'node:path';
 import { MEMORY_MIN_CONFIDENCE } from '../constants.js';
-import type { MemoryCandidate } from '../types.js';
 
 /**
  * 候选校验（架构 §8.3 写入路径第 3 步 / R-MEM-01）：模型不自证，全部由代码判定。
@@ -30,16 +29,25 @@ export interface CandidateValidationContext {
   reviewSourceIds: ReadonlySet<string>;
 }
 
-export interface CandidateValidationResult {
-  accepted: MemoryCandidate[];
+/** 校验所需的最小字段集：调用方可以携带额外字段（op/kind/importance 等）。 */
+export interface CandidateFields {
+  key: string;
+  text: string;
+  confidence: number;
+  sourcePath: string;
+  sourceIds?: string[];
+}
+
+export interface CandidateValidationResult<T> {
+  accepted: T[];
   rejected: { key: string; reason: string }[];
 }
 
-export function validateCandidates(
-  candidates: readonly MemoryCandidate[],
+export function validateCandidates<T extends CandidateFields>(
+  candidates: readonly T[],
   ctx: CandidateValidationContext,
-): CandidateValidationResult {
-  const accepted: MemoryCandidate[] = [];
+): CandidateValidationResult<T> {
+  const accepted: T[] = [];
   const rejected: { key: string; reason: string }[] = [];
 
   for (const candidate of candidates) {

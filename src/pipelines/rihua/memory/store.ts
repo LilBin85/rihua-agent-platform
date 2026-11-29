@@ -15,7 +15,7 @@ import {
 
 /**
  * 长期记忆 store（架构 §8.3）：tasks/_memory/<pipeline>/ 下的文件式存储。
- * 职责：读条目（坏行跳过）、原子写、同 scope+key 合并与时态失效（R-MEM-03）、audit 追加。
+ * 职责：读条目（坏行跳过）、原子写、写时合并（add/update/delete）与时态失效（R-MEM-03）、audit 追加。
  * 不做任何校验之外的判断；单写者串行（R-MEM-02），多进程并发写明确不支持。
  */
 
@@ -28,6 +28,21 @@ export function normalizeKey(text: string): string {
 export function memoryIdOf(scopeCategory: string, kind: string, key: string, text: string): string {
   const digest = createHash('sha1').update(`${scopeCategory}|${kind}|${key}|${text}`).digest('hex');
   return `mem-${digest.slice(0, 8)}`;
+}
+
+/** 一次写入的合并决策（M8-2 / ADR 0017）：新增 / 修正 / 推翻已有条目。 */
+export interface ConsolidationInput {
+  readonly adds: readonly MemoryEntry[];
+  readonly updates: readonly { targetId: string; entry: MemoryEntry }[];
+  readonly deletes: readonly { targetId: string }[];
+}
+
+export interface ConsolidationOutcome {
+  readonly added: MemoryEntry[];
+  readonly updatedIds: string[];
+  readonly deletedIds: string[];
+  readonly skipped: number;
+  readonly supersededCount: number;
 }
 
 export class MemoryStore {
@@ -75,44 +90,81 @@ export class MemoryStore {
   }
 
   /**
-   * 合并 + 时态失效（架构 §8.3 写入路径第 4 步 / R-MEM-03）：
-   * 同 scope.category + 规范化 key 的有效条目全部 validTo=now、supersededBy=新 id；
-   * 新条目 supersedes 记旧 ids；同 id 已存在则跳过（幂等）。
+   * 写时合并（架构 §8.3 写入路径第 4 步 / R-MEM-03 / M8-2）：
+   * - `add`：同 `scope.category + 规范化 key` 的有效条目全部 `validTo=now`、`supersededBy=新 id`；
+   *   新条目 `supersedes=[旧 ids]`；同 id 已存在则跳过（幂等）；
+   * - `update`：目标条目失效并把新条目挂上去（新 id 与目标相同时跳过）；
+   * - `delete`：目标条目失效，不设 `supersededBy`（无后继），原由由调用方写 audit；
+   * - 全部决策合并为**一次**原子写；违反前置条件（目标不存在/已失效）抛错（编程错误，R-ERR-01 Fatal）。
    */
-  applyNewEntries(
-    newEntries: readonly MemoryEntry[],
-    nowIso: string,
-  ): { written: MemoryEntry[]; skipped: number; supersededCount: number } {
+  applyConsolidation(input: ConsolidationInput, nowIso: string): ConsolidationOutcome {
     const { entries } = this.readEntries();
-    const written: MemoryEntry[] = [];
+    const byId = new Map(entries.map((entry) => [entry.id, entry]));
+    const added: MemoryEntry[] = [];
+    const updatedIds: string[] = [];
+    const deletedIds: string[] = [];
     let skipped = 0;
     let supersededCount = 0;
 
-    for (const incoming of newEntries) {
-      if (entries.some((entry) => entry.id === incoming.id)) {
+    const supersedeSameKey = (entry: MemoryEntry): string[] => {
+      const key = normalizeKey(entry.key);
+      const stale: string[] = [];
+      for (const candidate of entries) {
+        if (candidate.validTo !== null || candidate.id === entry.id) continue;
+        if (candidate.scope.category !== entry.scope.category) continue;
+        if (normalizeKey(candidate.key) !== key) continue;
+        candidate.validTo = nowIso;
+        candidate.supersededBy = entry.id;
+        stale.push(candidate.id);
+      }
+      supersededCount += stale.length;
+      return stale;
+    };
+
+    for (const { targetId } of input.deletes) {
+      const target = byId.get(targetId);
+      if (target === undefined || target.validTo !== null) {
+        throw new Error(`记忆删除目标不存在或已失效：${targetId}`);
+      }
+      target.validTo = nowIso;
+      deletedIds.push(targetId);
+      supersededCount += 1;
+    }
+
+    for (const { targetId, entry } of input.updates) {
+      const target = byId.get(targetId);
+      if (target === undefined || target.validTo !== null) {
+        throw new Error(`记忆更新目标不存在或已失效：${targetId}`);
+      }
+      if (entries.some((candidate) => candidate.id === entry.id && candidate.validTo === null)) {
         skipped += 1;
         continue;
       }
-      const newKey = normalizeKey(incoming.key);
-      const nowStale: MemoryEntry[] = [];
-      for (const entry of entries) {
-        if (
-          entry.validTo !== null ||
-          entry.scope.category !== incoming.scope.category ||
-          normalizeKey(entry.key) !== newKey
-        ) {
-          continue;
-        }
-        entry.validTo = nowIso;
-        entry.supersededBy = incoming.id;
-        nowStale.push(entry);
+      const stale = supersedeSameKey(entry);
+      if (!stale.includes(targetId)) {
+        target.validTo = nowIso;
+        target.supersededBy = entry.id;
+        supersededCount += 1;
+        stale.push(targetId);
       }
-      supersededCount += nowStale.length;
-      written.push({ ...incoming, supersedes: nowStale.map((entry) => entry.id) });
-      entries.push({ ...incoming, supersedes: nowStale.map((entry) => entry.id) });
+      const written: MemoryEntry = { ...entry, supersedes: [...new Set(stale)] };
+      entries.push(written);
+      updatedIds.push(written.id);
     }
 
-    if (written.length > 0 || supersededCount > 0) this.saveEntries(entries);
-    return { written, skipped, supersededCount };
+    for (const entry of input.adds) {
+      if (entries.some((candidate) => candidate.id === entry.id)) {
+        skipped += 1;
+        continue;
+      }
+      const written: MemoryEntry = { ...entry, supersedes: supersedeSameKey(entry) };
+      entries.push(written);
+      added.push(written);
+    }
+
+    if (added.length + updatedIds.length + deletedIds.length + supersededCount > 0) {
+      this.saveEntries(entries);
+    }
+    return { added, updatedIds, deletedIds, skipped, supersededCount };
   }
 }

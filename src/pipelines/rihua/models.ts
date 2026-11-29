@@ -161,14 +161,25 @@ function dryRunPrdText(messages: Message[]): string {
 /**
  * --dry-run 的确定性 MemoryWriter 候选：从提示词里的 sourcePath 标注取路径、
  * sourceId 取引用，保证候选校验（白名单 / sourceIds 存在性）在零成本链路里也是真的。
+ *
+ * M8-2：prompt 的「已有记忆」块里出现同 key 条目时输出 `update`（带 memoryId），
+ * 否则 `add`——保证 dry-run 也能验证写时合并，且重复跑不会持续堆条目。
  */
 function dryRunMemoryText(messages: Message[]): string {
   const text = JSON.stringify(messages).replaceAll('\\"', '"');
   const sourcePath = /\[sourcePath=([^\]]+)\]/.exec(text)?.[1] ?? 'analysis/insights.md';
   const ids = [...new Set([...text.matchAll(/"sourceId":"([^"]+)"/g)].map((m) => m[1]!))];
+  const existing = new Map(
+    [...text.matchAll(/\[memoryId=(mem-[a-z0-9]+)\] key=([^\s]+)/g)].map((m) => [m[2]!, m[1]!]),
+  );
+  const opFields = (key: string): { op: 'add' | 'update'; memoryId?: string } => {
+    const memoryId = existing.get(key);
+    return memoryId === undefined ? { op: 'add' as const } : { op: 'update' as const, memoryId };
+  };
   return JSON.stringify({
     candidates: [
       {
+        ...opFields('外膜溶解'),
         kind: 'insight',
         key: '外膜溶解',
         text: '[dry-run] 外膜溶解速度是洗衣凝珠差评的第一归因，冷水快溶是优先改进方向。',
@@ -178,6 +189,7 @@ function dryRunMemoryText(messages: Message[]): string {
         ...(ids.length > 0 ? { sourceIds: ids.slice(0, 2) } : {}),
       },
       {
+        ...opFields('洗衣凝珠调研'),
         kind: 'episode',
         key: '洗衣凝珠调研',
         text: '[dry-run] 本次围绕洗衣凝珠年轻家庭市场完成评论采集、洞察提炼与 PRD 设计。',

@@ -87,10 +87,20 @@ export const MEMORY_RECALL_TOP_K = 6;
 export const MEMORY_RECALL_TOKEN_BUDGET = 1200;
 export const MEMORY_MIN_CONFIDENCE = 0.6;
 export const MEMORY_HALF_LIFE_DAYS = 90;
-/** priorFindings 上限（架构 §8.3：Plan 输出 ≤5 条）。 */
-export const MEMORY_PRIOR_FINDINGS_MAX = 5;
+/**
+ * 绝对相关性门槛（M8-1）：剔除品类词后，query 至少要命中这么多个不同的词。
+ *
+ * 取 1 =「只要有一个非品类词重合就算相关」。取 2 会把计划里自己的示例
+ * （`凝珠的差评集中在哪` 只与「差评」重合）也挡掉，等于让记忆永远不触发；
+ * 词法检索没有其他相关性信号，1 是最小可解释值。
+ */
+export const MEMORY_RECALL_MIN_OVERLAP = 1;
 /** MemoryWriter 的输入装配预算（架构 §8.3 写入路径第 1 步：≤6k token）。 */
 export const MEMORY_WRITER_INPUT_TOKENS = 6_000;
+/** 单段截断标记（`【降级：上下文已截断…】`）预留的 token，避免截断后反超总预算。 */
+export const MEMORY_WRITER_SECTION_RESERVE_TOKENS = 64;
+/** 写时合并（M8-2）：prompt 里最多带多少条同品类已有记忆供模型做 add/update/delete 决策。 */
+export const MEMORY_CONSOLIDATION_CANDIDATES = 8;
 /** MemoryWriter 候选上限（架构 §8.3：≤6 条）。 */
 export const MEMORY_WRITER_MAX_CANDIDATES = 6;
 

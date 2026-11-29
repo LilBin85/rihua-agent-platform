@@ -6,8 +6,8 @@ import type { Message } from '@earendil-works/pi-ai';
  * 估算只用于预算判断，计费仍以 provider usage 为准（R-BUD-01）。
  */
 
-/** 架构 §8.4：保守系数，估算值整体上浮 10%。 */
-const TOKEN_INFLATION = 1.1;
+/** 架构 §8.4：保守系数，估算值整体上浮 10%。需要把 token 配额换算成字符上限的调用方可复用。 */
+export const TOKEN_INFLATION = 1.1;
 
 /** CJK 按约 1 token/字，其余按 4 字符/token，乘保守系数。 */
 export function estimateTokens(text: string): number {
