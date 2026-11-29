@@ -14,6 +14,7 @@ import {
   type QueryToolResult,
 } from '../src/pipelines/chatbi/types.js';
 import { runChatbi } from '../src/pipelines/chatbi/state-machine.js';
+import { renderDimensionDomains } from '../src/pipelines/chatbi/nodes/understand.js';
 import { CHATBI_MAX_QUERY_ROUNDS } from '../src/pipelines/chatbi/constants.js';
 
 /** chatbi 状态机/流水线单测：假 provider + 假工具集，不依赖 DuckDB。 */
@@ -211,6 +212,27 @@ describe('chatbi 状态机（M4-5）', () => {
       .split('\n');
     // understand 1 次 LLM + query 1 次 LLM + 1 次工具（拿到结果即停止）
     expect(ledger.length).toBe(3);
+  });
+
+  it('维度取值域注入：品类值只出现在 category 下，提示不会把品类归到 product', () => {
+    const catalog: MetricCatalogItem[] = [
+      {
+        name: 'gmv',
+        label: '成交总额',
+        description: '成交金额合计',
+        unit: 'CNY',
+        dimensions: ['product', 'category'],
+        dimensionValues: {
+          product: ['凝珠四合一 30颗', '洗衣液 除菌款 2L'],
+          category: ['洗衣凝珠', '洗衣液', '柔顺剂'],
+        },
+        time: { column: 'date_key', granularities: ['month'], default: 'month' },
+      },
+    ];
+    const text = renderDimensionDomains(catalog).join('\n');
+    expect(text).toContain('category：洗衣凝珠 / 洗衣液 / 柔顺剂');
+    expect(text).toContain('product：凝珠四合一 30颗');
+    expect(text).not.toMatch(/product：洗衣凝珠/);
   });
 
   it('歧义路径：低置信度进 CLARIFYING 并给出可选口径', async () => {

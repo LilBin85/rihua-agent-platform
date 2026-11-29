@@ -78,6 +78,55 @@ function dimensionOf(model: SemanticModel, name: string): Dimension {
 }
 
 /**
+ * 值域校验（F1/F2）：过滤器取值必须属于该维度的 canonical 取值域。
+ * 治理优先：一个越权取值即使被填到别的维度，也按 governance_scope 拒绝，
+ * 不能靠“换个维度名”绕过 role.scope。
+ */
+function assertFilterValues(model: SemanticModel, role: Role, dsl: QueryDsl): void {
+  const ownersOf = (value: string): Dimension[] =>
+    model.dimensions.filter((dimension) => dimension.values?.includes(value) === true);
+
+  // 第一遍：越权优先。值属于某个 scope 维度且不在允许范围内 → DENIED。
+  for (const filter of dsl.filters) {
+    const own = dimensionOf(model, filter.dimension);
+    for (const value of filter.values) {
+      if (own.values?.includes(value) === true) continue;
+      for (const owner of ownersOf(value)) {
+        const scope = role.scope.find((item) => item.dimension === owner.name);
+        if (scope !== undefined && !scope.values.includes(value)) {
+          throw new GovernanceError(
+            'governance_scope',
+            `角色 ${role.name} 无权访问 ${owner.name}=${value}（允许：${scope.values.join('、')}）`,
+          );
+        }
+      }
+    }
+  }
+
+  // 第二遍：存在性/维度错配 → invalid_query，提示正确维度或可用取值。
+  for (const filter of dsl.filters) {
+    const own = dimensionOf(model, filter.dimension);
+    const allowed = own.values;
+    if (allowed === undefined) continue;
+    const unknown = filter.values.filter((value) => !allowed.includes(value));
+    if (unknown.length === 0) continue;
+    const value = unknown[0] as string;
+    const owners = ownersOf(value);
+    if (owners.length === 1 && owners[0]?.name !== own.name) {
+      const owner = owners[0] as Dimension;
+      throw new GovernanceError(
+        'invalid_query',
+        `维度 ${own.name}（${own.label}）不接受取值「${value}」；该取值属于 ${owner.name}（${owner.label}）维度（可用：${(owner.values ?? []).join('、')}），请改用 dimension=${owner.name}`,
+      );
+    }
+    throw new GovernanceError(
+      'invalid_query',
+      `维度 ${own.name}（${own.label}）不接受取值「${value}」；可用取值：${allowed.slice(0, 20).join('、')}`,
+    );
+  }
+}
+
+/**
  * 编译期治理：角色 scope 每个维度都必须能落到本次指标上（否则无法强制约束，直接拒绝），
  * 用户 filter 的值必须是角色允许值的子集，越权立即拒绝而不是事后过滤。
  */
@@ -114,6 +163,8 @@ function resolveFilters(
     }
     filters.push({ dimension: scope.dimension, values: scope.values, source: 'role' });
   }
+
+  assertFilterValues(model, role, dsl);
 
   for (const filter of dsl.filters) {
     filters.push({ dimension: filter.dimension, values: filter.values, source: 'user' });

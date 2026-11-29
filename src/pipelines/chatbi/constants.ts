@@ -81,6 +81,7 @@ export const QUERY_AGENT_SYSTEM_PROMPT = [
   '3. 指标口径不确定时先 describe_metric，再 query_metric。',
   '4. 拿到一次非空查询结果后即可停止，不要重复查询同一问题。',
   '5. 工具返回错误（尤其越权 governance_scope）时如实报告，不要绕过或改写请求。',
+  '6. filters 的取值必须来自 describe_metric / search_metrics 返回的维度取值域；被 invalid_query 拒绝时按提示改用正确维度后重试。',
 ].join('\n');
 
 /**

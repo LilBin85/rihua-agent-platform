@@ -31,13 +31,27 @@ let root: string;
 beforeEach(() => { root = fs.mkdtempSync(path.join(os.tmpdir(), 'chatbi-pi-')); });
 afterEach(() => { fs.rmSync(root, { recursive: true, force: true }); });
 
-function environment(script: (turn: number) => ToolCall[] | Error, limits = {}, deny?: string) {
+function environment(
+  script: (turn: number) => ToolCall[] | Error,
+  limits = {},
+  deny?: string,
+  options: { denyOnce?: boolean } = {},
+) {
   const board = Blackboard.open(root, 'task', CHATBI_LAYOUT, CLOCK);
   board.initState('task');
   const ledger = new Ledger(board, CLOCK, { ...CHATBI_NODE_BUDGETS, query: { ...CHATBI_NODE_BUDGETS.query, ...limits } });
   const execute = vi.fn(async () => RESULT);
+  let prepareCalls = 0;
   const prepare = vi.fn(() => {
-    if (deny !== undefined) throw new ChatbiToolError(deny, 'scope denied');
+    prepareCalls += 1;
+    if (deny !== undefined && (options.denyOnce !== true || prepareCalls === 1)) {
+      throw new ChatbiToolError(
+        deny,
+        deny === 'invalid_query'
+          ? '维度 product 不接受取值「洗衣凝珠」；该取值属于 category 维度，请改用 dimension=category'
+          : 'scope denied',
+      );
+    }
     return execute;
   });
   const search = vi.fn(() => ({ metrics: [] }));
@@ -98,6 +112,20 @@ describe('Pi AgentSession ChatBI Query', () => {
     expect(env.execute).not.toHaveBeenCalled();
     expect(env.toolReservations()).toEqual([]);
     expect(env.toolLines()).toEqual([]);
+  });
+
+  it('invalid_query 是可重试工具错误：提示传给模型后改用正确维度并取到结果', async () => {
+    const env = environment(
+      (turn) => (turn <= 2 ? [tool(`q${turn}`, 'query_metric', QUERY)] : []),
+      {},
+      'invalid_query',
+      { denyOnce: true },
+    );
+    const outcome = await env.run();
+    expect(outcome.result).toEqual(RESULT);
+    expect(env.responder).toHaveBeenCalledTimes(2);
+    const secondRequest = env.responder.mock.calls[1]?.[0];
+    expect(JSON.stringify(secondRequest?.prompt.messages)).toContain('category');
   });
 
   it.each(['sql', 'rawSql', 'query'])('audits %s even when schema rejection skips the policy hook', async (key) => {

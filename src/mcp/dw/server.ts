@@ -34,7 +34,7 @@ export function createDwServer(dataSource: DwDataSource): McpServer {
     {
       title: '搜索认证指标',
       description:
-        '按关键词搜索当前角色可用的认证指标（只返回 certified=true），返回指标名/口径/单位/可用维度/时间粒度。不传关键词返回全部。',
+        '按关键词搜索当前角色可用的认证指标（只返回 certified=true），返回指标名/口径/单位/可用维度及其取值域/时间粒度。不传关键词返回全部。',
       inputSchema: {
         keyword: z.string().optional().describe('关键词（匹配指标名/中文名/口径描述）'),
       },
@@ -47,7 +47,7 @@ export function createDwServer(dataSource: DwDataSource): McpServer {
     {
       title: '查看指标口径',
       description:
-        '返回单个指标的完整口径：定义、聚合表达式、可用维度、时间行为，以及一个可直接提交给 query_metric 的示例请求。',
+        '返回单个指标的完整口径：定义、聚合表达式、可用维度及其取值域、时间行为，以及一个可直接提交给 query_metric 的示例请求。',
       inputSchema: {
         name: z.string().min(1).describe('指标名，如 gmv / units_sold / negative_review_rate'),
       },
@@ -67,7 +67,7 @@ export function createDwServer(dataSource: DwDataSource): McpServer {
     {
       title: '按语义层查询指标',
       description:
-        '用结构化请求查询一个认证指标（不接受 SQL）。参数只有指标名、维度、时间范围/粒度、过滤条件；角色范围由服务端在编译期强制注入，越权请求会被拒绝。返回值带证据链（指标口径、生效过滤、queryId、编译后的 SQL 供审计）。',
+        '用结构化请求查询一个认证指标（不接受 SQL）。参数只有指标名、维度、时间范围/粒度、过滤条件；过滤取值必须来自对应维度的取值域，未知取值或维度错配返回 invalid_query；角色范围由服务端在编译期强制注入，越权请求会被拒绝。返回值带证据链（指标口径、生效过滤、queryId、编译后的 SQL 供审计）。',
       inputSchema: QueryDslSchema.shape,
     },
     async (args) => {

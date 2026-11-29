@@ -21,6 +21,11 @@ export const DimensionSchema = z.object({
   table: z.string().regex(IDENTIFIER),
   /** 该维度在查询结果里的显示列（如 dim_product.category）。 */
   identifier: z.string().regex(IDENTIFIER),
+  /**
+   * 维度 canonical 取值域（非时间维度必填，时间维度不声明）。
+   * 用于 F1/F2：注入理解/工具提示词，并在编译期做值域校验与越权判定。
+   */
+  values: z.array(z.string().min(1)).min(1).optional(),
   /** join path：事实表外键 → 维表主键。 */
   join: z.object({
     factKey: z.string().regex(IDENTIFIER),

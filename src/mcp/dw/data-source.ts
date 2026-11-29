@@ -27,6 +27,8 @@ export interface MetricSummary {
   aliases: string[];
   unit: Metric['unit'];
   dimensions: string[];
+  /** 维度 canonical 取值域（只含该指标支持的维度），F1 注入提示词/工具面用。 */
+  dimensionValues: Record<string, string[]>;
   time: Metric['time'];
 }
 
@@ -77,11 +79,22 @@ export class DwDataSource {
         aliases: metric.aliases,
         unit: metric.unit,
         dimensions: metric.dimensions,
+        dimensionValues: this.dimensionValuesOf(metric),
         time: metric.time,
       }));
     return metrics.length > 0
       ? { metrics }
       : { metrics, note: `没有匹配「${keyword ?? ''}」的认证指标，可先用空关键词查看全部指标` };
+  }
+
+  /** 该指标支持维度的 canonical 取值域（F1：让模型看到“品类/产品”的真实取值）。 */
+  private dimensionValuesOf(metric: Metric): Record<string, string[]> {
+    const values: Record<string, string[]> = {};
+    for (const name of metric.dimensions) {
+      const dimension = this.model.dimensions.find((candidate) => candidate.name === name);
+      if (dimension?.values !== undefined) values[name] = dimension.values;
+    }
+    return values;
   }
 
   /** 指标口径：定义、表达式、可用维度、时间行为与一个可直接提交的示例请求。 */
@@ -106,6 +119,7 @@ export class DwDataSource {
         certified: metric.certified,
       },
       dimensions: metric.dimensions,
+      dimensionValues: this.dimensionValuesOf(metric),
       time: metric.time,
       exampleRequest: {
         metric: metric.name,

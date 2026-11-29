@@ -48,6 +48,75 @@ describe('语义层编译器：三类必测（R-TST-02）', () => {
   });
 });
 
+describe('维度取值域校验（F1/F2）', () => {
+  const codeOf = (run: () => unknown): string => {
+    try {
+      run();
+    } catch (error) {
+      return (error as GovernanceError).code;
+    }
+    return 'no-error';
+  };
+
+  it('品类名填进 product：invalid_query 并提示正确维度 category', () => {
+    const run = () =>
+      compileQuery(
+        model,
+        {
+          metric: 'units_sold',
+          timeRange: TIME_RANGE,
+          filters: [{ dimension: 'product', values: ['洗衣凝珠'] }],
+        },
+        ROLE,
+      );
+    expect(codeOf(run)).toBe('invalid_query');
+    expect(() => run()).toThrowError(/category/);
+  });
+
+  it('越权品类值即使填错维度仍按 governance_scope 拒绝（F2 回归）', () => {
+    const run = () =>
+      compileQuery(
+        model,
+        {
+          metric: 'units_sold',
+          timeRange: TIME_RANGE,
+          filters: [{ dimension: 'product', values: ['柔顺剂'] }],
+        },
+        ROLE,
+      );
+    expect(codeOf(run)).toBe('governance_scope');
+    expect(() => run()).toThrowError(/柔顺剂/);
+  });
+
+  it('未知取值：invalid_query 并列出该维度可用值', () => {
+    const run = () =>
+      compileQuery(
+        model,
+        {
+          metric: 'gmv',
+          timeRange: TIME_RANGE,
+          filters: [{ dimension: 'product', values: ['火星'] }],
+        },
+        ROLE,
+      );
+    expect(codeOf(run)).toBe('invalid_query');
+    expect(() => run()).toThrowError(/凝珠四合一/);
+  });
+
+  it('合法维度取值不受影响', () => {
+    const compiled = compileQuery(
+      model,
+      {
+        metric: 'gmv',
+        timeRange: TIME_RANGE,
+        filters: [{ dimension: 'category', values: ['洗衣凝珠'] }],
+      },
+      ROLE,
+    );
+    expect(compiled.params).toContain('洗衣凝珠');
+  });
+});
+
 describe('编译期治理（compile-time governance）', () => {
   it('越权维度值被拒（西南不在角色范围）', () => {
     expect(() =>

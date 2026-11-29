@@ -24,6 +24,20 @@ function containsSql(value: unknown): boolean {
   );
 }
 
+/**
+ * 把准入失败转成模型能读懂的工具错误文本（Pi 的 block.reason 会原样回给模型）。
+ * invalid_query 不设置 denied，模型可在 6 轮内按提示改正维度后重查。
+ */
+function blockReasonOf(error: unknown): string {
+  if (error instanceof ChatbiToolError) {
+    return error.code === 'governance_scope' || error.code === 'metric_forbidden'
+      ? `越权请求已拒绝：${error.message}`
+      : `语义校验拒绝：${error.message}`;
+  }
+  if (error instanceof BudgetExceededError) return `工具额度已耗尽（${error.dimension}）。`;
+  return '工具准入失败。';
+}
+
 export function createQueryTools(
   toolset: ChatbiToolset,
   ledger: Ledger,
@@ -45,7 +59,7 @@ export function createQueryTools(
   const recordError = (error: unknown, name: string) => {
     if (error instanceof ChatbiToolError) {
       if (error.code === 'governance_scope' || error.code === 'metric_forbidden') outcome.denied = { code: error.code, message: error.message };
-      outcome.gaps.push(`工具 ${name} 被拒绝或执行失败（${error.code}）`);
+      outcome.gaps.push(`工具 ${name} 被拒绝或执行失败（${error.code}）：${error.message}`);
     } else if (error instanceof BudgetExceededError) {
       budgetBlocked = true;
       outcome.gaps.push(`工具额度已耗尽（${error.dimension}）`);
@@ -79,9 +93,9 @@ export function createQueryTools(
     }
   };
   const tools = [
-    defineTool({ name: 'search_metrics', label: 'search_metrics', description: '搜索当前角色可用的认证指标。', parameters: search, annotations: { readOnlyHint: true }, execute: execute('search_metrics') }),
-    defineTool({ name: 'describe_metric', label: 'describe_metric', description: '查看认证指标口径和示例请求。', parameters: describe, annotations: { readOnlyHint: true }, execute: execute('describe_metric') }),
-    defineTool({ name: 'query_metric', label: 'query_metric', description: '以结构化参数查询指标，不接受裸 SQL。', parameters: query, annotations: { readOnlyHint: true }, execute: execute('query_metric') }),
+    defineTool({ name: 'search_metrics', label: 'search_metrics', description: '搜索当前角色可用的认证指标（含每个指标的维度取值域）。', parameters: search, annotations: { readOnlyHint: true }, execute: execute('search_metrics') }),
+    defineTool({ name: 'describe_metric', label: 'describe_metric', description: '查看认证指标口径、维度取值域和示例请求。', parameters: describe, annotations: { readOnlyHint: true }, execute: execute('describe_metric') }),
+    defineTool({ name: 'query_metric', label: 'query_metric', description: '以结构化参数查询指标，不接受裸 SQL；filters 的取值必须属于对应维度的取值域。', parameters: query, annotations: { readOnlyHint: true }, execute: execute('query_metric') }),
   ];
   const policy: ExtensionFactory = (pi) => {
     pi.on('tool_execution_start', (event) => {
@@ -178,7 +192,7 @@ export function createQueryTools(
             reason: `工具额度已耗尽（${error.dimension}）`,
           });
         }
-        return { block: true, reason: '语义校验或工具额度拒绝。' };
+        return { block: true, reason: blockReasonOf(error) };
       }
     });
   };

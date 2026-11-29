@@ -52,6 +52,11 @@ export interface MetricCatalogItem {
   aliases?: string[];
   unit: string;
   dimensions: string[];
+  /**
+   * 维度 canonical 取值域（装配层从语义层注入；旧装配不传时按无取值域处理）。
+   * F1：让理解节点与查询 agent 看到「品类 / 产品」的真实取值，避免把品类名填进 product。
+   */
+  dimensionValues?: Record<string, string[]>;
   time: { column: string; granularities: string[]; default: string };
 }
 

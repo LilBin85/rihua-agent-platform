@@ -6,26 +6,32 @@ version: 1
 synthetic: true
 source: 确定性种子生成的模拟销售/评论数据（2024-01-01 ~ 2025-12-31，日×产品×区域×渠道）
 
+# values = 维度 canonical 取值域（F1/F2 修复）：与 build-db.ts 的固定数据一致，
+# 由 tests/dw-schema.test.ts 的建库用例比对，防止手写漂移；编译期用它与 role.scope 做值域/越权校验。
 dimensions:
   - name: product
     label: 产品
     table: dim_product
     identifier: product_name
+    values: [凝珠四合一 30颗, 凝珠八合一 50颗, 凝珠迷你装 20颗, 洗衣液 除菌款 2L, 洗衣液 婴童款 1L, 柔顺剂 花香型 1L, 柔顺剂 抗静电 1L]
     join: { factKey: product_key, dimKey: product_key }
   - name: category
     label: 品类
     table: dim_product
     identifier: category
+    values: [洗衣凝珠, 洗衣液, 柔顺剂]
     join: { factKey: product_key, dimKey: product_key }
   - name: region
     label: 区域
     table: dim_region
     identifier: region
+    values: [华东, 华南, 华北, 西南]
     join: { factKey: region_key, dimKey: region_key }
   - name: channel
     label: 渠道
     table: dim_channel
     identifier: channel
+    values: [线上, 线下]
     join: { factKey: channel_key, dimKey: channel_key }
   - name: date
     label: 日期

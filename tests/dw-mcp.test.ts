@@ -52,9 +52,14 @@ describe('mcp-dw 工具面（M4-4）', () => {
 
   it('search_metrics 只返回认证且角色可用的指标', async () => {
     const result = await callTool('search_metrics', {});
-    const payload = JSON.parse(textOf(result)) as { metrics: { name: string }[] };
+    const payload = JSON.parse(textOf(result)) as {
+      metrics: { name: string; dimensionValues?: Record<string, string[]> }[];
+    };
     expect(payload.metrics.length).toBeGreaterThanOrEqual(7);
     expect(payload.metrics.map((metric) => metric.name)).toContain('gmv');
+    expect(payload.metrics.find((metric) => metric.name === 'gmv')?.dimensionValues?.category).toContain(
+      '洗衣凝珠',
+    );
   });
 
   it('describe_metric 返回口径与可提交的示例请求', async () => {
@@ -62,9 +67,11 @@ describe('mcp-dw 工具面（M4-4）', () => {
     const payload = JSON.parse(textOf(result)) as {
       metric: { expression: string };
       exampleRequest: { metric: string };
+      dimensionValues: Record<string, string[]>;
     };
     expect(payload.metric.expression).toContain('negative_count');
     expect(payload.exampleRequest.metric).toBe('negative_review_rate');
+    expect(payload.dimensionValues.category).toContain('洗衣凝珠');
   });
 
   it('query_metric 返回结果与证据链（queryId / 指标口径 / 生效过滤）', async () => {
@@ -94,5 +101,17 @@ describe('mcp-dw 工具面（M4-4）', () => {
     const payload = JSON.parse(textOf(result)) as { error: { code: string; message: string } };
     expect(payload.error.code).toBe('governance_scope');
     expect(payload.error.message).toContain('西南');
+  });
+
+  it('维度错配的值域校验：品类值填进 product → invalid_query 并提示 category', async () => {
+    const result = await callTool('query_metric', {
+      metric: 'units_sold',
+      timeRange: { start: '2025-01-01', end: '2025-12-31' },
+      filters: [{ dimension: 'product', values: ['洗衣凝珠'] }],
+    });
+    expect(result.isError).toBe(true);
+    const payload = JSON.parse(textOf(result)) as { error: { code: string; message: string } };
+    expect(payload.error.code).toBe('invalid_query');
+    expect(payload.error.message).toContain('category');
   });
 });

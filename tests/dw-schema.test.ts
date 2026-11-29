@@ -22,6 +22,27 @@ describe('指标字典 YAML（M4-2）', () => {
     expect(model.roles[0]?.scope.length).toBeGreaterThanOrEqual(2);
   });
 
+  it('非时间维度都有取值域、取值跨维度不重复、role scope 落在取值域内', () => {
+    const model = loadSemanticModel();
+    for (const dimension of model.dimensions) {
+      if (dimension.timeKey === true) {
+        expect(dimension.values).toBeUndefined();
+      } else {
+        expect(dimension.values?.length ?? 0).toBeGreaterThan(0);
+      }
+    }
+    const allValues = model.dimensions.flatMap((dimension) => dimension.values ?? []);
+    expect(new Set(allValues).size).toBe(allValues.length);
+    for (const role of model.roles) {
+      for (const scope of role.scope) {
+        const dimension = model.dimensions.find((item) => item.name === scope.dimension);
+        for (const value of scope.values) {
+          expect(dimension?.values).toContain(value);
+        }
+      }
+    }
+  });
+
   it('引用未知维度 / 未认证指标时拒绝装配', () => {
     const base = loadSemanticModel();
     const brokenDimension = structuredClone(base);
@@ -54,16 +75,27 @@ describe('DuckDB 星型模型构建（M4-2）', () => {
     expect(await checksum(firstPath)).toEqual(await checksum(secondPath));
   }, 120_000);
 
-  it('维表覆盖可用于治理演示的越权取值（西南 / 柔顺剂）', async () => {
+  it('维表覆盖可用于治理演示的越权取值（西南 / 柔顺剂），且 YAML 取值域与维表一致', async () => {
     const dbPath = path.join(tmpRoot, 'scope.duckdb');
     await buildDatabase(dbPath);
     const instance = await DuckDBInstance.create(dbPath, { access_mode: 'READ_ONLY' });
     const connection = await instance.connect();
     try {
-      const regions = await rows(connection, 'SELECT region FROM dim_region ORDER BY region');
+      const regions = await rows(connection, 'SELECT DISTINCT region FROM dim_region ORDER BY region');
       const categories = await rows(connection, 'SELECT DISTINCT category FROM dim_product ORDER BY category');
+      const products = await rows(connection, 'SELECT DISTINCT product_name FROM dim_product ORDER BY product_name');
+      const channels = await rows(connection, 'SELECT DISTINCT channel FROM dim_channel ORDER BY channel');
       expect(regions.map((row) => row.region)).toContain('西南');
       expect(categories.map((row) => row.category)).toContain('柔顺剂');
+
+      const model = loadSemanticModel();
+      const valuesOf = (name: string): string[] =>
+        model.dimensions.find((dimension) => dimension.name === name)?.values ?? [];
+      const sorted = (values: readonly string[]): string[] => [...values].sort();
+      expect(sorted(valuesOf('product'))).toEqual(products.map((row) => row.product_name));
+      expect(sorted(valuesOf('category'))).toEqual(categories.map((row) => row.category));
+      expect(sorted(valuesOf('region'))).toEqual(regions.map((row) => row.region));
+      expect(sorted(valuesOf('channel'))).toEqual(channels.map((row) => row.channel));
     } finally {
       connection.closeSync();
       instance.closeSync();

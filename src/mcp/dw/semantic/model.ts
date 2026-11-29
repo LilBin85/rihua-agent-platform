@@ -38,6 +38,26 @@ export function parseSemanticModel(raw: unknown): SemanticModel {
   }
   if (new Set(model.roles.map((role) => role.name)).size !== model.roles.length) fail('角色名重复');
 
+  /**
+   * 取值域完整性（F1/F2）：非时间维度必须声明 values；同一取值只能属于一个维度
+   * （编译期的 value→dimension 提示与越权判定依赖这一唯一性）。
+   */
+  const valueOwners = new Map<string, string>();
+  for (const dimension of model.dimensions) {
+    if (dimension.timeKey === true) {
+      if (dimension.values !== undefined) fail(`时间维度 ${dimension.name} 不应声明 values`);
+      continue;
+    }
+    if (dimension.values === undefined) fail(`维度 ${dimension.name} 缺少 values 取值域`);
+    for (const value of dimension.values) {
+      const owner = valueOwners.get(value);
+      if (owner !== undefined) {
+        fail(`维度取值重复：「${value}」同时出现在 ${owner} 与 ${dimension.name}`);
+      }
+      valueOwners.set(value, dimension.name);
+    }
+  }
+
   for (const metric of model.metrics) {
     const factColumns = FACT_TABLES[metric.table];
     if (factColumns === undefined) fail(`指标 ${metric.name} 引用未知事实表 ${metric.table}`);
@@ -63,8 +83,14 @@ export function parseSemanticModel(raw: unknown): SemanticModel {
       if (!metric.certified) fail(`角色 ${role.name} 引用未认证指标 ${name}`);
     }
     for (const scope of role.scope) {
-      if (!dimensions.has(scope.dimension)) {
+      const dimension = dimensions.get(scope.dimension);
+      if (dimension === undefined) {
         fail(`角色 ${role.name} 的 scope 引用未知维度 ${scope.dimension}`);
+      }
+      for (const value of scope.values) {
+        if (dimension.values !== undefined && !dimension.values.includes(value)) {
+          fail(`角色 ${role.name} 的 scope 取值 ${scope.dimension}=${value} 不在该维度取值域`);
+        }
       }
     }
   }

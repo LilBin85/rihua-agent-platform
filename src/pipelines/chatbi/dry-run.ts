@@ -20,8 +20,9 @@ const METRIC_KEYWORDS: { name: string; keywords: readonly string[] }[] = [
   { name: 'review_count', keywords: ['评论数', '评价数', '评论量'] },
   { name: 'avg_order_value', keywords: ['客单价', '平均每单', '每单金额'] },
   { name: 'order_count', keywords: ['订单量', '订单数', '单量'] },
-  { name: 'units_sold', keywords: ['销量', '卖了多少', '件数', '售出'] },
+  // 更具体的别名优先：「卖了多少钱」不能被「卖了多少」抢先匹配成销量（rc08 回归）
   { name: 'gmv', keywords: ['成交额', 'gmv', '销售额', '营收', '卖了多少钱'] },
+  { name: 'units_sold', keywords: ['销量', '卖了多少', '件数', '售出'] },
 ];
 
 const CATEGORY_VALUES = ['洗衣凝珠', '洗衣液', '柔顺剂'];
