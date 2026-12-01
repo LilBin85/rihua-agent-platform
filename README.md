@@ -1,39 +1,44 @@
 # rihua-agent-platform
 
-面向 LLM 应用 / Agent 工程的本地演示项目：用一套可审计的编排底座支撑产品调研与智能问数两条流水线，重点展示工具调用、状态管理、预算与成本记录、受控查询、失败降级和可观测性。
+面向 LLM 应用 / Agent 工程的本地演示项目：一个 **Supervisor-Subagent 多智能体平台**，用统一的主控编排调度「数据问数 / 评论采集 / 产品方案」三个专职子 Agent，覆盖工具调用、上下文隔离、预算与成本记录、受控查询、失败降级与可观测性。
 
-> **项目边界**：这是本地工程演示，不是生产系统。仓库中的评论、销售与数仓数据均为模拟数据；`--dry-run` 使用确定性 provider，不调用模型、不产生 API 费用。真实模型模式需单独配置智谱 API 凭据。
+> **项目边界**：这是本地工程演示，不是生产系统。仓库中的评论、销售与数仓数据均为模拟数据；dry-run 使用确定性 provider，不调用模型、不产生 API 费用。真实模型模式需单独配置智谱 API 凭据。
 
 ## 能看什么
 
-- **Agent 编排**：状态机、blackboard、节点检查点、预算闸、返工与降级；LLM 输出经过 schema 校验，任务产物和调用 ledger 落盘。
-- **产品调研**：只读数据工具、Scout 采集循环、评论聚类与可追溯洞察、PRD 生成、引用覆盖检查、记忆召回。
-- **智能问数**：语义指标 YAML → 结构化查询 → 受控 SQL；角色范围在编译期注入，模型没有裸 SQL 工具。
-- **交互与审计**：统一入口、澄清/路由、会话上下文、React 工作台、SSE 任务观测、产物预览及 token / 成本统计。
+- **统一主控编排**：`supervisor` 是进程内受控 Pi `AgentSession`，只持有 `delegate_subagent` / `request_clarification` / `deliver_final_response` 三个工具，按需单派或并发派发子 Agent（Depth=1，禁止递归委托）。
+- **三个专职子 Agent**：`data-analyst` 只走语义层受控查询；`review-scout` 负责只读采集、脱敏、四道闸与聚类；`product-designer` 显式注入 4 份内置 SKILL.md，产出洞察与 PRD 并在未过校验时同会话自修。
+- **确定性护栏**：预扣式人民币账本、编译期角色/值域治理、行数/量纲/同环比代码校验、引用覆盖率与 PRD checklist、广告法扫描；模型只解释数字，数字由代码从查询产物直接渲染。
+- **纯 Web 工作台**：React 19 + SSE，单输入框自动识别意图，发起任务走面板进程内直调（无子进程冷启动）；可查看轮次、父子 Trace、预算用量、产物与数据中台。
+- **记忆与多轮**：M8 写时合并的长期记忆（来源校验 + 时态失效 + 残差 BM25）与单会话短期继承。
 
 ## 架构
 
 ```text
-CLI / React 工作台
-        |
-统一入口与装配层（意图识别、会话、工具注入）
-        |
-  +-----+----------------------+
-  |                            |
-rihua 调研流水线             ChatBI 问数流水线
-Plan → Scout → Analyst       Understand → Query Agent
-→ Designer → Critic          → Validate / Self-correct
-→ Finalize                    → Answer
-  |                            |
-只读评论数据工具             语义层 → DSL-to-SQL → DuckDB
-  +-------------+--------------+
-                |
-core：状态 / blackboard / ledger / 预算 / 事件 / 只读观测模型
-                |
-tasks/<task-id>/：state、events、ledger、节点产物
+浏览器（React 19 工作台，HTTP + SSE）
+        │
+        ▼
+src/panel/{server,workbench}.ts（唯一应用入口，进程内直调）
+        │
+        ▼
+src/supervisor/（主控 AgentSession：理解 / 澄清 / 调度 / 汇总交付）
+        │  delegate_subagent（single / parallel ≤3，Depth=1）
+        ├──────────────┬──────────────┐
+        ▼              ▼              ▼
+src/agents/       src/agents/      src/agents/
+data-analyst      review-scout     product-designer
+语义层问数        评论采集+聚类     洞察+PRD+Skills
+        │              │              │
+        └──────────────┴──────────────┘
+                       │
+        src/core/（blackboard / ledger / 预算 / 事件 / Trace / harness）
+        src/mcp/（只读评论数据、DuckDB 语义层）
+        src/memory/（长期记忆读写）
+                       │
+        tasks/<task-id>/：state、events、ledger、trace、各节点产物
 ```
 
-项目依赖与模块边界见 [platform-blueprint.md](docs/platform-blueprint.md)、[rihua-agent-architecture.md](docs/rihua-agent-architecture.md)；关键设计决策见 [docs/adr/](docs/adr/)。
+设计依据见 [platform-blueprint.md](docs/platform-blueprint.md)、[rihua-agent-architecture.md](docs/rihua-agent-architecture.md) 与 [M9 施工计划](docs/M9-plan.md)；各阶段取舍由阶段门禁报告与 Git Commit 承担（2026-12-01 起不再维护 `docs/adr/`）。
 
 ## 快速开始
 
@@ -41,84 +46,79 @@ tasks/<task-id>/：state、events、ledger、节点产物
 
 ```powershell
 pnpm install
-pnpm dw:build
+pnpm dw:build        # 生成固定种子的模拟 DuckDB 数仓
+pnpm panel:build     # 构建工作台前端
 pnpm typecheck
 pnpm lint
-pnpm vitest run --pool=threads
+pnpm test
+pnpm panel           # http://127.0.0.1:4321
 ```
 
-在 Windows 沙箱或禁止创建子进程的环境中，stdio MCP 集成测试可能因 `spawn EPERM` 不能执行；可用下列命令验证其余测试，再在允许子进程的本机终端运行完整测试：
-
-```powershell
-pnpm vitest run --pool=threads --exclude tests/rihua-data-stdio.test.ts
-```
-
-具体限制与当前证据见 [docs/M5-gate-report.md](docs/M5-gate-report.md) 的环境说明。
+打开工作台后，勾选输入框旁的 **dry-run（确定性）**，直接输入问题即可零成本演示；不勾选则读取本地 `.env` 调用真实模型。
 
 ## 演示
 
-无需 `.env`、网络或模型 API 即可演示确定性链路：
+确定性演示有两种方式，均不需要 `.env`、网络或模型 API：
+
+1. **工作台点击**：`pnpm panel` 后勾选 dry-run，依次试「问数据 / 做调研」示例，观察答案卡、澄清选项、产物侧栏与执行轨迹。
+2. **脚本批量派发**：面板已启动时，在另一个终端运行：
 
 ```powershell
 ./scripts/demo.ps1
 ```
 
-脚本按本次运行生成独立 ASCII task id，构建模拟数仓并演示：统一入口路由与澄清、ChatBI 查询、越权拒绝、未来日期无数据边界、会话追问。执行后可运行 `pnpm panel`，在浏览器打开 <http://127.0.0.1:4321> 查看任务和产物。完整步骤、预期观察点及清理说明见 [docs/demo.md](docs/demo.md)。
+脚本会通过面板 HTTP 接口派发 5 个 dry-run 场景（纯问数、模糊澄清、越权拒绝、未来区间、数据+评论混合调研），逐个等待终态并打印 taskId。完整步骤、预期观察点与清理说明见 [docs/demo.md](docs/demo.md)。
 
-手动启动：
+## 评测
+
+两档对比为 **A（单 agent 基线）vs S（Supervisor-Subagent）**，固定命题、数据集与随机种子；所有运行必须显式指定模式与 `EVAL_RUN_ID`（隔离目录，拒绝覆盖历史结果）：
 
 ```powershell
-pnpm ask --dry-run --input "2025年各品类销量是多少"
-pnpm chatbi --ask "2025年洗衣凝珠卖了多少钱" --dry-run
-pnpm chatbi --ask "2025年西南地区洗衣凝珠销量是多少" --dry-run
-pnpm chatbi --ask "2026年洗衣凝珠销量是多少" --dry-run
-pnpm panel
+$env:EVAL_RUN_ID='my-run-001'
+pnpm eval:compare --dry-run      # A/S 两档
+pnpm eval:memory --dry-run       # 记忆冷/热
+pnpm eval:chatbi --dry-run       # 50 题问数回归
+pnpm eval:real-smoke -- --dry-run
 ```
 
-`--dry-run` 走确定性规则剧本，不代表真实模型的自然语言理解能力。问数结果带 query id、指标口径、统计区间和数据范围；无权访问的范围应返回拒绝，不应通过换时间窗或过滤条件绕过权限。
-
-M6 阶段收尾状态与证据索引见 [M6-project-showcase](docs/M6-project-showcase.md) 与 [M6-evidence-index](docs/M6-evidence-index.md)。
+`--real` 会调用真实模型并产生费用，须用户当轮明确授权。dry-run 结果只证明代码路径，不代表模型质量。
 
 ## 技术栈与工程验证
 
-- TypeScript / Node.js / pnpm；pi agent / AI SDK；Zod schema 校验。
-- React 19 / Vite 工作台；MCP 工具服务；DuckDB 与自建轻量语义层。
-- Vitest 回归测试；固定题集、golden 打分、调用 ledger 与 ADR 记录。
+- TypeScript / Node.js / pnpm；Pi AgentSession（`@earendil-works/pi-*`）；Zod 契约校验。
+- React 19 / Vite 工作台；SSE 任务观测；MCP 只读工具服务；DuckDB 与自建轻量语义层。
+- Vitest 全仓回归；固定题集与 golden 打分；预扣式账本与父子 Trace。
 
-阶段验收材料集中在：
+阶段验收材料：
 
-- [M3 评测报告](docs/M3-eval-report.md)：rihua A/C 对比与记忆链路证据。
-- [M4 门禁报告](docs/M4-gate-report.md)：语义层、权限治理及 ChatBI 50 题 dry-run 首跑。
-- [M5 门禁报告](docs/M5-gate-report.md)：澄清、自纠错、口径裁决与工作台；含 2026-11-21 后续勘误。
-- [M5.5 门禁报告](docs/M5.5-gate-report.md)：统一路由、数据中台接入、会话记忆及用量统计。
-- [M7 门禁报告](docs/M7-gate-report.md)：Pi SDK 生态迁移（M7-0 预备 + 13 个执行包）签字状态、7 项判据与全量回归实测（纪律 v3.3）。
-- [真实模型 PRD 样例](docs/examples/prd-real-glm53flash-20261123.md)：`glm-5.3-flash` 基于模拟评论与模拟数仓产出的非降级 PRD 归档（覆盖率 6/6，评审 pass）。
+- [M9 门禁报告](docs/M9-gate-report.md)：Supervisor-Subagent 架构与纯 Web 化的总门禁实测（2026-12-02）。
+- [M7 门禁报告](docs/M7-gate-report.md)：Pi SDK 生态迁移（M7-0…M7-11）签字状态与全量回归。
+- [M7 真实模型跑批报告](docs/M7-real-model-eval-report.md)：A/C 档与 ChatBI 50 题真实模型结果与成本。
+- [M8 记忆重构交付](docs/MEM-refactor-delivery.md)：写时合并、残差召回与删除 `priorFindings`。
+- [真实模型 PRD 样例](docs/examples/prd-real-glm53flash-20261123.md)：基于模拟评论与模拟数仓产出的非降级 PRD。
 
 ### 评测口径与限制
 
-- ChatBI 的 `50/50` 是 **dry-run 确定性回归题集**结果，不是模型准确率。真实模型 50 题跑批尚未执行。
-- M3 A/C 数字来自固定模拟数据、单一命题和单次跑批；报告明确人工评分只做一轮，不能当作稳定统计结论。
-- 评论数据是 200 条原创手写模拟文本；销售 / 数仓数据也由固定种子生成。不得描述为真实电商采集、真实销售或生产效果。
-- 小样本题集与真实模型边界见 [评测计划](docs/real-model-evaluation-plan.md)：route 固定 3 题 canary 已运行并记录为 3/3（定向 smoke，不是总体准确率）；ChatBI canary 尚未运行。完整固定题集为计划初稿，需人工复核标签后再扩测。
+- dry-run 数字来自确定性 provider，不能当作模型准确率；真实模型历史结果见上述报告，且受小样本与单次跑批限制。
+- 评论数据是 200 条原创手写模拟文本；销售 / 数仓数据由固定种子生成。不得描述为真实电商采集、真实销售或生产效果。
+- 真实模型边界与扩展题集计划见 [评测计划](docs/real-model-evaluation-plan.md)。
 
 ## 运行配置
 
-真实模型模式需要在本地 `.env` 设置 `ZHIPU_API_KEY` 与 `ZHIPU_BASE_URL`，变量名见 `.env.example`。不要提交密钥。没有配置时使用 `--dry-run` 跑本地演示。
+真实模型模式需要在本地 `.env` 设置 `ZHIPU_API_KEY` 与 `ZHIPU_BASE_URL`，变量名见 `.env.example`。不要提交密钥。没有配置时请使用 dry-run。
 
 常用命令：
 
 | 用途 | 命令 |
 |---|---|
-| 全链路产品调研 | `pnpm dev --topic "<命题>"` |
-| 产品调研 dry-run | `pnpm dev --dry-run --topic "<命题>"` |
-| 统一入口 | `pnpm ask --input "<问题或命题>" [--dry-run]` |
-| 同会话追问 | `pnpm ask --input "<追问>" --session <id> [--dry-run]` |
-| ChatBI dry-run | `pnpm chatbi --ask "<问题>" --dry-run` |
-| ChatBI 50 题 dry-run | `pnpm eval:chatbi --dry-run` |
-| rihua A/C 评测 | `pnpm eval:compare` |
-| 启动工作台 | `pnpm panel` |
-| 用量统计 | `pnpm usage [--task <id> / --session <id>]` |
-| 类型检查 / lint / 测试 | `pnpm typecheck` / `pnpm lint` / `pnpm vitest run --pool=threads` |
+| 启动智能工作台 | `pnpm panel` |
+| 构建前端 | `pnpm panel:build` |
+| 构建模拟数仓 | `pnpm dw:build` |
+| 启动只读 MCP server | `pnpm mcp:rihua-data` / `pnpm mcp:dw` |
+| A/S 两档评测 | `EVAL_RUN_ID=<id> pnpm eval:compare <--dry-run\|--real>` |
+| 记忆冷/热对比 | `EVAL_RUN_ID=<id> pnpm eval:memory <--dry-run\|--real>` |
+| 问数 50 题回归 | `EVAL_RUN_ID=<id> pnpm eval:chatbi [--dry-run\|--real]` |
+| 类型检查 / lint / 测试 | `pnpm typecheck` / `pnpm lint` / `pnpm test` |
 
 ## 数据声明
 

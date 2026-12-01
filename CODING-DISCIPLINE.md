@@ -5,7 +5,7 @@
 
 | 项 | 内容 |
 |---|---|
-| 文档状态 | v4.0（M1–M7 已关闭；M8 记忆重构待签字，见 [docs/MEM-refactor-delivery.md](docs/MEM-refactor-delivery.md)；2026-12-01 移除 `docs/adr/`（commit `ef0de3d`）并批准 M9 Supervisor-Subagent 与纯 Web 化，见 [docs/M9-plan.md](docs/M9-plan.md)） |
+| 文档状态 | v4.1（M1–M7 已关闭；M8 记忆重构待签字，见 [docs/MEM-refactor-delivery.md](docs/MEM-refactor-delivery.md)；M9 统一 Supervisor-Subagent 与纯 Web 化已通过总门禁并关闭（2026-12-02，见 [docs/M9-gate-report.md](docs/M9-gate-report.md)）；2026-12-01 移除 `docs/adr/`（commit `ef0de3d`），决策理由由评审文档与 Git Commit 承担） |
 | 适用范围 | 全仓库、全阶段（M1–M9）；脚本口径见附录 B |
 | 上位文档 | `docs/platform-blueprint.md`（平台级）、`docs/rihua-agent-architecture.md`（应用一） |
 | 规则编号 | `R-<域>-<序号>`；域：ENV/FLOW/LAY/TYP/NOD/BUD/ERR/OBS/TST/DAT/DOC/EXC/SIM/CHG |
@@ -78,7 +78,7 @@
 | 编号 | 规则（硬约束） | 为什么 | 判定方式 |
 |---|---|---|---|
 | R-LAY-01 | `core/` 内**零业务逻辑**：不出现品类、评论、指标、PRD、广告法等业务词 | `core/` 是两条流水线的共同底座，掺业务即无法复用 | 评审 `core/` diff，出现业务名词即返工 |
-| R-LAY-02 | `src/agents/*` 专职子 Agent 之间（及 M9-4 清理前 `pipelines/rihua` 与 `pipelines/chatbi`）**互不 import**，只经 `core/` 与 `supervisor/` 协调 | 领域子能力必须保持独立上下文与可替换性 | `grep` 跨子 Agent / 跨流水线 import 路径 |
+| R-LAY-02 | `src/agents/*` 专职子 Agent 之间（M9-4 清理前的旧 `pipelines/rihua` 与 `pipelines/chatbi` 同样如此）**互不 import**，只经 `core/` 与 `supervisor/` 协调 | 领域子能力必须保持独立上下文与可替换性 | `grep` 跨子 Agent / 跨流水线 import 路径 |
 | R-LAY-03/09 | 规则正文见 [docs/discipline/panel.md](docs/discipline/panel.md)（前端 `panel/ui` 白名单与 Node 宿主边界），编号不变 | — | — |
 | R-LAY-04 | `mcp/*` 只读数据源，不回写任何外部平台；数据文件与 server 同目录 | 合规与可复现 | 评审 MCP server 的写操作 |
 | R-LAY-05 | `data/` 只放数据集、DuckDB 文件、指标字典 YAML；**运行期产物一律进 `tasks/`** | 数据集要被版本化，运行产物不该进库 | 检查运行后 `data/` 是否出现新文件 |
@@ -274,14 +274,14 @@
 ### M8 — 记忆与上下文系统重构（维护包 MR-1…MR-4）
 > **状态：实现完成，待门禁签字（2026-11-29）**。写时合并 + 残差 BM25 + 删除 `priorFindings`，证据见 [docs/MEM-refactor-delivery.md](docs/MEM-refactor-delivery.md)。
 
-### M9 — 统一 Supervisor-Subagent 架构与纯 Web 化（规划与执行中）
-> **状态：M9-0..M9-4 已签字通过（2026-12-02），待启动 M9-5**。方案与 6 包计划见 [docs/M9-plan.md](docs/M9-plan.md)。
+### M9 — 统一 Supervisor-Subagent 架构与纯 Web 化（已通过）
+> **状态：已通过（2026-12-02，用户授权自主验收）**。M9-0..M9-5 全部执行包签字通过；总门禁证据见 [docs/M9-gate-report.md](docs/M9-gate-report.md)，方案与 6 包计划见 [docs/M9-plan.md](docs/M9-plan.md)。
 - [x] M9-0 治理立项与编码纪律 v4.0 修订完成（含 `docs/M9-plan.md` 与文档零断链）
 - [x] M9-1 进程内 Subagent 委托底座与父子 Trace 完成（`core/` 零业务词）
 - [x] M9-2 三个专职子 Agent 与共享 `src/memory/` 落地（`agents/*` 互不 import）
 - [x] M9-3 `supervisor` 主控编排与全场景确定性 dry-run 通过
 - [x] M9-4 Web 工作台进程内直连、评测切流（A vs S）及 CLI/TUI/双状态机清理完成
-- [ ] M9-5 M9 总门禁全量实测全绿与文档收口（`docs/M9-gate-report.md` 归档）
+- [x] M9-5 M9 总门禁全量实测全绿与文档收口（`docs/M9-gate-report.md` 归档）
 
 ## 13. 破例流程
 
@@ -336,7 +336,7 @@
 | R-CHG-03 | 每个阶段门禁时做一次"纪律 vs 仓库现状"对齐，漂移项按第 13 章登记 | 防止纪律腐化成装饰 | 门禁清单末项是否含对齐动作 |
 | R-CHG-04 | 主册超过 400 行时拆分：共性纪律留主册，评测/面板/记忆分册在 `docs/discipline/` | 单文件超过一屏半即不可读 | `(Get-Content CODING-DISCIPLINE.md).Count` ≤ 400 |
 
-> 变更记录：2026-11-23 / v2.0 完成 M6 与纪律分册拆分；2026-11-28 / v3.3 完成 M7-0…M7-11 Pi SDK 迁移并收口 M7 总门禁（`docs/M7-gate-report.md`）；2026-11-29 / v3.4–v3.5 新增 R-TST-08（`evaluation.md`）与 M8 记忆写时合并（`docs/MEM-refactor-delivery.md`）；2026-12-01 / v4.0 移除 `docs/adr/`（`ef0de3d`），立项 M9 Supervisor-Subagent 与纯 Web 化（`docs/M9-plan.md`），更新布局/节点/面板/评测规则与裁决 #2/#15/#23。
+> 变更记录：2026-11-23 / v2.0 完成 M6 与纪律分册拆分；2026-11-28 / v3.3 完成 M7-0…M7-11 Pi SDK 迁移并收口 M7 总门禁（`docs/M7-gate-report.md`）；2026-11-29 / v3.4–v3.5 新增 R-TST-08（`evaluation.md`）与 M8 记忆写时合并（`docs/MEM-refactor-delivery.md`）；2026-12-01 / v4.0 移除 `docs/adr/`（`ef0de3d`），立项 M9 Supervisor-Subagent 与纯 Web 化（`docs/M9-plan.md`），更新布局/节点/面板/评测规则与裁决 #2/#15/#23；2026-12-02 / v4.1 收口 M9 总门禁（`docs/M9-gate-report.md`），同步纯 Web 命令口径与阶段状态。
 
 ## 16. 简洁纪律（防过度设计与过度防御）
 
@@ -378,13 +378,13 @@
 
 ## 附录 B：命令速查
 
-> 状态：日常门禁维持 `install/typecheck/test/lint`、`dw:build`、`mcp:*` 与 `panel/panel:build`；下表含 `dev/chatbi/ask/usage/tui/memory:list` 为 **M9-4 清理前过渡命令**，M9-4 收口起全面收敛为 `pnpm panel` 纯 Web 唯一入口。
+> 状态：日常门禁维持 `install/typecheck/test/lint`、`dw:build`、`mcp:*`、`panel/panel:build` 与 `eval:*`；M9-4 起任务执行/统计 CLI 与 TUI 已删除，**唯一应用入口是 `pnpm panel`（纯 Web）**。
 
 | 用途 | 命令 | 状态 |
 |---|---|---|
 | 安装/校验/测试 | `pnpm install` / `pnpm typecheck` / `pnpm lint` / `pnpm test [<path>]` | 长期保留（M1-A 起） |
 | 启动 MCP server | `pnpm mcp:rihua-data` / `pnpm mcp:dw` | 长期保留，stdio 只读 |
 | 构建问数数仓 | `pnpm dw:build` | 长期保留（M4，生成 `data/dw/rihua.duckdb`） |
-| 过渡 CLI（M9-4 拟删） | `pnpm dev --topic ...` / `pnpm chatbi --ask ...` / `pnpm ask --input ...` / `pnpm usage` / `pnpm memory:list` / `pnpm tui` | 过渡可用；M9-4 清理后下线 |
+| 启动纯 Web 工作台 | `pnpm panel` → <http://127.0.0.1:4321> | 长期保留（M9-4 起唯一应用入口） |
 
 > 评测命令详见 [docs/discipline/evaluation.md](docs/discipline/evaluation.md)；面板命令详见 [docs/discipline/panel.md](docs/discipline/panel.md)。
