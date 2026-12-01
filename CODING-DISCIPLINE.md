@@ -275,10 +275,10 @@
 > **状态：实现完成，待门禁签字（2026-11-29）**。写时合并 + 残差 BM25 + 删除 `priorFindings`，证据见 [docs/MEM-refactor-delivery.md](docs/MEM-refactor-delivery.md)。
 
 ### M9 — 统一 Supervisor-Subagent 架构与纯 Web 化（规划与执行中）
-> **状态：M9-0 启动（2026-12-01）**。方案与 6 包计划见 [docs/M9-plan.md](docs/M9-plan.md)。
+> **状态：M9-0..M9-2 已签字通过（2026-12-02），待启动 M9-3**。方案与 6 包计划见 [docs/M9-plan.md](docs/M9-plan.md)。
 - [x] M9-0 治理立项与编码纪律 v4.0 修订完成（含 `docs/M9-plan.md` 与文档零断链）
 - [x] M9-1 进程内 Subagent 委托底座与父子 Trace 完成（`core/` 零业务词）
-- [ ] M9-2 三个专职子 Agent 与共享 `src/memory/` 落地（`agents/*` 互不 import）
+- [x] M9-2 三个专职子 Agent 与共享 `src/memory/` 落地（`agents/*` 互不 import）
 - [ ] M9-3 `supervisor` 主控编排与全场景确定性 dry-run 通过
 - [ ] M9-4 Web 工作台进程内直连、评测切流（A vs S）及 CLI/TUI/双状态机清理完成
 - [ ] M9-5 M9 总门禁全量实测全绿与文档收口（`docs/M9-gate-report.md` 归档）
