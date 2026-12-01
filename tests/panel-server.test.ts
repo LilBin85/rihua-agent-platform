@@ -1,4 +1,3 @@
-import { spawn } from 'node:child_process';
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
@@ -8,7 +7,7 @@ import type http from 'node:http';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { Blackboard } from '../src/core/blackboard.js';
 import { acquireTaskRunLockSync } from '../src/core/harness/task-lock.js';
-import { ROUTE_LAYOUT } from '../src/core/routing.js';
+import type { PipelineLayout } from '../src/core/pipeline.js';
 import {
   acquireSessionLockSync,
   appendSessionTurn,
@@ -16,18 +15,36 @@ import {
   readSessionTurns,
   SESSION_TURNS_FILE,
 } from '../src/core/session.js';
-import { NODE_BUDGETS, RIHUA_LAYOUT } from '../src/pipelines/rihua/constants.js';
 import { createPanelServer, startPanelServer } from '../src/panel/server.js';
+import { readMetricUsage } from '../src/panel/workbench.js';
+import { SUPERVISOR_LAYOUT, SUPERVISOR_NODE_BUDGETS } from '../src/supervisor/constants.js';
 import { fakeClock } from './helpers/clock.js';
 
 const BUSINESS_SESSIONS_DIR = '_sessions';
 
-vi.mock('node:child_process', async (importOriginal) => {
-  const actual = await importOriginal<typeof import('node:child_process')>();
-  return { ...actual, spawn: vi.fn(() => ({ pid: 123, on: vi.fn(), unref: vi.fn() })) };
-});
+/** 历史兼容用例使用的最小本地布局（不依赖已废弃的 pipelines/ 与 core/routing）。 */
+const LEGACY_RIHUA_LAYOUT: PipelineLayout = {
+  initialState: 'INIT',
+  terminalStates: ['DONE', 'CLARIFYING', 'FAILED'],
+  taskSubdirs: ['raw', 'analysis', 'design', 'review', 'memory', 'sessions'],
+  nodeWriteDir: {
+    plan: '.',
+    scout: 'raw',
+    analyst: 'analysis',
+    designer: 'design',
+    critic: 'review',
+    memory: 'memory',
+  },
+};
 
-/** 面板后端（M5-5 + 工作台整改）：只读接口、SSE 推帧、路径穿越拒绝、发起任务、数据中台。 */
+const LEGACY_ROUTE_LAYOUT: PipelineLayout = {
+  initialState: 'INIT',
+  terminalStates: ['DONE', 'CLARIFYING', 'FAILED'],
+  taskSubdirs: ['route'],
+  nodeWriteDir: { route: 'route' },
+};
+
+/** 面板后端（M5-5 + M9-4 进程内直连 Supervisor）：只读接口、SSE 推帧、路径穿越拒绝、发起任务、数据中台。 */
 
 describe('panel 后端（M5-5）', () => {
   let rootDir: string;
@@ -41,19 +58,19 @@ describe('panel 后端（M5-5）', () => {
     rootDir = fs.mkdtempSync(path.join(os.tmpdir(), 'rihua-panel-'));
     distDir = path.join(rootDir, 'no-dist');
     settingsFile = path.join(rootDir, 'settings', 'agent-settings.json');
-    blackboard = Blackboard.open(rootDir, 'task-1', RIHUA_LAYOUT, fakeClock());
-    blackboard.initState('task-1', { pipeline: 'rihua' });
-    blackboard.saveBudgets(NODE_BUDGETS);
-    blackboard.writeFile('plan', 'plan.json', '{"topic":"演示"}\n');
+    blackboard = Blackboard.open(rootDir, 'task-1', SUPERVISOR_LAYOUT, fakeClock());
+    blackboard.initState('task-1', { pipeline: 'supervisor' });
+    blackboard.saveBudgets(SUPERVISOR_NODE_BUDGETS);
+    blackboard.writeFile('supervisor', 'final-response.md', '# 演示\n');
     blackboard.appendEvent({
       v: 1,
       ts: new Date(0).toISOString(),
       name: 'state.transition',
       taskId: 'task-1',
       from: 'INIT',
-      to: 'PLANNING',
+      to: 'RUNNING',
       guards: { status: true, budget: true, schema: true, wallclock: true },
-      reason: '开始规划',
+      reason: '开始执行 Supervisor 主控调度',
     });
 
     server = createPanelServer({ rootDir, distDir, pollIntervalMs: 20, settingsFile });
@@ -63,6 +80,7 @@ describe('panel 后端（M5-5）', () => {
   });
 
   afterEach(async () => {
+    vi.unstubAllEnvs();
     // SSE 是长连接：测试结束时若客户端还挂着，server.close() 会一直等到钩子超时。
     // closeAllConnections 主动断开所有连接，是 Node 18+ 处理该场景的标准做法。
     server.closeAllConnections();
@@ -81,19 +99,19 @@ describe('panel 后端（M5-5）', () => {
       usage: { node: string; limit: { tokens: number } | null }[];
     };
     expect(snapshot.state).toBe('INIT');
-    expect(snapshot.pipeline).toBe('rihua');
+    expect(snapshot.pipeline).toBe('supervisor');
     expect(snapshot.events).toHaveLength(1);
-    expect(snapshot.usage.find((item) => item.node === 'plan')?.limit?.tokens).toBe(
-      NODE_BUDGETS.plan.tokens,
+    expect(snapshot.usage.find((item) => item.node === 'supervisor')?.limit?.tokens).toBe(
+      SUPERVISOR_NODE_BUDGETS.supervisor?.tokens,
     );
   });
 
   it('快照携带输入/输出 tokens 与缓存命中率（无数据时为 null）', async () => {
     blackboard.appendLedgerLine({
       ts: new Date(0).toISOString(),
-      node: 'plan',
+      node: 'supervisor',
       type: 'llm',
-      name: 'plan.complete',
+      name: 'supervisor.complete',
       tokens: 1_000,
       costCNY: 0.02,
       latencyMs: 5,
@@ -112,7 +130,7 @@ describe('panel 后端（M5-5）', () => {
   });
 
   it('产物读取与路径穿越拒绝', async () => {
-    const ok = await fetch(`${baseUrl}/api/tasks/task-1/artifact?path=plan.json`);
+    const ok = await fetch(`${baseUrl}/api/tasks/task-1/artifact?path=final-response.md`);
     expect(ok.status).toBe(200);
     expect(await ok.text()).toContain('演示');
 
@@ -121,7 +139,7 @@ describe('panel 后端（M5-5）', () => {
 
     // M7-5：任务内原始 transcript 不作为产物预览（HTTP 400，不是 404/500）
     const transcript = await fetch(
-      `${baseUrl}/api/tasks/task-1/artifact?path=${encodeURIComponent('sessions/scout/r1-x.jsonl')}`,
+      `${baseUrl}/api/tasks/task-1/artifact?path=${encodeURIComponent('sessions/supervisor/r1-x.jsonl')}`,
     );
     expect(transcript.status).toBe(400);
   });
@@ -155,17 +173,17 @@ describe('panel 后端（M5-5）', () => {
 
     const first = decoder.decode((await reader.read()).value);
     expect(first).toContain('"events"');
-    expect(first).toContain('开始规划');
+    expect(first).toContain('开始执行 Supervisor 主控调度');
 
     blackboard.appendEvent({
       v: 1,
       ts: new Date(1).toISOString(),
       name: 'state.transition',
       taskId: 'task-1',
-      from: 'PLANNING',
-      to: 'COLLECTING',
+      from: 'RUNNING',
+      to: 'DONE',
       guards: { status: true, budget: true, schema: true, wallclock: true },
-      reason: '进入采集',
+      reason: '任务完成',
     });
 
     const nextFrame = await Promise.race([
@@ -173,7 +191,7 @@ describe('panel 后端（M5-5）', () => {
       new Promise<string>((resolve) => setTimeout(() => resolve('timeout'), 2_000)),
     ]);
     controller.abort();
-    expect(nextFrame).toContain('进入采集');
+    expect(nextFrame).toContain('任务完成');
   });
 
   it('M7-6 SSE：仅追加 trace.jsonl 时也触发推送新快照帧', async () => {
@@ -189,7 +207,7 @@ describe('panel 后端（M5-5）', () => {
       schemaVersion: 1,
       ts: new Date(2).toISOString(),
       taskId: 'task-1',
-      node: 'scout',
+      node: 'review-scout',
       runId: 'run-sse',
       round: 1,
       kind: 'tool.end',
@@ -213,7 +231,7 @@ describe('panel 后端（M5-5）', () => {
   it('M7-6：GET /api/tasks/:id/sessions 返回安全元数据且不含原文，未知任务 404，/artifact 仍 400', async () => {
     expect((await fetch(`${baseUrl}/api/tasks/missing-task/sessions`)).status).toBe(404);
 
-    const { sessionFile } = blackboard.sessionFileFor('plan', 1, 'run-meta');
+    const { sessionFile } = blackboard.sessionFileFor('supervisor', 1, 'run-meta');
     fs.writeFileSync(
       sessionFile,
       [
@@ -232,7 +250,7 @@ describe('panel 后端（M5-5）', () => {
     expect(body.taskId).toBe('task-1');
     expect(body.sessions).toHaveLength(1);
     expect(body.sessions[0]).toMatchObject({
-      node: 'plan',
+      node: 'supervisor',
       fileName: 'r1-run-meta.jsonl',
       entryCount: 1,
       messageCount: 1,
@@ -241,14 +259,12 @@ describe('panel 后端（M5-5）', () => {
     expect(JSON.stringify(body)).not.toContain('/host/private');
 
     const preview = await fetch(
-      `${baseUrl}/api/tasks/task-1/artifact?path=${encodeURIComponent('sessions/plan/r1-run-meta.jsonl')}`,
+      `${baseUrl}/api/tasks/task-1/artifact?path=${encodeURIComponent('sessions/supervisor/r1-run-meta.jsonl')}`,
     );
     expect(preview.status).toBe(400);
   });
 
   it('SSE：任务目录还没出现时挂起等待，出现后推首帧（不能 404）', async () => {
-    // 真实场景：dispatch 只 spawn 子进程，目录要 1 秒后才出现。
-    // 旧实现此时回 404 → EventSource 永久断开 → 页面"卡住，然后结果一次性砸出来"。
     const lateId = 'late-task-efgh5678';
     const controller = new AbortController();
     const response = await fetch(`${baseUrl}/api/tasks/${encodeURIComponent(lateId)}/stream`, {
@@ -261,7 +277,7 @@ describe('panel 后端（M5-5）', () => {
     const decoder = new TextDecoder();
 
     // 目录出现的时刻到了：建任务并落一个事件
-    const late = Blackboard.open(rootDir, lateId, RIHUA_LAYOUT, fakeClock());
+    const late = Blackboard.open(rootDir, lateId, LEGACY_RIHUA_LAYOUT, fakeClock());
     late.initState(lateId, { pipeline: 'chatbi' });
     late.appendEvent({
       v: 1,
@@ -284,7 +300,7 @@ describe('panel 后端（M5-5）', () => {
         new Promise<null>((resolve) => setTimeout(() => resolve(null), 500)),
       ]);
       if (chunk === null || chunk.done === true) {
-        // 还没到，等一下再读（服务端 1s 轮询）
+        // 还没到，等一下再读（服务端轮询）
         await new Promise((resolve) => setTimeout(resolve, 100));
         continue;
       }
@@ -308,84 +324,154 @@ describe('panel 后端（M5-5）', () => {
     await new Promise<void>((resolve) => other.close(() => resolve()));
   });
 
-  it('发起任务：空输入被拒，合法输入返回 taskId 与子进程 pid', async () => {
-    const empty = await fetch(`${baseUrl}/api/dispatch`, {
+  it('真实端到端：POST /api/dispatch (dryRun=true) 进程内直调 runSupervisorTask 并经 SSE 收到 DONE 快照帧', async () => {
+    const res = await fetch(`${baseUrl}/api/dispatch`, {
       method: 'POST',
       headers: { 'content-type': 'application/json' },
-      body: JSON.stringify({ mode: 'chatbi', input: '   ' }),
+      body: JSON.stringify({ input: '2025年洗衣凝珠销量是多少', dryRun: true }),
     });
-    expect(empty.status).toBe(400);
+    expect(res.status).toBe(200);
+    const dispatched = (await res.json()) as { taskId: string; dryRun: boolean; pid?: unknown };
+    expect(dispatched.dryRun).toBe(true);
+    expect(dispatched.pid).toBeUndefined();
+    expect(dispatched.taskId).toMatch(/-\w{8}$/);
 
-    const dispatch = (await (
-      await fetch(`${baseUrl}/api/dispatch`, {
-        method: 'POST',
-        headers: { 'content-type': 'application/json' },
-        body: JSON.stringify({ mode: 'chatbi', input: '2025年销量是多少', dryRun: true }),
-      })
-    ).json()) as { taskId: string; mode: string; dryRun: boolean; pid: number };
-    expect(dispatch.pid).toBe(123);
-    expect(dispatch.mode).toBe('chatbi');
-    expect(dispatch.dryRun).toBe(true);
-    expect(dispatch.taskId).toMatch(/-\w{8}$/);
-  });
+    const controller = new AbortController();
+    const sse = await fetch(`${baseUrl}/api/tasks/${encodeURIComponent(dispatched.taskId)}/stream`, {
+      signal: controller.signal,
+    });
+    expect(sse.status).toBe(200);
+    const reader = sse.body!.getReader();
+    const decoder = new TextDecoder();
 
-  it('发起任务：不传 mode 时走统一入口（auto），前端据此不要求先选类型', async () => {
-    const dispatch = (await (
-      await fetch(`${baseUrl}/api/dispatch`, {
-        method: 'POST',
-        headers: { 'content-type': 'application/json' },
-        body: JSON.stringify({ input: '2025年各品类销量是多少', dryRun: true }),
-      })
-    ).json()) as { mode: string; taskId: string };
-    expect(dispatch.mode).toBe('auto');
-    expect(dispatch.taskId).toMatch(/-\w{8}$/);
-  });
-
-  it('同一会话重复发送同一句话，每轮使用独立任务 ID，默认真实模式', async () => {
-    const sessionId = 'test-conversation';
-    const send = async () => (await (await fetch(`${baseUrl}/api/dispatch`, {
-      method: 'POST',
-      headers: { 'content-type': 'application/json' },
-      body: JSON.stringify({ input: '帮我看看这个', sessionId }),
-    })).json()) as { taskId: string; sessionId: string; dryRun: boolean };
-
-    const first = await send();
-    const second = await send();
-    expect(first).toMatchObject({ sessionId, dryRun: false });
-    expect(second.taskId).not.toBe(first.taskId);
-    const args = vi.mocked(spawn).mock.lastCall?.[1];
-    expect(args).toEqual(expect.arrayContaining(['--task-id', second.taskId, '--session', sessionId]));
-    expect(args).not.toContain('--dry-run');
-  });
-
-  it('发起任务：同一会话持锁时拒绝派发（409）且不 spawn，释放后恢复', async () => {
-    const sessionId = 'dispatch-busy';
-    const spawnCalls = vi.mocked(spawn).mock.calls.length;
-    const scope = acquireSessionLockSync(rootDir, sessionId);
-    try {
-      const busy = await fetch(`${baseUrl}/api/dispatch`, {
-        method: 'POST',
-        headers: { 'content-type': 'application/json' },
-        body: JSON.stringify({ input: '同一会话并发追问', sessionId, dryRun: true }),
-      });
-      expect(busy.status).toBe(409);
-      expect(((await busy.json()) as { error: string }).error).toContain('会话正忙');
-      expect(vi.mocked(spawn).mock.calls.length).toBe(spawnCalls);
-    } finally {
-      scope.lock.release();
+    let buffer = '';
+    let doneSnapshot: { state: string; pipeline: string | null } | null = null;
+    const deadline = Date.now() + 20_000;
+    while (Date.now() < deadline && doneSnapshot === null) {
+      const chunk = await Promise.race([
+        reader.read(),
+        new Promise<null>((resolve) => setTimeout(() => resolve(null), 1_000)),
+      ]);
+      if (chunk === null) continue;
+      if (chunk.done) break;
+      buffer += decoder.decode(chunk.value, { stream: true });
+      const frames = buffer.split('\n\n');
+      buffer = frames.pop() ?? '';
+      for (const frame of frames) {
+        for (const line of frame.split('\n')) {
+          if (!line.startsWith('data:')) continue;
+          try {
+            const parsed = JSON.parse(line.slice(5).trim()) as {
+              state: string;
+              pipeline: string | null;
+            };
+            if (parsed.state === 'DONE' || parsed.state === 'FAILED') {
+              doneSnapshot = parsed;
+            }
+          } catch {
+            // 忽略半行或非 JSON 数据
+          }
+        }
+      }
     }
 
-    const ok = (await (await fetch(`${baseUrl}/api/dispatch`, {
+    await reader.cancel().catch(() => {});
+    controller.abort();
+
+    expect(doneSnapshot).not.toBeNull();
+    expect(doneSnapshot?.state).toBe('DONE');
+    expect(doneSnapshot?.pipeline).toBe('supervisor');
+
+    const finalDoc = await fetch(
+      `${baseUrl}/api/tasks/${encodeURIComponent(dispatched.taskId)}/artifact?path=${encodeURIComponent('final-response.md')}`,
+    );
+    expect(finalDoc.status).toBe(200);
+    expect(await finalDoc.text()).toContain('洗衣凝珠');
+  }, 30_000);
+
+  it('真实模式缺少智谱密钥时 /api/dispatch 同步返回 400（不让前端空等 SSE）', async () => {
+    vi.stubEnv('ZHIPU_API_KEY', '');
+    vi.stubEnv('ZHIPU_BASE_URL', '');
+    const res = await fetch(`${baseUrl}/api/dispatch`, {
       method: 'POST',
       headers: { 'content-type': 'application/json' },
-      body: JSON.stringify({ input: '同一会话并发追问', sessionId, dryRun: true }),
-    })).json()) as { taskId: string; sessionId: string };
-    expect(ok.sessionId).toBe(sessionId);
-    expect(ok.taskId).toMatch(/-\w{8}$/);
+      body: JSON.stringify({ input: '2025年洗衣凝珠卖了多少钱' }),
+    });
+    expect(res.status).toBe(400);
+    const body = (await res.json()) as { error: string };
+    expect(body.error).toContain('ZHIPU_API_KEY');
+  });
+
+  it('发起任务：空输入被拒、同一会话持锁 409 拒绝派发、同一会话每轮独立 taskId', async () => {
+    let seq = 0;
+    const dispatchSpy = vi.fn((request: { sessionId?: string }) => {
+      seq += 1;
+      return { taskId: `${request.sessionId ?? 'single'}-${seq}-abcd1234` };
+    });
+    const injectedServer = createPanelServer({
+      rootDir,
+      distDir,
+      pollIntervalMs: 20,
+      settingsFile,
+      dispatchTask: dispatchSpy,
+    });
+    await new Promise<void>((resolve) => injectedServer.listen(0, '127.0.0.1', resolve));
+    const injectedUrl = `http://127.0.0.1:${(injectedServer.address() as AddressInfo).port}`;
+
+    try {
+      const empty = await fetch(`${injectedUrl}/api/dispatch`, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ input: '   ' }),
+      });
+      expect(empty.status).toBe(400);
+
+      const sessionId = 'dispatch-busy';
+      const scope = acquireSessionLockSync(rootDir, sessionId);
+      try {
+        const busy = await fetch(`${injectedUrl}/api/dispatch`, {
+          method: 'POST',
+          headers: { 'content-type': 'application/json' },
+          body: JSON.stringify({ input: '同一会话并发追问', sessionId, dryRun: true }),
+        });
+        expect(busy.status).toBe(409);
+        expect(((await busy.json()) as { error: string }).error).toContain('会话正忙');
+        expect(dispatchSpy).not.toHaveBeenCalled();
+      } finally {
+        scope.lock.release();
+      }
+
+      const send = async (dryRun?: boolean) =>
+        (await (
+          await fetch(`${injectedUrl}/api/dispatch`, {
+            method: 'POST',
+            headers: { 'content-type': 'application/json' },
+            body: JSON.stringify({
+              input: '帮我看看这个',
+              sessionId,
+              ...(dryRun === undefined ? {} : { dryRun }),
+            }),
+          })
+        ).json()) as { taskId: string; sessionId: string; dryRun: boolean };
+
+      const first = await send();
+      const second = await send(true);
+      expect(first).toMatchObject({ sessionId, dryRun: false });
+      expect(second).toMatchObject({ sessionId, dryRun: true });
+      expect(second.taskId).not.toBe(first.taskId);
+      expect(dispatchSpy).toHaveBeenCalledTimes(2);
+      expect(dispatchSpy).toHaveBeenLastCalledWith(
+        { mode: 'auto', input: '帮我看看这个', dryRun: true, sessionId },
+        { tasksDir: rootDir, settingsFile },
+      );
+    } finally {
+      injectedServer.closeAllConnections();
+      await new Promise<void>((resolve) => injectedServer.close(() => resolve()));
+    }
   });
 
   it('会话任务沿用会话 ID，旧任务获得稳定的独立对话 ID', async () => {
-    const later = Blackboard.open(rootDir, 'task-2', RIHUA_LAYOUT, fakeClock());
+    const later = Blackboard.open(rootDir, 'task-2', LEGACY_RIHUA_LAYOUT, fakeClock());
     later.initState('task-2', { pipeline: 'rihua', sessionId: 'conversation-1' });
     // M7-5：只有会话 store 仍存在的任务才归到该会话，先造出真实 store。
     appendSessionTurn(rootDir, {
@@ -407,7 +493,7 @@ describe('panel 后端（M5-5）', () => {
 
   it('意图确认任务（pipeline=route）出现在列表里，面板可点选项', async () => {
     const routeClock = fakeClock();
-    const route = Blackboard.open(rootDir, 'route-task-1', ROUTE_LAYOUT, routeClock);
+    const route = Blackboard.open(rootDir, 'route-task-1', LEGACY_ROUTE_LAYOUT, routeClock);
     route.initState('route-task-1', { pipeline: 'route', input: '帮我看看这个' });
     route.saveState({ ...route.loadState()!, state: 'CLARIFYING' });
     route.writeJson('route', 'decision.json', {
@@ -584,11 +670,62 @@ describe('panel 后端（M5-5）', () => {
     }
   });
 
+  it('readMetricUsage 优先读取 M9 data/queries.json 并保留历史 answer/result.json 兼容', () => {
+    const usageRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'rihua-usage-'));
+    try {
+      const m9Dir = path.join(usageRoot, 'sup-task-1', 'data');
+      fs.mkdirSync(m9Dir, { recursive: true });
+      fs.writeFileSync(
+        path.join(m9Dir, 'queries.json'),
+        JSON.stringify({
+          v: 1,
+          queries: [
+            { evidence: { metric: { name: 'gmv' } } },
+            { evidence: { metric: { name: 'negative_review_rate' } } },
+          ],
+        }),
+        'utf8',
+      );
+
+      const legacyDir = path.join(usageRoot, 'chatbi-task-1', 'answer');
+      fs.mkdirSync(legacyDir, { recursive: true });
+      fs.writeFileSync(path.join(legacyDir, 'result.json'), JSON.stringify({ metric: 'units_sold' }), 'utf8');
+
+      const bothTask = path.join(usageRoot, 'both-task-1');
+      fs.mkdirSync(path.join(bothTask, 'data'), { recursive: true });
+      fs.mkdirSync(path.join(bothTask, 'answer'), { recursive: true });
+      fs.writeFileSync(
+        path.join(bothTask, 'data', 'queries.json'),
+        JSON.stringify({ v: 1, queries: [{ evidence: { metric: { name: 'gmv' } } }] }),
+        'utf8',
+      );
+      fs.writeFileSync(
+        path.join(bothTask, 'answer', 'result.json'),
+        JSON.stringify({ metric: 'rating_avg' }),
+        'utf8',
+      );
+
+      const usage = readMetricUsage(usageRoot);
+      expect(usage.totalAnswers).toBe(4);
+      expect(usage.byMetric[0]).toEqual({ name: 'gmv', count: 2 });
+      expect(usage.byMetric).toHaveLength(3);
+      expect(usage.byMetric).toEqual(
+        expect.arrayContaining([
+          { name: 'gmv', count: 2 },
+          { name: 'negative_review_rate', count: 1 },
+          { name: 'units_sold', count: 1 },
+        ]),
+      );
+    } finally {
+      fs.rmSync(usageRoot, { recursive: true, force: true });
+    }
+  });
+
   it('删除整段对话：彻底清理会话存储以及全部任务目录与产物', async () => {
     const sessionId = 'conversation-delete';
     const ids = ['turn-1', 'turn-2'];
     for (const taskId of ids) {
-      const task = Blackboard.open(rootDir, taskId, RIHUA_LAYOUT, fakeClock());
+      const task = Blackboard.open(rootDir, taskId, LEGACY_RIHUA_LAYOUT, fakeClock());
       const state = task.initState(taskId, { pipeline: 'rihua', sessionId });
       task.saveState({ ...state, state: 'DONE' });
       fs.mkdirSync(path.join(rootDir, taskId, 'answer'), { recursive: true });
@@ -599,7 +736,7 @@ describe('panel 后端（M5-5）', () => {
       appendSessionTurn(rootDir, { taskId, sessionId, pipeline: 'rihua', input: taskId, summary: '已完成' });
     }
     // 另一段对话（任务 + store）必须不受影响
-    const other = Blackboard.open(rootDir, 'other-task', RIHUA_LAYOUT, fakeClock());
+    const other = Blackboard.open(rootDir, 'other-task', LEGACY_RIHUA_LAYOUT, fakeClock());
     other.saveState({
       ...other.initState('other-task', { pipeline: 'rihua', sessionId: 'conversation-keep' }),
       state: 'DONE',
@@ -638,7 +775,7 @@ describe('panel 后端（M5-5）', () => {
   it('对话中还有未结束的任务时，不删除任何一轮', async () => {
     const sessionId = 'conversation-running';
     for (const [taskId, state] of [['completed', 'DONE'], ['running', 'PLANNING']] as const) {
-      const task = Blackboard.open(rootDir, taskId, RIHUA_LAYOUT, fakeClock());
+      const task = Blackboard.open(rootDir, taskId, LEGACY_RIHUA_LAYOUT, fakeClock());
       task.saveState({ ...task.initState(taskId, { pipeline: 'rihua', sessionId }), state });
     }
     // M7-5：分组以 store 是否存在为准，先造出 store 才能命中该对话。
@@ -658,7 +795,7 @@ describe('panel 后端（M5-5）', () => {
 
   it('会话正忙时拒绝删除（409），锁释放后可删', async () => {
     const sessionId = 'conversation-locked';
-    const task = Blackboard.open(rootDir, 'locked-task', RIHUA_LAYOUT, fakeClock());
+    const task = Blackboard.open(rootDir, 'locked-task', LEGACY_RIHUA_LAYOUT, fakeClock());
     task.saveState({ ...task.initState('locked-task', { pipeline: 'rihua', sessionId }), state: 'DONE' });
     appendSessionTurn(rootDir, {
       taskId: 'locked-task',
@@ -689,7 +826,7 @@ describe('panel 后端（M5-5）', () => {
   it('任一任务持 .run.lock 时原子拒绝删除（409），释放后整段连带产物删除', async () => {
     const sessionId = 'conversation-run-locked';
     for (const taskId of ['run-free', 'run-busy']) {
-      const task = Blackboard.open(rootDir, taskId, RIHUA_LAYOUT, fakeClock());
+      const task = Blackboard.open(rootDir, taskId, LEGACY_RIHUA_LAYOUT, fakeClock());
       task.saveState({ ...task.initState(taskId, { pipeline: 'rihua', sessionId }), state: 'DONE' });
       appendSessionTurn(rootDir, { taskId, sessionId, pipeline: 'rihua', input: taskId, summary: '已完成' });
     }
@@ -712,7 +849,7 @@ describe('panel 后端（M5-5）', () => {
 
   it('store 已不存在的任务回退为 legacy 单任务会话：删除连带清除整个任务目录', async () => {
     const taskId = 'orphan-task';
-    const task = Blackboard.open(rootDir, taskId, RIHUA_LAYOUT, fakeClock());
+    const task = Blackboard.open(rootDir, taskId, LEGACY_RIHUA_LAYOUT, fakeClock());
     task.saveState({
       ...task.initState(taskId, { pipeline: 'rihua', sessionId: 'gone-session' }),
       state: 'DONE',
@@ -881,7 +1018,7 @@ describe('panel 后端（M5-5）', () => {
     // 1. 纯 turns.jsonl + 懒迁移双文件分别连带任务目录彻底删除
     for (const [sessionId, migrate] of [['pure-legacy', false], ['migrated-both', true]] as const) {
       const taskId = `t-${sessionId}`;
-      const task = Blackboard.open(rootDir, taskId, RIHUA_LAYOUT, fakeClock());
+      const task = Blackboard.open(rootDir, taskId, LEGACY_RIHUA_LAYOUT, fakeClock());
       task.saveState({ ...task.initState(taskId, { pipeline: 'rihua', sessionId }), state: 'DONE' });
       fs.mkdirSync(path.join(rootDir, taskId, 'answer'), { recursive: true });
       fs.writeFileSync(path.join(rootDir, taskId, 'answer', 'result.json'), '{"ok":true}\n', 'utf8');
@@ -907,7 +1044,7 @@ describe('panel 后端（M5-5）', () => {
 
     // 2. conversation.jsonl 损坏时预检拦截返 500 且零删除
     const brokenSession = 'broken-conv-session';
-    const brokenTask = Blackboard.open(rootDir, 't-broken-conv', RIHUA_LAYOUT, fakeClock());
+    const brokenTask = Blackboard.open(rootDir, 't-broken-conv', LEGACY_RIHUA_LAYOUT, fakeClock());
     brokenTask.saveState({ ...brokenTask.initState('t-broken-conv', { pipeline: 'rihua', sessionId: brokenSession }), state: 'DONE' });
     const { sessionFile } = brokenTask.sessionFileFor('scout', 1, 'r1');
     fs.writeFileSync(sessionFile, '{"role":"user"}\n', 'utf8');

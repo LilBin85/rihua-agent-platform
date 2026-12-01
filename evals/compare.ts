@@ -1,22 +1,28 @@
 import fs from 'node:fs';
 import path from 'node:path';
-import { createDryRunProvider, createZhipuProvider, loadZhipuConfig, ProviderNotConfiguredError } from '../src/pipelines/rihua/models.js';
+import { createZhipuProvider, loadZhipuConfig, ProviderNotConfiguredError } from '../src/core/llm-provider.js';
+import type { TaskState } from '../src/core/types.js';
+import { createSupervisorDryRunProvider } from '../src/supervisor/dry-run.js';
+import type { SupervisorRunResult } from '../src/supervisor/types.js';
 import { runTierA } from './runners/tier-a.js';
-import { runTierC } from './runners/tier-c.js';
-import { EVAL_CONFIG, evalTaskId, readTierArtifact, type TierArtifact } from './runners/harness.js';
+import { runTierS, TIER_S_MEMORY_PIPELINE } from './runners/tier-s.js';
+import {
+  EVAL_CONFIG,
+  evalTaskId,
+  readTierArtifact,
+  tierRow,
+  type TierArtifact,
+  type TierRow,
+} from './runners/harness.js';
 import { assertEvalTargetsAvailable, resolveEvalIsolation } from './isolation.js';
 import { isTransientFailureText, runEvalAttempts } from './runners/retry.js';
 import {
-  checkFeatureRules,
-  checkPrdSections,
-  coverageOfInsights,
   matchGolden,
-  summarizeLedger,
   type GoldenItem,
 } from './score.js';
 
 /**
- * 三档评测入口（架构 §10）：A 单 agent / B 纯 workflow / C 混合。
+ * 两档评测入口（M9-4 起升级为 A 单 agent 基线 vs S Supervisor-Subagent）。
  * 固定命题 + 固定数据集 + 固定种子（evals/config.json，R-TST-06）。
  * 用法：EVAL_RUN_ID=<id> pnpm eval:compare <--dry-run|--real> [--run-id <id>] [--score-only]
  */
@@ -28,45 +34,6 @@ function loadLocalEnv(): void {
 
 function goldenFile(): { topic: string; items: GoldenItem[] } {
   return JSON.parse(fs.readFileSync(new URL('./golden/golden-insights.json', import.meta.url), 'utf8'));
-}
-
-interface TierRow {
-  tier: string;
-  state: string;
-  insights: number;
-  coverage: number;
-  checklist: string;
-  tokens: number;
-  costCNY: number;
-  llmCalls: number;
-  toolCalls: number;
-  wallclockMs: number;
-  gaps: number;
-}
-
-function tierRow(artifact: TierArtifact): TierRow {
-  const validSourceIds = new Set(artifact.reviews.map((r) => r.sourceId));
-  const coverage = coverageOfInsights(artifact.insights, validSourceIds);
-  const checklist = [
-    ...(artifact.prdMd === null ? [] : checkPrdSections(artifact.prdMd)),
-    ...(artifact.features === null ? [] : checkFeatureRules(artifact.features)),
-  ];
-  const passed = checklist.filter((c) => c.pass).length;
-  const ledger = summarizeLedger(artifact.ledger);
-  const failedChecks = checklist.filter((c) => !c.pass).map((c) => c.id);
-  return {
-    tier: artifact.tier,
-    state: artifact.stateName,
-    insights: artifact.insights.length,
-    coverage: coverage.total === 0 ? 0 : coverage.ratio,
-    checklist: `${passed}/${checklist.length}${failedChecks.length > 0 ? `（未过：${failedChecks.join(',')}）` : ''}`,
-    tokens: ledger.tokens,
-    costCNY: ledger.costCNY,
-    llmCalls: ledger.llmCalls,
-    toolCalls: ledger.toolCalls,
-    wallclockMs: artifact.wallclockMs,
-    gaps: (artifact.prdMd === null ? 1 : 0) + (artifact.insights.length === 0 ? 1 : 0),
-  };
 }
 
 function renderTable(rows: readonly TierRow[]): string {
@@ -102,7 +69,7 @@ function renderGoldenSheet(
 }
 
 /**
- * 洞察并排对比（人工评分用）：三档产出的洞察原文横向摆开，
+ * 洞察并排对比（人工评分用）：两档产出的洞察原文横向摆开，
  * 只需对每档整体的洞察质量打一个 1-5 分，不必逐条对照。
  */
 function renderInsightsSideBySide(
@@ -110,14 +77,14 @@ function renderInsightsSideBySide(
   artifacts: readonly TierArtifact[],
 ): string {
   const lines = [
-    '# 三档洞察并排对比（人工评分用）',
+    '# 两档洞察并排对比（人工评分用）',
     '',
     `命题：${golden.topic}`,
     '',
     '## 怎么用（3 分钟）',
     '',
     '1. 先扫一眼下面「参考要点」20 条——这是数据集里真实存在的痛点，理想产出应当覆盖其中多数。',
-    '2. 再读「三档产出」三段洞察。',
+    '2. 再读「两档产出」两段洞察。',
     '3. 最后给每档整体打一个 1-5 分，填在文末表格里。',
     '',
     '评分参考（不强制）：',
@@ -133,7 +100,7 @@ function renderInsightsSideBySide(
   for (const item of golden.items) {
     lines.push(`- **${item.id} ${item.theme}**：${item.statement}`);
   }
-  lines.push('', '## 三档产出', '');
+  lines.push('', '## 两档产出', '');
   for (const artifact of artifacts) {
     lines.push(`### ${artifact.tier} 档（${artifact.insights.length} 条）`, '');
     if (artifact.insights.length === 0) {
@@ -171,10 +138,10 @@ async function main(): Promise<void> {
     {
       taskDirs: [
         path.join(isolation.tasksRoot, evalTaskId('A')),
-        path.join(isolation.tasksRoot, evalTaskId('C')),
+        path.join(isolation.tasksRoot, evalTaskId('S')),
         path.join(isolation.tasksRoot, evalTaskId('A', 2)),
-        path.join(isolation.tasksRoot, evalTaskId('C', 2)),
-        path.join(isolation.memoryStoreRoot, '_memory', 'rihua-eval-c'),
+        path.join(isolation.tasksRoot, evalTaskId('S', 2)),
+        path.join(isolation.memoryStoreRoot, '_memory', TIER_S_MEMORY_PIPELINE),
       ],
       reportFiles: [reportPath, sheetPath, sideBySidePath],
     },
@@ -183,27 +150,27 @@ async function main(): Promise<void> {
 
   if (!dryRun) loadLocalEnv();
   const provider = dryRun
-    ? createDryRunProvider()
+    ? createSupervisorDryRunProvider()
     : createZhipuProvider(loadZhipuConfig(process.env));
 
   fs.mkdirSync(isolation.tasksRoot, { recursive: true });
   fs.mkdirSync(isolation.resultsDir, { recursive: true });
 
   process.stdout.write(
-    `[eval] 评测开始（A 单 agent / C 混合，runId=${isolation.runId}，seed=${EVAL_CONFIG.seed}，${suffix}${scoreOnly ? '，仅重新打分' : ''}）\n`,
+    `[eval] 评测开始（A 单 agent / S Supervisor-Subagent，runId=${isolation.runId}，seed=${EVAL_CONFIG.seed}，${suffix}${scoreOnly ? '，仅重新打分' : ''}）\n`,
   );
   const retryNotes: string[] = [];
   if (!scoreOnly) {
-    // A/C 互不依赖（独立任务目录与记忆 pipeline），并行跑压 wallclock；
+    // A/S 互不依赖（独立任务目录与记忆 pipeline），并行跑压 wallclock；
     // 每次尝试用新的任务目录（终态任务不可原地重跑），重试只针对瞬态失败。
-    const attemptTier = async (tier: 'A' | 'C'): Promise<void> => {
-      await runEvalAttempts(
+    const attemptTier = async (tier: 'A' | 'S'): Promise<void> => {
+      await runEvalAttempts<TaskState | SupervisorRunResult>(
         `${tier} 档`,
-        (attempt) => {
+        async (attempt) => {
           const taskId = evalTaskId(tier, attempt);
           return tier === 'A'
-            ? runTierA(provider, dryRun, isolation.tasksRoot, { taskId })
-            : runTierC(provider, {
+            ? await runTierA(provider, dryRun, isolation.tasksRoot, { taskId })
+            : await runTierS(provider, dryRun, {
                 tasksRoot: isolation.tasksRoot,
                 memoryStoreRoot: isolation.memoryStoreRoot,
                 taskId,
@@ -217,16 +184,16 @@ async function main(): Promise<void> {
         },
       );
     };
-    await Promise.all([attemptTier('A'), attemptTier('C')]);
-    const cState = readTierArtifact('C', isolation.tasksRoot).stateName;
-    process.stdout.write(`[eval] C=${cState}\n`);
+    await Promise.all([attemptTier('A'), attemptTier('S')]);
+    const sState = readTierArtifact('S', isolation.tasksRoot).stateName;
+    process.stdout.write(`[eval] S=${sState}\n`);
   }
 
-  const artifacts = [readTierArtifact('A', isolation.tasksRoot), readTierArtifact('C', isolation.tasksRoot)];
+  const artifacts = [readTierArtifact('A', isolation.tasksRoot), readTierArtifact('S', isolation.tasksRoot)];
   const rows = artifacts.map(tierRow);
 
   const report = [
-    `# 三档评测汇总（${suffix}，runId=${isolation.runId}，seed=${EVAL_CONFIG.seed}）`,
+    `# 两档评测汇总（${suffix}，runId=${isolation.runId}，seed=${EVAL_CONFIG.seed}）`,
     '',
     `命题：${EVAL_CONFIG.topic}`,
     '',

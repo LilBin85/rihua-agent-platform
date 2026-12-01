@@ -1,10 +1,10 @@
-import { NODE_BUDGETS, RIHUA_LAYOUT } from '../src/pipelines/rihua/constants.js';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { Blackboard } from '../src/core/blackboard.js';
-import { GLOBAL_BUDGET, TASK_LOCK_FILE } from '../src/core/constants.js';
+import { GLOBAL_BUDGET, MINUTE_MS, TASK_LOCK_FILE } from '../src/core/constants.js';
+import type { NodeBudgets, PipelineLayout } from '../src/core/pipeline.js';
 import {
   TaskLockError,
   acquireTaskLockSync,
@@ -18,6 +18,18 @@ import {
 } from '../src/core/ledger.js';
 import { fakeClock } from './helpers/clock.js';
 
+const TEST_LAYOUT: PipelineLayout = {
+  taskSubdirs: ['raw', 'sessions'],
+  nodeWriteDir: { plan: '.', scout: 'raw' },
+  initialState: 'INIT',
+  terminalStates: ['DONE', 'FAILED'],
+};
+
+const NODE_BUDGETS = {
+  plan: { tokens: 60_000, toolCalls: 1, llmCalls: 3, wallclockMs: 2 * MINUTE_MS },
+  scout: { tokens: 300_000, toolCalls: 50, llmCalls: 20, wallclockMs: 6 * MINUTE_MS },
+} satisfies NodeBudgets;
+
 /** 几乎不可能存在的 pid：用来模拟「已崩溃的进程」，而不真的结束当前进程。 */
 const DEAD_PID = 0x7ffffff;
 
@@ -28,7 +40,7 @@ describe('ledger 预扣式核算（R-BUD-03）', () => {
 
   beforeEach(() => {
     rootDir = fs.mkdtempSync(path.join(os.tmpdir(), 'rihua-ledger-'));
-    blackboard = Blackboard.open(rootDir, 'task-1', RIHUA_LAYOUT, fakeClock());
+    blackboard = Blackboard.open(rootDir, 'task-1', TEST_LAYOUT, fakeClock());
     ledger = new Ledger(blackboard, fakeClock(), NODE_BUDGETS);
   });
 
@@ -162,7 +174,7 @@ describe('M7-1 请求预扣日志、四态流转、三点崩溃恢复与分栏�
 
   beforeEach(() => {
     rootDir = fs.mkdtempSync(path.join(os.tmpdir(), 'rihua-ledger-m7-'));
-    blackboard = Blackboard.open(rootDir, 'task-m7', RIHUA_LAYOUT, fakeClock());
+    blackboard = Blackboard.open(rootDir, 'task-m7', TEST_LAYOUT, fakeClock());
     blackboard.initState('task-m7', { pipeline: 'rihua' });
     ledger = new Ledger(blackboard, fakeClock(), NODE_BUDGETS);
   });

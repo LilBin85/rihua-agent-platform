@@ -1,17 +1,44 @@
-import { NODE_BUDGETS, RIHUA_LAYOUT } from '../src/pipelines/rihua/constants.js';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { Blackboard, type Clock } from '../src/core/blackboard.js';
+import { MINUTE_MS } from '../src/core/constants.js';
 import { Ledger } from '../src/core/ledger.js';
-import type { PipelineLayout } from '../src/core/pipeline.js';
+import type { NodeBudgets, PipelineLayout } from '../src/core/pipeline.js';
 import { memoryIdOf, MemoryStore } from '../src/memory/store.js';
 import { createMemoryWriter } from '../src/memory/writer.js';
-import { INSIGHTS_FILE, REVIEWS_FILE } from '../src/pipelines/rihua/constants.js';
 import type { MemoryEntry } from '../src/memory/types.js';
 import { fakeClock } from './helpers/clock.js';
 import { createScriptedProvider, type ScriptedProvider } from './helpers/fake-llm-provider.js';
+
+const REVIEWS_FILE = 'reviews.jsonl';
+const INSIGHTS_FILE = 'insights.md';
+
+const LEGACY_LAYOUT: PipelineLayout = {
+  taskSubdirs: ['raw', 'analysis', 'design', 'review', 'memory'],
+  nodeWriteDir: {
+    plan: '.',
+    scout: 'raw',
+    analyst: 'analysis',
+    designer: 'design',
+    critic: 'review',
+    finalize: '.',
+    memory: 'memory',
+  },
+  initialState: 'INIT',
+  terminalStates: ['DONE', 'FAILED'],
+};
+
+const NODE_BUDGETS = {
+  plan: { tokens: 60_000, toolCalls: 1, llmCalls: 3, wallclockMs: 2 * MINUTE_MS },
+  scout: { tokens: 300_000, toolCalls: 50, llmCalls: 20, wallclockMs: 6 * MINUTE_MS },
+  analyst: { tokens: 100_000, toolCalls: 10, llmCalls: 3, wallclockMs: 3 * MINUTE_MS },
+  designer: { tokens: 150_000, toolCalls: 5, llmCalls: 6, wallclockMs: 4 * MINUTE_MS },
+  critic: { tokens: 80_000, toolCalls: 5, llmCalls: 4, wallclockMs: 3 * MINUTE_MS },
+  finalize: { tokens: 0, toolCalls: 0, llmCalls: 0, wallclockMs: MINUTE_MS },
+  memory: { tokens: 20_000, toolCalls: 1, llmCalls: 2, wallclockMs: MINUTE_MS },
+} satisfies NodeBudgets;
 
 const TASK = 'task-mem';
 
@@ -40,7 +67,7 @@ describe('MemoryWriter（M2.5-3 / 架构 §8.3 写入路径）', () => {
   beforeEach(() => {
     rootDir = fs.mkdtempSync(path.join(os.tmpdir(), 'rihua-mem-writer-'));
     clock = fakeClock();
-    board = Blackboard.open(rootDir, TASK, RIHUA_LAYOUT, clock);
+    board = Blackboard.open(rootDir, TASK, LEGACY_LAYOUT, clock);
     board.initState(TASK);
     ledger = new Ledger(board, clock, NODE_BUDGETS);
     store = new MemoryStore(rootDir, 'rihua');

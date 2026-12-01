@@ -2,7 +2,11 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { parse } from 'yaml';
 import { describe, expect, it } from 'vitest';
-import { RIHUA_CATEGORIES, canonicalCategory } from '../src/pipelines/rihua/clarify.js';
+import {
+  RIHUA_CATEGORIES,
+  canonicalCategory,
+  detectCategory,
+} from '../src/memory/constants.js';
 
 /**
  * 品类名口径守卫（M7-12）。
@@ -41,5 +45,12 @@ describe('rihua 品类名与数仓 canonical 值对齐', () => {
 
   it('未知品类原样透传（不猜）', () => {
     expect(canonicalCategory('洗衣粉')).toBe('洗衣粉');
+  });
+
+  it('detectCategory 按全称与口语别名识别品类，未命中返回 null', () => {
+    expect(detectCategory('洗衣凝珠在年轻家庭的机会')).toBe('洗衣凝珠');
+    expect(detectCategory('凝珠外膜溶解太慢')).toBe('洗衣凝珠');
+    expect(detectCategory('柔顺剂留香评价')).toBe('衣物柔顺剂');
+    expect(detectCategory('洗发水防脱调研')).toBeNull();
   });
 });

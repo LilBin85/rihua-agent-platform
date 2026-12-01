@@ -7,8 +7,8 @@ import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { Blackboard } from '../src/core/blackboard.js';
 import { acquireTaskRunLockSync } from '../src/core/harness/task-lock.js';
 import { ArtifactPathError, readArtifact, readTaskSnapshot } from '../src/core/inspect.js';
-import { NODE_BUDGETS, RIHUA_LAYOUT } from '../src/pipelines/rihua/constants.js';
 import { createPanelServer } from '../src/panel/server.js';
+import { SUPERVISOR_LAYOUT, SUPERVISOR_NODE_BUDGETS } from '../src/supervisor/constants.js';
 import { fakeClock } from './helpers/clock.js';
 
 /**
@@ -34,10 +34,10 @@ describe('panel 入参守卫（M7-12）', () => {
     // 任务目录的上一级放一个"机密"文件：任何越界读取都会把它读出来。
     fs.writeFileSync(path.join(outsideDir, 'secret.txt'), SECRET, 'utf8');
 
-    const blackboard = Blackboard.open(rootDir, 'task-1', RIHUA_LAYOUT, fakeClock());
-    blackboard.initState('task-1', { pipeline: 'rihua' });
-    blackboard.saveBudgets(NODE_BUDGETS);
-    blackboard.writeFile('plan', 'plan.json', '{"topic":"演示"}\n');
+    const blackboard = Blackboard.open(rootDir, 'task-1', SUPERVISOR_LAYOUT, fakeClock());
+    blackboard.initState('task-1', { pipeline: 'supervisor' });
+    blackboard.saveBudgets(SUPERVISOR_NODE_BUDGETS);
+    blackboard.writeFile('supervisor', 'final-response.md', '# 演示\n');
 
     server = createPanelServer({
       rootDir,

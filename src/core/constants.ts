@@ -1,7 +1,7 @@
 /**
  * 平台常量集中一处（R-TYP-04）：逻辑里不出现裸数字。
- * M4-1：节点预算表 / 节点写区 / 任务子目录属于各流水线的布局，已移至
- * `pipelines/<pipeline>/constants.ts`，由装配层注入 core（见 core/pipeline.ts）。
+ * M4-1：节点预算表 / 节点写区 / 任务子目录属于各编排装配层的布局，
+ * 由装配层注入 core（见 core/pipeline.ts）。
  */
 
 export interface Budget {
@@ -12,8 +12,6 @@ export interface Budget {
 }
 
 export const MINUTE_MS = 60_000;
-
-export const MAX_STATE_TRANSITIONS = 64;
 
 export const LLM_RETRY_DELAYS_MS = [2_000, 4_000, 8_000] as const;
 
@@ -63,7 +61,7 @@ export const REQUESTS_FILE = 'requests.jsonl';
 export const TASK_LOCK_FILE = '.task.lock';
 /**
  * 任务执行级互斥锁（M7-11）：与账本短锁**物理分立**，否则持锁进程内第一次账本追加即自我死锁。
- * 由 `runResearch` / `runChatbi` / 评测 runner 在整段任务执行期间持有。
+ * 由主控编排入口与评测 runner 在整段任务执行期间持有。
  */
 export const TASK_RUN_LOCK_FILE = '.run.lock';
 /** 任务内节点级会话记录子目录名（M7-1）。 */
@@ -84,15 +82,6 @@ export const GLOBAL_BUDGET: Budget = {
   llmCalls: 40,
   wallclockMs: 15 * MINUTE_MS,
 };
-
-/** 统一入口路由分类单任务预算上限（单次分类 + 瞬态重试余量，不调用工具）。 */
-export const ROUTE_NODE_BUDGET: Budget = {
-  tokens: 20_000,
-  toolCalls: 0,
-  llmCalls: 4,
-  wallclockMs: MINUTE_MS,
-};
-export const ROUTE_MAX_OUTPUT_TOKENS = 512;
 
 /** M9-1：进程内 Subagent 委托通用常量（集中配置，零业务词，R-TYP-04）。 */
 export const SUBAGENT_TOOL_NAME = 'delegate_subagent';

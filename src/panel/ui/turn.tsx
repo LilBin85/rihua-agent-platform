@@ -1,20 +1,60 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
+import { z } from 'zod';
 import { ClarificationSchema, type Clarification } from '../../core/clarify';
 import type { TaskSnapshot } from '../../core/inspect';
-import { RouteRefusalSchema, type RouteRefusal } from '../../core/routing-schema';
 import { isFinished, type ConversationTask } from './conversation';
 import { fetchArtifact, fetchFirstArtifact, fetchJson } from './api';
 import { cleanUserMessage, displayTaskTitle } from './labels';
-import { StructuredReportView } from './markdown-view';
+import { MarkdownBlocks, StructuredReportView } from './markdown-view';
 import {
   answerCandidates,
   eventsToStories,
+  parseMarkdown,
   parseStructuredReport,
   ROUTE_DECISION,
   stateLabel,
+  SUPERVISOR_FINAL_RESPONSE,
 } from './story';
 import { AnswerCard } from './answer-card';
 import { RuntimeTracePanel } from './runtime-trace';
+
+/** 历史 `pipeline === 'route'` 任务的本地只读兼容契约（M9 移除 core/routing-schema 后不依赖后端路由模块）。 */
+const LegacyRouteSuggestionSchema = z.object({
+  label: z.string().min(1),
+  prompt: z.string().min(1),
+  kind: z.enum(['chatbi', 'research']),
+});
+
+const LegacyRouteRefusalSchema = z.object({
+  title: z.string().min(1),
+  message: z.string().min(1),
+  reason: z.string().min(1),
+  suggestions: z.array(LegacyRouteSuggestionSchema).min(1),
+});
+
+type LegacyRouteRefusal = z.infer<typeof LegacyRouteRefusalSchema>;
+
+const SUPERVISOR_OUT_OF_SCOPE_SUGGESTIONS: readonly {
+  readonly label: string;
+  readonly kind: 'chatbi' | 'research';
+  readonly prompt: string;
+}[] = [
+  {
+    label: '语义层指标问数',
+    kind: 'chatbi',
+    prompt: '2025年华东洗衣凝珠 GMV 是多少？',
+  },
+  {
+    label: '评论洞察与方案',
+    kind: 'research',
+    prompt: '调研洗衣凝珠消费者差评痛点并输出改进 PRD',
+  },
+  {
+    label: '数据+评论混合分析',
+    kind: 'research',
+    prompt: '查出华南洗衣凝珠差评率飙升原因并结合评论输出改进 PRD',
+  },
+];
 
 /** 步骤行：浅灰、单行、可展开该步产物。 */
 function StepLine(props: { taskId: string; story: ReturnType<typeof eventsToStories>[number] }) {
@@ -155,17 +195,20 @@ function MetaBar(props: { snapshot: TaskSnapshot; onOpenArtifacts?: (taskId: str
   );
 }
 
-/** 调研报告卡。 */
-function ReportCard(props: { taskId: string }) {
+/** 调研报告卡（支持传入 M9 `design/final-report.md` 或历史 `final-report.md`）。 */
+function ReportCard(props: { taskId: string; artifactPath?: string }) {
+  const targetPath = props.artifactPath ?? 'final-report.md';
   const [markdown, setMarkdown] = useState<string | null>(null);
   const [failed, setFailed] = useState(false);
   useEffect(() => {
     let cancelled = false;
-    void fetchArtifact(props.taskId, 'final-report.md')
+    setMarkdown(null);
+    setFailed(false);
+    void fetchArtifact(props.taskId, targetPath)
       .then((text) => {
         if (cancelled) return;
         setMarkdown(text);
-        setFailed(text === null);
+        setFailed(false);
       })
       .catch(() => {
         if (cancelled) return;
@@ -175,7 +218,7 @@ function ReportCard(props: { taskId: string }) {
     return () => {
       cancelled = true;
     };
-  }, [props.taskId]);
+  }, [props.taskId, targetPath]);
   const parsed = useMemo(
     () => (markdown === null ? null : parseStructuredReport(markdown)),
     [markdown],
@@ -212,7 +255,7 @@ function Clarify(props: {
 }
 
 function OutOfScopeCard(props: {
-  refusal: RouteRefusal;
+  refusal: LegacyRouteRefusal;
   onSuggest?: (question: string) => void;
 }) {
   return (
@@ -245,6 +288,159 @@ function OutOfScopeCard(props: {
   );
 }
 
+type SupervisorOutcome =
+  | { readonly kind: 'loading' }
+  | { readonly kind: 'report' }
+  | { readonly kind: 'answer' }
+  | { readonly kind: 'markdown'; readonly text: string; readonly outOfScope: boolean }
+  | { readonly kind: 'empty' };
+
+/** M9 Supervisor 终态结果视图：按节点与产物自动切换结构化报告、问数卡或通用回复/超纲引导。 */
+function SupervisorOutcomeView(props: {
+  snapshot: TaskSnapshot;
+  onSuggest?: (question: string) => void;
+  onRetryQuestion?: (question: string) => void;
+}) {
+  const { snapshot } = props;
+  const hasDesignerNode = snapshot.nodes.some((node) => node.node === 'product-designer');
+  const hasDesignerArtifact = snapshot.artifacts.some(
+    (item) => item.path === 'design/final-report.md' && item.exists,
+  );
+  const hasDataNode = snapshot.nodes.some((node) => node.node === 'data-analyst');
+  const hasDataArtifact = snapshot.artifacts.some(
+    (item) => item.path === 'data/queries.json' && item.exists,
+  );
+
+  const [outcome, setOutcome] = useState<SupervisorOutcome>(() =>
+    hasDesignerNode || hasDesignerArtifact
+      ? { kind: 'report' }
+      : hasDataArtifact
+        ? { kind: 'answer' }
+        : { kind: 'loading' },
+  );
+
+  useEffect(() => {
+    if (hasDesignerNode || hasDesignerArtifact) {
+      setOutcome({ kind: 'report' });
+      return;
+    }
+    if (hasDataArtifact) {
+      setOutcome({ kind: 'answer' });
+      return;
+    }
+
+    let cancelled = false;
+    setOutcome({ kind: 'loading' });
+
+    const resolve = async (): Promise<void> => {
+      try {
+        await fetchArtifact(snapshot.taskId, 'design/final-report.md');
+        if (!cancelled) setOutcome({ kind: 'report' });
+        return;
+      } catch {
+        // 未产出设计报告，继续探测问数结果
+      }
+
+      if (hasDataNode) {
+        try {
+          await fetchArtifact(snapshot.taskId, 'data/queries.json');
+          if (!cancelled) setOutcome({ kind: 'answer' });
+          return;
+        } catch {
+          // 问数节点未落 queries.json（如数据源初始化失败），继续回落 final-response.md
+        }
+      } else {
+        try {
+          await fetchArtifact(snapshot.taskId, 'data/queries.json');
+          if (!cancelled) setOutcome({ kind: 'answer' });
+          return;
+        } catch {
+          // 无问数产物，回落 final-response.md
+        }
+      }
+
+      let outOfScope = false;
+      try {
+        const resultRaw = await fetchArtifact(snapshot.taskId, 'result.json');
+        const parsedResult = JSON.parse(resultRaw) as unknown;
+        if (
+          typeof parsedResult === 'object' &&
+          parsedResult !== null &&
+          'outOfScope' in parsedResult &&
+          parsedResult.outOfScope === true
+        ) {
+          outOfScope = true;
+        }
+      } catch {
+        // 无 result.json 或解析失败时按非超纲兜底
+      }
+
+      try {
+        const finalMd = await fetchArtifact(snapshot.taskId, SUPERVISOR_FINAL_RESPONSE);
+        if (!cancelled) setOutcome({ kind: 'markdown', text: finalMd, outOfScope });
+      } catch {
+        if (!cancelled) setOutcome({ kind: 'empty' });
+      }
+    };
+
+    void resolve();
+    return () => {
+      cancelled = true;
+    };
+  }, [snapshot.taskId, snapshot.state, hasDesignerNode, hasDesignerArtifact, hasDataNode, hasDataArtifact]);
+
+  const markdownBlocks = useMemo(
+    () => (outcome.kind === 'markdown' ? parseMarkdown(outcome.text) : null),
+    [outcome],
+  );
+
+  if (outcome.kind === 'loading') {
+    return <p className="pending">正在加载分析结果…</p>;
+  }
+  if (outcome.kind === 'report') {
+    return <ReportCard taskId={snapshot.taskId} artifactPath="design/final-report.md" />;
+  }
+  if (outcome.kind === 'answer') {
+    return <AnswerCard snapshot={snapshot} onRetryQuestion={props.onRetryQuestion} />;
+  }
+  if (outcome.kind === 'markdown' && markdownBlocks !== null) {
+    return (
+      <>
+        <section className="report">
+          <MarkdownBlocks blocks={markdownBlocks} />
+        </section>
+        {outcome.outOfScope ? (
+          <div className="refusal-grid" style={{ marginTop: 12 }}>
+            {SUPERVISOR_OUT_OF_SCOPE_SUGGESTIONS.map((item) => (
+              <button
+                key={item.prompt}
+                type="button"
+                className="refusal-btn"
+                disabled={props.onSuggest === undefined}
+                onClick={() => props.onSuggest?.(item.prompt)}
+              >
+                <span className="refusal-btn-top">
+                  <span className="refusal-btn-label">{item.label}</span>
+                  <span className={`refusal-btn-kind ${item.kind}`}>
+                    {item.kind === 'chatbi' ? '问数据' : '做调研'}
+                  </span>
+                </span>
+                <span className="refusal-btn-prompt">{item.prompt}</span>
+              </button>
+            ))}
+          </div>
+        ) : null}
+        {snapshot.state === 'FAILED' ? (
+          <p className="caution">这个任务没有跑完，细节见上方步骤或缺口说明。</p>
+        ) : null}
+      </>
+    );
+  }
+  return snapshot.state === 'FAILED' ? (
+    <p className="caution">这个任务没有跑完，细节见上方步骤。</p>
+  ) : null;
+}
+
 export function TaskTurn(props: {
   task: ConversationTask;
   onPick?: (label: string, id: string) => void;
@@ -259,7 +455,7 @@ export function TaskTurn(props: {
   const [snapshot, setSnapshot] = useState<TaskSnapshot | null>(null);
   const [loadError, setLoadError] = useState<string | null>(null);
   const [clarify, setClarify] = useState<Clarification | null>(null);
-  const [refusal, setRefusal] = useState<RouteRefusal | null>(null);
+  const [refusal, setRefusal] = useState<LegacyRouteRefusal | null>(null);
   const finished = isFinished(task.state);
 
   useEffect(() => {
@@ -302,17 +498,31 @@ export function TaskTurn(props: {
   }, [taskId, live, onSettled]);
 
   useEffect(() => {
-    if (snapshot?.state !== 'CLARIFYING') return;
-    const candidates = snapshot.pipeline === 'route' ? [ROUTE_DECISION]
-      : snapshot.pipeline === 'rihua' ? ['plan.json']
-      : answerCandidates(snapshot.nodes);
-    const isResearch = snapshot.pipeline === 'rihua';
+    if (snapshot?.state !== 'CLARIFYING') {
+      setClarify(null);
+      return;
+    }
+    const candidates =
+      snapshot.pipeline === 'supervisor'
+        ? ['clarification.json', 'result.json']
+        : snapshot.pipeline === 'route'
+          ? [ROUTE_DECISION]
+          : snapshot.pipeline === 'rihua'
+            ? ['plan.json']
+            : answerCandidates(snapshot.nodes, snapshot.pipeline);
     let active = true;
     void fetchFirstArtifact(taskId, candidates).then((content) => {
       if (!active || content === null) return;
       try {
-        const data = JSON.parse(content) as { clarification?: unknown };
-        const parsed = ClarificationSchema.safeParse(isResearch ? data : data.clarification);
+        const data = JSON.parse(content) as unknown;
+        const target =
+          typeof data === 'object' &&
+          data !== null &&
+          'clarification' in data &&
+          data.clarification !== undefined
+            ? data.clarification
+            : data;
+        const parsed = ClarificationSchema.safeParse(target);
         setClarify(parsed.success ? parsed.data : null);
       } catch {
         setClarify(null);
@@ -328,7 +538,7 @@ export function TaskTurn(props: {
       if (!active || content === null) return;
       try {
         const data = JSON.parse(content) as { refusal?: unknown };
-        const parsed = RouteRefusalSchema.safeParse(data.refusal);
+        const parsed = LegacyRouteRefusalSchema.safeParse(data.refusal);
         setRefusal(parsed.success ? parsed.data : null);
       } catch {
         setRefusal(null);
@@ -381,6 +591,13 @@ export function TaskTurn(props: {
                 {snapshot.state === 'CLARIFYING' && clarify !== null ? (
                   <Clarify question={clarify.question} options={clarify.options} onPick={props.onPick} />
                 ) : null}
+                {snapshot.pipeline === 'supervisor' && (snapshot.state === 'DONE' || snapshot.state === 'FAILED') ? (
+                  <SupervisorOutcomeView
+                    snapshot={snapshot}
+                    onSuggest={props.onSuggest}
+                    onRetryQuestion={props.onRetryQuestion}
+                  />
+                ) : null}
                 {snapshot.pipeline === 'route' && snapshot.state === 'DONE' && refusal !== null ? (
                   <OutOfScopeCard refusal={refusal} onSuggest={props.onSuggest} />
                 ) : null}
@@ -388,7 +605,9 @@ export function TaskTurn(props: {
                   <AnswerCard snapshot={snapshot} onRetryQuestion={props.onRetryQuestion} />
                 ) : null}
                 {snapshot.state === 'DONE' && snapshot.pipeline === 'rihua' ? <ReportCard taskId={taskId} /> : null}
-                {snapshot.state === 'FAILED' ? <p className="caution">这个任务没有跑完，细节见上方步骤。</p> : null}
+                {snapshot.pipeline !== 'supervisor' && snapshot.state === 'FAILED' ? (
+                  <p className="caution">这个任务没有跑完，细节见上方步骤。</p>
+                ) : null}
               </>
             ) : null}
           </div>

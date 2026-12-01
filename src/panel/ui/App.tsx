@@ -17,19 +17,27 @@ import './styles.css';
  * - 支持从底部或任意轮次打开右侧产物侧栏（宽屏三栏 / 窄屏浮层抽屉）。
  */
 
-type SessionKind = 'chatbi' | 'rihua';
-/** 发起类型：auto = 统一入口（先识别意图再分发，M5.5-2）。 */
-type DispatchKind = SessionKind | 'auto';
+const EXAMPLE_GROUPS: readonly { readonly title: string; readonly items: readonly string[] }[] = [
+  {
+    title: '问数据',
+    items: [
+      '2025年各品类销量是多少',
+      '2025年洗衣凝珠卖了多少钱',
+      '2025年成交额环比趋势',
+      '2025年各区域差评率',
+    ],
+  },
+  {
+    title: '做调研 / 混合分析',
+    items: [
+      '查出华南洗衣凝珠差评率飙升原因并结合评论输出改进 PRD',
+      '洗衣凝珠在年轻家庭市场的产品机会',
+      '洗衣液的用户痛点与改进机会',
+    ],
+  },
+];
 
-const EXAMPLES: Record<SessionKind, string[]> = {
-  chatbi: [
-    '2025年各品类销量是多少',
-    '2025年洗衣凝珠卖了多少钱',
-    '2025年成交额环比趋势',
-    '2025年各区域差评率',
-  ],
-  rihua: ['洗衣凝珠在年轻家庭市场的产品机会', '洗衣液的用户痛点与改进机会'],
-};
+const CATEGORY_LABELS: ReadonlySet<string> = new Set(['洗衣凝珠', '洗衣液', '衣物柔顺剂']);
 
 /**
  * 会话 id（M5.5-3）：一段对话一个 id，追问时随 dispatch 传给后端。
@@ -40,8 +48,13 @@ function newSessionId(): string {
   return `s${Date.now().toString(36)}${Math.random().toString(36).slice(2, 8)}`;
 }
 
-/** 侧栏按任务实际的 pipeline 标注（含统一入口的"意图确认"任务）。 */
-const PIPELINE_LABEL: Record<string, string> = { chatbi: '问数', rihua: '调研', route: '意图确认' };
+/** 侧栏按任务实际的 pipeline 标注（含 M9 supervisor 与历史兼容流水线）。 */
+const PIPELINE_LABEL: Record<string, string> = {
+  supervisor: '智能分析',
+  chatbi: '问数',
+  rihua: '调研',
+  route: '意图确认',
+};
 
 function StateDot(props: { state: string }) {
   const tone =
@@ -92,7 +105,7 @@ function Workspace(props: {
     return () => observer.disconnect();
   }, []);
 
-  const sendWith = async (mode: DispatchKind, text: string): Promise<void> => {
+  const send = async (text: string): Promise<void> => {
     const trimmed = text.trim();
     if (trimmed.length === 0 || busy) return;
     setError(null);
@@ -100,11 +113,20 @@ function Workspace(props: {
     setPending(trimmed);
     const now = new Date().toISOString();
     try {
-      const taskId = await dispatchTask(mode, trimmed, props.dryRun, props.conversationId);
+      const taskId = await dispatchTask(trimmed, props.dryRun, props.conversationId);
       props.onSent({
-        taskId, conversationId: props.conversationId, sessionId: props.conversationId,
-        input: trimmed, pipeline: mode === 'auto' ? null : mode, state: 'INIT', turn: null, round: null,
-        startedAt: now, updatedAt: now, degraded: false, gaps: [],
+        taskId,
+        conversationId: props.conversationId,
+        sessionId: props.conversationId,
+        input: trimmed,
+        pipeline: 'supervisor',
+        state: 'INIT',
+        turn: null,
+        round: null,
+        startedAt: now,
+        updatedAt: now,
+        degraded: false,
+        gaps: [],
       });
       setInput('');
     } catch (reason: unknown) {
@@ -113,8 +135,6 @@ function Workspace(props: {
       setPending(null);
     }
   };
-
-  const send = (text: string): Promise<void> => sendWith('auto', text);
 
   return (
     <div className="workspace">
@@ -132,11 +152,11 @@ function Workspace(props: {
               <h1>今天想了解什么？</h1>
               <p className="sub">问一个数据问题，或者给一个调研命题——我将自动识别意图并为你完成分析。</p>
               <div className="example-grid">
-                {(['chatbi', 'rihua'] as const).map((kind) => (
-                  <div className="example-group" key={kind}>
-                    <p className="example-title">{kind === 'chatbi' ? '问数据' : '做调研'}</p>
+                {EXAMPLE_GROUPS.map((group) => (
+                  <div className="example-group" key={group.title}>
+                    <p className="example-title">{group.title}</p>
                     <div className="examples">
-                      {EXAMPLES[kind].map((example) => (
+                      {group.items.map((example) => (
                         <button key={example} type="button" className="example" onClick={() => void send(example)}>
                           {example}
                         </button>
@@ -155,13 +175,11 @@ function Workspace(props: {
               onSettled={props.onSettled}
               onOpenArtifacts={props.onOpenArtifacts}
               onSuggest={!busy ? (question) => void send(question) : undefined}
-              onRetryQuestion={task === last && !busy ? (question) => void sendWith('chatbi', question) : undefined}
+              onRetryQuestion={task === last && !busy ? (question) => void send(question) : undefined}
               onPick={task === last && !busy ? (label, id) => {
                 const base = (task.input ?? '').replace(/（.*）$/, '');
-                if (task.pipeline === 'rihua') {
-                  void sendWith('rihua', `${base}（品类：${label}）`);
-                } else if (id === 'chatbi' || id === 'research') {
-                  void sendWith(id === 'chatbi' ? 'chatbi' : 'rihua', base);
+                if (id.startsWith('category_') || task.pipeline === 'rihua' || CATEGORY_LABELS.has(label)) {
+                  void send(`${base}（品类：${label}）`);
                 } else {
                   const cleanLabel = label.replace(/（.*?）/, '');
                   const queryLabel = id === 'gmv' ? '成交额' : cleanLabel;
@@ -245,7 +263,6 @@ export function App() {
   const [tasks, setTasks] = useState<ConversationTask[]>([]);
   const [submitted, setSubmitted] = useState<ConversationTask[]>([]);
   const [selectedId, setSelectedId] = useState(() => sessionStorage.getItem('rihua-conversation') ?? newSessionId());
-  const [filter, setFilter] = useState<'all' | SessionKind>('all');
   /** 待确认删除的会话信息（点击 × 弹出警示弹窗，明确告知连带删除全部产物）。 */
   const [pendingDelete, setPendingDelete] = useState<{
     uiConversationId: string;
@@ -265,7 +282,12 @@ export function App() {
     try {
       const body = await fetchJson<{ tasks: (Omit<ConversationTask, 'conversationId'> & { conversationId?: string })[] }>('/api/tasks');
       setTasks(body.tasks
-        .filter((task) => task.pipeline === 'chatbi' || task.pipeline === 'rihua' || task.pipeline === 'route')
+        .filter((task) =>
+          task.pipeline === 'supervisor' ||
+          task.pipeline === 'chatbi' ||
+          task.pipeline === 'rihua' ||
+          task.pipeline === 'route',
+        )
         .map((task) => ({ ...task, conversationId: task.conversationId ?? task.sessionId ?? task.taskId })));
       const persisted = new Set(body.tasks.filter((task) => isFinished(task.state)).map((task) => task.taskId));
       setSubmitted((current) => current.filter((task) => !persisted.has(task.taskId)));
@@ -306,7 +328,6 @@ export function App() {
     }
     return groupTasks([...byId.values()]);
   }, [tasks, submitted, selectedId]);
-  const filtered = conversations.filter((turns) => filter === 'all' || turns.some((task) => task.pipeline === filter));
   const selected = conversations.find((turns) => turns[0]?.conversationId === selectedId) ?? [];
   /** 产物栏默认跟随当前会话最新一轮任务，也支持点击任意历史轮次的「查看产物」定格查看。 */
   const latestTaskId = selected.at(-1)?.taskId;
@@ -423,24 +444,11 @@ export function App() {
         </div>
 
         <nav className="rail-nav">
-          <button type="button" className={view === 'chat' && filter === 'all' ? 'nav on' : 'nav'} onClick={() => { setView('chat'); setFilter('all'); }}>
+          <button type="button" className={view === 'chat' ? 'nav on' : 'nav'} onClick={() => setView('chat')}>
             <svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
               <path d="M2.5 3.5h11a1 1 0 0 1 1 1v6a1 1 0 0 1-1 1H6l-3.5 2.5V4.5a1 1 0 0 1 1-1Z" />
             </svg>
             <span>全部对话</span>
-          </button>
-          <button type="button" className={view === 'chat' && filter === 'chatbi' ? 'nav on' : 'nav'} onClick={() => { setView('chat'); setFilter('chatbi'); }}>
-            <svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-              <path d="M3 13V8.5M8 13V4M13 13V6.5" />
-            </svg>
-            <span>数据问答</span>
-          </button>
-          <button type="button" className={view === 'chat' && filter === 'rihua' ? 'nav on' : 'nav'} onClick={() => { setView('chat'); setFilter('rihua'); }}>
-            <svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-              <circle cx="7" cy="7" r="4.25" />
-              <path d="m10.5 10.5 3 3" />
-            </svg>
-            <span>产品调研</span>
           </button>
           <button type="button" className={view === 'data' ? 'nav on' : 'nav'} onClick={() => setView('data')}>
             <svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
@@ -461,10 +469,10 @@ export function App() {
         </nav>
 
         <div className="rail-list">
-          {filtered.length === 0 ? (
+          {conversations.length === 0 ? (
             <p className="rail-empty">还没有对话</p>
           ) : (
-            filtered.map((turns) => {
+            conversations.map((turns) => {
               const [first] = turns;
               if (first === undefined) return null;
               const latest = turns.at(-1) ?? first;

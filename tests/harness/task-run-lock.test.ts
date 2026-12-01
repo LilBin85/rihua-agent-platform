@@ -2,30 +2,36 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
-import { ReviewSchema } from '../../src/pipelines/rihua/types.js';
-import { RIHUA_LAYOUT, REVIEWS_FILE } from '../../src/pipelines/rihua/constants.js';
+import type { ReviewScoutToolset } from '../../src/agents/review-scout/index.js';
 import { Blackboard, systemClock } from '../../src/core/blackboard.js';
 import { TASK_LOCK_FILE, TASK_RUN_LOCK_FILE } from '../../src/core/constants.js';
-import { Ledger } from '../../src/core/ledger.js';
 import {
   TaskLockError,
   acquireTaskRunLockSync,
+  withTaskRunLock,
 } from '../../src/core/harness/task-lock.js';
-import { createPlanNode } from '../../src/pipelines/rihua/nodes/plan.js';
-import { runResearch, type NodeDefinition } from '../../src/pipelines/rihua/state-machine.js';
-import { runChatbi } from '../../src/pipelines/chatbi/state-machine.js';
-import type { LlmProvider } from '../../src/core/types.js';
-import { createPlanProvider } from '../helpers/fake-llm-provider.js';
+import { Ledger } from '../../src/core/ledger.js';
+import type { PipelineLayout } from '../../src/core/pipeline.js';
 import {
-  createStubAnalystNode,
-  createStubCriticNode,
-  createStubDesignerNode,
-} from '../helpers/stub-nodes.js';
+  createSupervisorDryRunProvider,
+  createUnavailableDataAnalystToolset,
+  runSupervisorTask,
+} from '../../src/supervisor/index.js';
 
 /** M7-11：任务执行级互斥锁（`.run.lock`）与账本短锁（`.task.lock`）的分工。 */
 
-const TOPIC = '洗衣凝珠在年轻家庭市场的产品机会';
+const TOPIC = '调研洗衣凝珠在年轻家庭市场的产品痛点';
 const FAST_LOCK = { timeoutMs: 50, retryMs: 5, writeGraceMs: 20 } as const;
+
+const TEST_LAYOUT: PipelineLayout = {
+  taskSubdirs: ['raw', 'sessions'],
+  nodeWriteDir: {
+    supervisor: '.',
+    scout: 'raw',
+  },
+  initialState: 'INIT',
+  terminalStates: ['DONE', 'FAILED'],
+};
 
 let rootDir: string;
 
@@ -39,34 +45,6 @@ afterEach(() => {
 
 function lockPathOf(taskId: string, fileName: string): string {
   return path.join(rootDir, taskId, fileName);
-}
-
-/** 只占位不采集的 Scout 桩：跑通编排器但不产生真实数据。 */
-function createStubScoutNode(): NodeDefinition {
-  return {
-    name: 'scout',
-    dataSchema: ReviewSchema.array(),
-    run: async (ctx) => {
-      const startedMs = ctx.clock.now();
-      ctx.blackboard.writeJsonl('scout', REVIEWS_FILE, []);
-      return {
-        node: 'scout',
-        status: 'ok',
-        data: [],
-        usage: ctx.ledger.usageOf('scout', ctx.clock.now() - startedMs),
-      };
-    },
-  };
-}
-
-function nodes(): NodeDefinition[] {
-  return [
-    createPlanNode({ provider: createPlanProvider() }),
-    createStubScoutNode(),
-    createStubAnalystNode(),
-    createStubDesignerNode(),
-    createStubCriticNode(),
-  ];
 }
 
 describe('任务执行级互斥锁（M7-11）', () => {
@@ -116,11 +94,11 @@ describe('任务执行级互斥锁（M7-11）', () => {
     expect(fs.existsSync(lockPathOf('task-3', TASK_RUN_LOCK_FILE))).toBe(false);
   });
 
-  it('执行锁与账本短锁物理分立：持仓期间账本仍可正常预扣（不自锁）', async () => {
+  it('执行锁与账本短锁物理分立：持锁期间账本仍可正常预扣（不自锁）', async () => {
     const taskDir = path.join(rootDir, 'task-4');
     const handle = acquireTaskRunLockSync(taskDir, FAST_LOCK);
     try {
-      const board = Blackboard.open(rootDir, 'task-4', RIHUA_LAYOUT, systemClock);
+      const board = Blackboard.open(rootDir, 'task-4', TEST_LAYOUT, systemClock);
       board.initState('task-4');
       const ledger = new Ledger(board, systemClock, {
         scout: { tokens: 1_000, toolCalls: 1, llmCalls: 1, wallclockMs: 1_000 },
@@ -134,57 +112,114 @@ describe('任务执行级互斥锁（M7-11）', () => {
     }
   });
 
-  it('runResearch：同 taskId 被其他进程持锁时拒绝执行；释放后可正常跑完且不留锁', async () => {
-    const taskId = 'task-5';
-    const held = acquireTaskRunLockSync(path.join(rootDir, taskId), FAST_LOCK);
+  it('withTaskRunLock 并发进入同任务目录时拒绝第二次执行并清理 .run.lock', async () => {
+    const taskDir = path.join(rootDir, 'task-5-fast');
+    const held = acquireTaskRunLockSync(taskDir, FAST_LOCK);
     try {
       await expect(
-        runResearch({ rootDir, taskId, topic: TOPIC, nodes: nodes(), lockOptions: FAST_LOCK }),
+        withTaskRunLock(taskDir, () => 'should-not-run', FAST_LOCK),
       ).rejects.toBeInstanceOf(TaskLockError);
     } finally {
       held.release();
     }
 
-    const state = await runResearch({
-      rootDir,
+    const value = await withTaskRunLock(taskDir, () => 'ok', FAST_LOCK);
+    expect(value).toBe('ok');
+    expect(fs.existsSync(path.join(taskDir, TASK_RUN_LOCK_FILE))).toBe(false);
+  });
+
+  it('runSupervisorTask：执行期间独占 .run.lock 并拦截同 taskId 并发，结束后清理锁文件', async () => {
+    const taskId = 'task-sup-active';
+    let concurrentDenied = false;
+    const reviewScoutToolset: ReviewScoutToolset = {
+      listReviews: () => {
+        expect(fs.existsSync(lockPathOf(taskId, TASK_RUN_LOCK_FILE))).toBe(true);
+        try {
+          acquireTaskRunLockSync(path.join(rootDir, taskId), FAST_LOCK);
+        } catch (error) {
+          concurrentDenied = error instanceof TaskLockError && error.code === 'LOCK_TIMEOUT';
+        }
+        return {
+          items: [
+            {
+              sourceId: 'jd-lock-1',
+              platform: 'jd',
+              category: '洗衣凝珠',
+              rating: 2,
+              text: '外膜溶解较慢',
+            },
+          ],
+          total: 1,
+        };
+      },
+    };
+
+    const result = await runSupervisorTask({
+      tasksDir: rootDir,
       taskId,
-      topic: TOPIC,
-      nodes: nodes(),
-      lockOptions: FAST_LOCK,
+      input: TOPIC,
+      dryRun: true,
+      provider: createSupervisorDryRunProvider(),
+      dataAnalystToolset: createUnavailableDataAnalystToolset('锁测试无需数仓'),
+      reviewScoutToolset,
+      enableMemory: false,
     });
-    expect(state.state).toBe('DONE');
+
+    expect(result.state).toBe('DONE');
+    expect(concurrentDenied).toBe(true);
     expect(fs.existsSync(lockPathOf(taskId, TASK_RUN_LOCK_FILE))).toBe(false);
   });
 
-  it('runChatbi：同 taskId 被其他进程持锁时拒绝执行', async () => {
-    const taskId = 'task-6';
-    const held = acquireTaskRunLockSync(path.join(rootDir, taskId), FAST_LOCK);
-    const neverCalled: LlmProvider = {
-      name: 'never',
-      chat: () => {
-        throw new Error('锁准入失败时不应触达 provider');
-      },
-    };
-    try {
-      await expect(
-        runChatbi({
-          rootDir,
-          taskId,
-          question: '2025年销量是多少',
-          provider: neverCalled,
-          toolset: {
-            searchMetrics: () => ({ metrics: [] }),
-            describeMetric: () => ({}),
-            queryMetric: () => {
-              throw new Error('锁准入失败时不应触达工具集');
+  it(
+    'runSupervisorTask：同 taskId 被外部持锁时拒绝执行；释放后可正常跑完且不留锁',
+    async () => {
+      const taskId = 'task-sup-reject';
+      const held = acquireTaskRunLockSync(path.join(rootDir, taskId), FAST_LOCK);
+      const reviewScoutToolset: ReviewScoutToolset = {
+        listReviews: () => ({
+          items: [
+            {
+              sourceId: 'jd-lock-2',
+              platform: 'jd',
+              category: '洗衣凝珠',
+              rating: 2,
+              text: '快洗时外膜易残留',
             },
-          },
-          catalog: [],
-          lockOptions: FAST_LOCK,
+          ],
+          total: 1,
         }),
-      ).rejects.toBeInstanceOf(TaskLockError);
-    } finally {
-      held.release();
-    }
-  });
+      };
+
+      try {
+        await expect(
+          runSupervisorTask({
+            tasksDir: rootDir,
+            taskId,
+            input: TOPIC,
+            dryRun: true,
+            provider: createSupervisorDryRunProvider(),
+            dataAnalystToolset: createUnavailableDataAnalystToolset('锁测试无需数仓'),
+            reviewScoutToolset,
+            enableMemory: false,
+          }),
+        ).rejects.toBeInstanceOf(TaskLockError);
+      } finally {
+        held.release();
+      }
+
+      const result = await runSupervisorTask({
+        tasksDir: rootDir,
+        taskId,
+        input: TOPIC,
+        dryRun: true,
+        provider: createSupervisorDryRunProvider(),
+        dataAnalystToolset: createUnavailableDataAnalystToolset('锁测试无需数仓'),
+        reviewScoutToolset,
+        enableMemory: false,
+      });
+      expect(result.state).toBe('DONE');
+      expect(fs.existsSync(lockPathOf(taskId, TASK_RUN_LOCK_FILE))).toBe(false);
+    },
+    15_000,
+  );
 });

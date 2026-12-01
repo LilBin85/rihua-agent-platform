@@ -19,6 +19,7 @@ export const STATE_LABEL: Record<string, string> = {
   ANSWERING: '生成答案',
   DENIED: '权限不足',
   INIT: '开始',
+  RUNNING: '分析调度',
   PLANNING: '制定计划',
   COLLECTING: '采集评论',
   ANALYZING: '分析洞察',
@@ -48,7 +49,15 @@ const ISSUE_TEXT: Record<string, string> = {
  * （"生成带证据链的答案"、"匹配认证指标"），演示时读起来像日志，这里统一换掉。
  * 长短语在前，避免被短语吃掉。
  */
-const PHRASE_TEXT: [RegExp, string][] = [
+const PHRASE_TEXT: [RegExp, string | ((...args: string[]) => string)][] = [
+  [/开始执行子代理 ([a-z-]+)（runId=[^）]+）/, (_m, id: string) => `开始执行${nodeLabel(id)}`],
+  [
+    /完成子代理 ([a-z-]+)（status=([^,，）]+),\s*turns=(\d+)）/,
+    (_m, id: string, status: string, turns: string) =>
+      `${nodeLabel(id)}完成（${status === 'ok' ? '正常' : status === 'degraded' ? '降级' : '失败'}，${turns} 回合）`,
+  ],
+  [/子代理 ([a-z-]+) 执行失败（turns=(\d+)）/, (_m, id: string, turns: string) => `${nodeLabel(id)}执行失败（${turns} 回合）`],
+  [/开始执行 Supervisor 主控调度/, '开始主控分析调度'],
   [/生成带证据链的答案（降级：校验提示见答案）/, '给出结论（附带注意事项）'],
   [/生成带证据链的答案/, '给出结论'],
   [/作答完成（降级：校验提示见答案）/, '完成（结果有注意事项）'],
@@ -97,7 +106,10 @@ const PHRASE_TEXT: [RegExp, string][] = [
 export function humanize(text: string): string {
   let output = text;
   for (const [pattern, replacement] of PHRASE_TEXT) {
-    output = output.replace(pattern, replacement);
+    output =
+      typeof replacement === 'string'
+        ? output.replace(pattern, replacement)
+        : output.replace(pattern, replacement);
   }
   // 校验错误码：括号里整体换成一句人话
   for (const [code, label] of Object.entries(ISSUE_TEXT)) {
@@ -178,6 +190,33 @@ export function eventToStory(event: PlatformEvent): TimelineStory | null {
       at: event.ts,
     };
   }
+  if (event.name === 'subagent.dispatched') {
+    const base = event.reason === undefined ? `开始执行${nodeLabel(event.node)}` : humanize(event.reason);
+    return {
+      phase: '派发子代理',
+      detail: base,
+      tone: 'dim',
+      at: event.ts,
+    };
+  }
+  if (event.name === 'subagent.completed') {
+    const note = guardNote(event);
+    const base = event.reason === undefined ? `${nodeLabel(event.node)}完成` : humanize(event.reason);
+    const isFailed =
+      !event.guards.status ||
+      event.reason?.includes('failed') === true ||
+      event.reason?.includes('失败') === true;
+    const isDegraded =
+      !event.guards.budget ||
+      !event.guards.wallclock ||
+      event.reason?.includes('degraded') === true;
+    return {
+      phase: '子代理完成',
+      detail: note === null ? base : `${base} ${note}`.trim(),
+      tone: isFailed ? 'bad' : isDegraded ? 'warn' : 'ok',
+      at: event.ts,
+    };
+  }
   if (event.name === 'state.transition') {
     if (event.from === event.to) return null;
     const note = guardNote(event);
@@ -206,8 +245,12 @@ export function eventsToStories(events: readonly PlatformEvent[]): (TimelineStor
     .reverse();
 }
 
-/** M7-6：节点中文标签（用于运行轨迹与节点会话折叠区）。 */
+/** M7-6 / M9：节点中文标签（用于运行轨迹、节点会话折叠区与扩展配置页）。 */
 export const NODE_LABEL: Record<string, string> = {
+  supervisor: '主控调度',
+  'data-analyst': '数据问数',
+  'review-scout': '评论采集',
+  'product-designer': '方案设计',
   plan: '规划',
   scout: '采集',
   analyst: '分析',
@@ -325,46 +368,97 @@ export function buildRuntimeTimeline(
     });
   }
 
-  // 预扫描同 runId 内的成对结束事件与父子工具调用关系
+  // 预扫描同 runId 及跨 parentRunId 内的成对结束事件与父子工具调用关系
+  interface ToolTraceNode {
+    readonly runId: string;
+    readonly parentRunId?: string;
+    readonly parentToolCallId?: string;
+  }
+  const traceKey = (runId: string, toolCallId: string): string => `${runId}\u0000${toolCallId}`;
   const endedAgents = new Set<string>();
   const endedTurns = new Set<string>();
   const endedTools = new Set<string>();
   const endedRequests = new Set<string>();
   const endedCompactions = new Set<string>();
   const toolStartMeta = new Map<string, { argKeys: string[]; argsBytes: number }>();
-  const toolParent = new Map<string, string | undefined>();
+  const toolNodes = new Map<string, ToolTraceNode>();
+
+  const registerToolNode = (
+    runId: string,
+    toolCallId: string,
+    parentRunId: string | undefined,
+    parentToolCallId: string | undefined,
+  ): void => {
+    const key = traceKey(runId, toolCallId);
+    const existing = toolNodes.get(key);
+    if (existing === undefined) {
+      toolNodes.set(key, {
+        runId,
+        ...(parentRunId !== undefined ? { parentRunId } : {}),
+        ...(parentToolCallId !== undefined ? { parentToolCallId } : {}),
+      });
+    } else {
+      const mergedParentRunId = existing.parentRunId ?? parentRunId;
+      const mergedParentToolCallId = existing.parentToolCallId ?? parentToolCallId;
+      toolNodes.set(key, {
+        runId,
+        ...(mergedParentRunId !== undefined ? { parentRunId: mergedParentRunId } : {}),
+        ...(mergedParentToolCallId !== undefined ? { parentToolCallId: mergedParentToolCallId } : {}),
+      });
+    }
+  };
 
   for (const entry of trace) {
     if (entry.kind === 'agent.end') endedAgents.add(entry.runId);
-    if (entry.kind === 'turn.end') endedTurns.add(`${entry.runId}:${entry.turnIndex}`);
+    if (entry.kind === 'turn.end') endedTurns.add(traceKey(entry.runId, String(entry.turnIndex)));
     if (entry.kind === 'tool.start') {
-      const key = `${entry.runId}:${entry.toolCallId}`;
+      const key = traceKey(entry.runId, entry.toolCallId);
       toolStartMeta.set(key, { argKeys: entry.argKeys, argsBytes: entry.argsBytes });
-      toolParent.set(key, entry.parentToolCallId);
+      registerToolNode(entry.runId, entry.toolCallId, entry.parentRunId, entry.parentToolCallId);
     }
     if (entry.kind === 'tool.end') {
-      const key = `${entry.runId}:${entry.toolCallId}`;
+      const key = traceKey(entry.runId, entry.toolCallId);
       endedTools.add(key);
-      if (!toolParent.has(key)) toolParent.set(key, entry.parentToolCallId);
+      registerToolNode(entry.runId, entry.toolCallId, entry.parentRunId, entry.parentToolCallId);
     }
     if (entry.kind === 'policy.blocked' && entry.toolCallId !== undefined) {
-      const key = `${entry.runId}:${entry.toolCallId}`;
-      if (!toolParent.has(key)) toolParent.set(key, entry.parentToolCallId);
+      registerToolNode(entry.runId, entry.toolCallId, entry.parentRunId, entry.parentToolCallId);
     }
-    if (entry.kind === 'request.end') endedRequests.add(`${entry.runId}:${entry.attemptId}`);
-    if (entry.kind === 'compaction.end') endedCompactions.add(`${entry.runId}:${entry.source}`);
+    if (entry.kind === 'request.end') endedRequests.add(traceKey(entry.runId, entry.attemptId));
+    if (entry.kind === 'compaction.end') endedCompactions.add(traceKey(entry.runId, entry.source));
   }
 
-  const depthOf = (runId: string, parentToolCallId: string | undefined): number => {
+  /** 解析当前条目的直接父工具键：先同 runId 内查，未命中再沿 parentRunId + parentToolCallId 跨 run 查找。 */
+  const resolveParentKey = (
+    runId: string,
+    parentRunId: string | undefined,
+    parentToolCallId: string | undefined,
+  ): string | null => {
+    if (parentToolCallId === undefined) return null;
+    const sameRunKey = traceKey(runId, parentToolCallId);
+    if (toolNodes.has(sameRunKey)) return sameRunKey;
+    if (parentRunId !== undefined) {
+      const crossRunKey = traceKey(parentRunId, parentToolCallId);
+      if (toolNodes.has(crossRunKey)) return crossRunKey;
+    }
+    return null;
+  };
+
+  const depthOf = (
+    runId: string,
+    parentRunId: string | undefined,
+    parentToolCallId: string | undefined,
+  ): number => {
     let depth = 0;
-    let current = parentToolCallId;
+    let currentKey = resolveParentKey(runId, parentRunId, parentToolCallId);
     const visited = new Set<string>();
-    while (current !== undefined) {
-      const key = `${runId}:${current}`;
-      if (visited.has(key) || !toolParent.has(key)) break;
-      visited.add(key);
+    while (currentKey !== null) {
+      if (visited.has(currentKey)) break;
+      const meta = toolNodes.get(currentKey);
+      if (meta === undefined) break;
+      visited.add(currentKey);
       depth += 1;
-      current = toolParent.get(key);
+      currentKey = resolveParentKey(meta.runId, meta.parentRunId, meta.parentToolCallId);
     }
     return depth;
   };
@@ -374,12 +468,14 @@ export function buildRuntimeTimeline(
     if (entry === undefined || entry.kind === 'message.end') continue;
 
     const nodeText = nodeLabel(entry.node);
+    const baseDepth = depthOf(entry.runId, entry.parentRunId, entry.parentToolCallId);
 
     if (entry.kind === 'agent.start') {
       if (endedAgents.has(entry.runId)) continue;
       pushTrace(index, entry, {
         label: `${nodeText} · 启动会话`,
         detail: entry.modelId === undefined ? '运行中' : `模型 ${entry.modelId}`,
+        depth: baseDepth,
         tone: 'dim',
       });
       continue;
@@ -392,16 +488,18 @@ export function buildRuntimeTimeline(
         label: `${nodeText} · 会话结束`,
         detail: `${statusText} · 耗时 ${entry.durationMs}ms${entry.willRetry ? '（待重试）' : ''}`,
         durationMs: entry.durationMs,
+        depth: baseDepth,
         tone: entry.outcome === 'ok' ? 'ok' : 'bad',
       });
       continue;
     }
 
     if (entry.kind === 'turn.start') {
-      if (endedTurns.has(`${entry.runId}:${entry.turnIndex}`)) continue;
+      if (endedTurns.has(traceKey(entry.runId, String(entry.turnIndex)))) continue;
       pushTrace(index, entry, {
         label: `${nodeText} · 回合 #${entry.turnIndex}`,
         detail: '进行中',
+        depth: baseDepth,
         tone: 'dim',
       });
       continue;
@@ -412,24 +510,25 @@ export function buildRuntimeTimeline(
         label: `${nodeText} · 回合 #${entry.turnIndex}`,
         detail: `耗时 ${entry.durationMs}ms · 工具结果 ${entry.toolResultCount} 项${entry.isError ? ' · 出错' : ''}`,
         durationMs: entry.durationMs,
+        depth: baseDepth,
         tone: entry.isError ? 'bad' : 'dim',
       });
       continue;
     }
 
     if (entry.kind === 'tool.start') {
-      if (endedTools.has(`${entry.runId}:${entry.toolCallId}`)) continue;
+      if (endedTools.has(traceKey(entry.runId, entry.toolCallId))) continue;
       pushTrace(index, entry, {
         label: `${nodeText} · 工具 ${entry.toolName}`,
         detail: `调用中 · 参数 ${formatBytes(entry.argsBytes)}`,
-        depth: depthOf(entry.runId, entry.parentToolCallId),
+        depth: baseDepth,
         tone: 'dim',
       });
       continue;
     }
 
     if (entry.kind === 'tool.end') {
-      const key = `${entry.runId}:${entry.toolCallId}`;
+      const key = traceKey(entry.runId, entry.toolCallId);
       const startMeta = toolStartMeta.get(key);
       const parts: string[] = [];
       if (!entry.executed) {
@@ -446,7 +545,7 @@ export function buildRuntimeTimeline(
         label: `${nodeText} · 工具 ${entry.toolName}`,
         detail: parts.join(' · '),
         durationMs: entry.durationMs,
-        depth: depthOf(entry.runId, entry.parentToolCallId),
+        depth: baseDepth,
         tone: !entry.executed ? 'warn' : entry.isError ? 'bad' : 'ok',
       });
       continue;
@@ -457,17 +556,18 @@ export function buildRuntimeTimeline(
       pushTrace(index, entry, {
         label: `${nodeText} · 策略拦截`,
         detail: `${subject}（${entry.code}）：${entry.reason}`,
-        depth: depthOf(entry.runId, entry.parentToolCallId),
+        depth: baseDepth,
         tone: 'warn',
       });
       continue;
     }
 
     if (entry.kind === 'request.start') {
-      if (endedRequests.has(`${entry.runId}:${entry.attemptId}`)) continue;
+      if (endedRequests.has(traceKey(entry.runId, entry.attemptId))) continue;
       pushTrace(index, entry, {
         label: `${nodeText} · 模型请求`,
         detail: `${entry.modelId} · 预估输入 ${entry.estimatedInputTokens} tokens`,
+        depth: baseDepth,
         tone: 'dim',
       });
       continue;
@@ -482,6 +582,7 @@ export function buildRuntimeTimeline(
         label: `${nodeText} · 模型请求`,
         detail: `${entry.modelId} · ${statusText} · 耗时 ${entry.durationMs}ms${tags.length > 0 ? `（${tags.join('、')}）` : ''}`,
         durationMs: entry.durationMs,
+        depth: baseDepth,
         tone: entry.status === 'ok' && entry.overrun !== true ? 'ok' : entry.overrun === true ? 'warn' : 'bad',
       });
       continue;
@@ -492,6 +593,7 @@ export function buildRuntimeTimeline(
       pushTrace(index, entry, {
         label: `${nodeText} · 预算拦截`,
         detail: `${entry.modelId} · 触发${dim}（上限 ${entry.limit}）`,
+        depth: baseDepth,
         tone: 'bad',
       });
       continue;
@@ -501,16 +603,18 @@ export function buildRuntimeTimeline(
       pushTrace(index, entry, {
         label: `${nodeText} · 请求重试`,
         detail: `第 ${entry.attempt}/${entry.maxAttempts} 次 · 等待 ${entry.delayMs}ms${entry.reason ? ` · ${entry.reason}` : ''}`,
+        depth: baseDepth,
         tone: 'warn',
       });
       continue;
     }
 
     if (entry.kind === 'compaction.start') {
-      if (endedCompactions.has(`${entry.runId}:${entry.source}`)) continue;
+      if (endedCompactions.has(traceKey(entry.runId, entry.source))) continue;
       pushTrace(index, entry, {
         label: `${nodeText} · 上下文压缩`,
         detail: `${COMPACTION_SOURCE_LABEL[entry.source] ?? entry.source}（${COMPACTION_REASON_LABEL[entry.reason] ?? entry.reason}）`,
+        depth: baseDepth,
         tone: 'dim',
       });
       continue;
@@ -531,6 +635,7 @@ export function buildRuntimeTimeline(
       pushTrace(index, entry, {
         label: `${nodeText} · 上下文压缩`,
         detail: parts.join(' · '),
+        depth: baseDepth,
         tone: entry.isError || entry.aborted ? 'warn' : 'dim',
       });
     }
@@ -570,7 +675,9 @@ export function yearFallbackQuestion(
   return question.replace(`${requestedYear}年`, `${availableYear}年`);
 }
 
-/** chatbi 答案产物的固定位置（线性流程、不写 checkpoint）。 */
+/** M9 Supervisor 与历史 chatbi 答案产物的固定位置。 */
+export const DATA_ANALYST_QUERIES = 'data/queries.json';
+export const SUPERVISOR_FINAL_RESPONSE = 'final-response.md';
 export const CHATBI_ANSWER_RESULT = 'answer/result.json';
 export const CHATBI_ANSWER_MD = 'answer/answer.md';
 /** 统一入口的澄清任务把选项写在 route/decision.json（M5.5-2）。 */
@@ -579,17 +686,29 @@ export const ROUTE_DECISION = 'route/decision.json';
 /**
  * 答案产物的候选路径，按优先级排列。
  *
- * 为什么需要回落：rihua 通过 checkpoint 记录产出路径，而 chatbi 是线性流程、
- * `state.checkpoints` 恒为空——只从 checkpoint 找 answer 节点会让 chatbi 的答案
- * 与澄清选项永远渲染不出来（表现为"卡住：只有几行步骤，没有内容"）。
+ * 为什么需要回落：M9 `supervisor` 与 `rihua` 通过 checkpoint 记录产出路径，而历史 `chatbi` 是线性流程、
+ * `state.checkpoints` 恒为空——只从 checkpoint 找 answer 节点会让 chatbi 的答案与澄清选项永远渲染不出来。
  */
-export function answerCandidates(nodes: readonly { node: string; outputPath: string }[]): string[] {
+export function answerCandidates(
+  nodes: readonly { node: string; outputPath: string }[],
+  pipeline?: string | null,
+): string[] {
+  const dataAnalyst = nodes.find((node) => node.node === 'data-analyst');
+  const hasSupervisor = nodes.some((node) => node.node === 'supervisor');
+  const m9Candidates =
+    dataAnalyst !== undefined
+      ? [dataAnalyst.outputPath, DATA_ANALYST_QUERIES]
+      : pipeline === 'supervisor' || hasSupervisor
+        ? [DATA_ANALYST_QUERIES]
+        : [];
+
   const answer = nodes.find((node) => node.node === 'answer');
   const fromCheckpoint =
     answer === undefined
       ? []
       : [answer.outputPath.replace(/answer\.md$/, 'result.json'), answer.outputPath];
-  return [...fromCheckpoint, CHATBI_ANSWER_RESULT, CHATBI_ANSWER_MD];
+
+  return [...new Set([...m9Candidates, ...fromCheckpoint, CHATBI_ANSWER_RESULT, CHATBI_ANSWER_MD])];
 }
 
 export interface ReportMetaChip {

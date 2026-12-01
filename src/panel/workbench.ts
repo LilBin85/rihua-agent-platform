@@ -1,13 +1,23 @@
-import { spawn } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import { parse } from 'yaml';
+import { z } from 'zod';
+import { AgentSettingsFileSchema, type AgentSettingsFile } from '../contracts/agent-settings.js';
+import { DEFAULT_SETTINGS_FILE, readJsonDocument } from '../core/agent-settings.js';
 import { SESSIONS_DIR } from '../core/constants.js';
 import { acquireTaskRunLockSync, TaskLockError } from '../core/harness/task-lock.js';
-import { deriveTaskId } from '../core/task-id.js';
 import { RESERVED_DIRS } from '../core/inspect.js';
+import { createZhipuProvider, loadZhipuConfig } from '../core/llm-provider.js';
 import { sessionDirectoryOf } from '../core/session.js';
+import { deriveTaskId } from '../core/task-id.js';
+import { MCP_RESOURCE_TOOL_NAMES, createRihuaMcpExtension } from '../mcp/client-manager.js';
+import { DwDataSource } from '../mcp/dw/data-source.js';
+import {
+  createSupervisorDryRunProvider,
+  runSupervisorTask,
+  type SupervisorRunOptions,
+} from '../supervisor/index.js';
 import {
   parseSemanticDoc,
   type DataOverview,
@@ -21,24 +31,24 @@ import {
 } from '../contracts/data-platform.js';
 
 /**
- * 工作台读模型（M5）：发起任务 / 删除任务 / 数据中台。
+ * 工作台读模型与进程内任务调度（M5 / M9-4）：
  *
- * - 发起 = spawn 现有 CLI（node --import tsx src/index.ts），参数数组传参、不经 shell，
- *   面板与流水线保持进程解耦（R-LAY-09：不 import pipelines，靠进程边界）；
+ * - 发起 = 面板进程内直调 `runSupervisorTask` 并注入懒加载常驻只读 `DwDataSource`，
+ *   消除 Windows 下子进程冷启动延迟（R-LAY-09：Node 宿主直调 `supervisor/`）；
  * - 删除 = lstat/readdir/unlink/rmdir 手写递归 + 拒绝符号链接（见 removePathWithin 注释）；
- * - 数据中台 = panel 自行只读解析语义层 YAML 与 DuckDB，不 import mcp/*。
+ * - 数据中台 = 只读解析语义层 YAML 与 DuckDB 统计/概览聚合。
  */
 
 export const REPO_ROOT = path.resolve(import.meta.dirname, '../..');
-const ENTRY = path.join(REPO_ROOT, 'src/index.ts');
 const SEMANTIC_YAML = path.join(REPO_ROOT, 'data/dw/semantic-model.yaml');
 const DB_FILE = path.join(REPO_ROOT, 'data/dw/rihua.duckdb');
 
-/** 分发模式：auto = 统一入口；chatbi/rihua = 显式指定（面板保留显式入口便于排查）。 */
+/** 分发模式：保留兼容历史调用，M9 起统一由主控 Supervisor 自动识别并调度。 */
 export type DispatchMode = 'chatbi' | 'rihua' | 'auto';
 
 export interface DispatchRequest {
-  mode: DispatchMode;
+  /** 兼容历史入参，默认 `'auto'`。 */
+  mode?: DispatchMode;
   input: string;
   /** true = 确定性 provider（零成本自检），需要显式开启。 */
   dryRun: boolean;
@@ -46,35 +56,140 @@ export interface DispatchRequest {
   sessionId?: string;
 }
 
+export interface DispatchRuntimeOptions {
+  /** 任务根目录，默认 `<REPO_ROOT>/tasks`。 */
+  tasksDir?: string;
+  /** 运行时扩展配置文件路径，默认 `.panel-data/agent-settings.json`。 */
+  settingsFile?: string;
+}
+
 export interface DispatchHandle {
   taskId: string;
-  pid: number | undefined;
+}
+
+let sharedDwDataSource: DwDataSource | null = null;
+let sharedDwPending: Promise<DwDataSource | undefined> | null = null;
+let sharedDwEpoch = 0;
+
+/** 懒加载常驻只读数仓连接；数仓未构建或初始化失败时不阻塞启动，交由 Supervisor 降级记缺口。 */
+async function getSharedDwDataSource(): Promise<DwDataSource | undefined> {
+  if (sharedDwDataSource !== null) return sharedDwDataSource;
+  if (sharedDwPending !== null) return sharedDwPending;
+  const epoch = sharedDwEpoch;
+  const pending = DwDataSource.create()
+    .then((source) => {
+      if (epoch !== sharedDwEpoch) {
+        source.close();
+        return undefined;
+      }
+      sharedDwDataSource = source;
+      return source;
+    })
+    .catch(() => undefined)
+    .finally(() => {
+      if (sharedDwPending === pending) sharedDwPending = null;
+    });
+  sharedDwPending = pending;
+  return pending;
+}
+
+/** 释放面板持有的常驻只读数仓连接（供 HTTP 服务关闭时调用）。 */
+export function closeSharedDwDataSource(): void {
+  sharedDwEpoch += 1;
+  sharedDwPending = null;
+  if (sharedDwDataSource !== null) {
+    try {
+      sharedDwDataSource.close();
+    } finally {
+      sharedDwDataSource = null;
+    }
+  }
+}
+
+function loadLocalEnv(): void {
+  const envPath = path.resolve(process.cwd(), '.env');
+  if (fs.existsSync(envPath)) {
+    process.loadEnvFile(envPath);
+  }
+}
+
+function readRuntimeAgentSettings(settingsFile: string): AgentSettingsFile {
+  const raw = readJsonDocument(settingsFile);
+  if (
+    raw !== null &&
+    typeof raw === 'object' &&
+    !Array.isArray(raw) &&
+    Object.keys(raw).length === 0
+  ) {
+    return { mcpServers: [], skills: [] };
+  }
+  return AgentSettingsFileSchema.parse(raw);
 }
 
 /**
- * 发起一个流水线任务：子进程跑既有 CLI，面板只等它退出。
- * 同一会话中的每次发送都有独立 taskId；无会话的请求保留 CLI 续跑语义。
- * `mode=auto` 走统一入口（先识别意图），路由结论由任务目录的产物和事件呈现。
+ * 发起一个 Supervisor 任务：同步校验模型配置并加载扩展设置，随后异步在进程内直调 `runSupervisorTask`。
+ * 同一会话中的每次发送都有独立 taskId；无会话的请求保留同命题续跑语义。
  */
-export function dispatchTask(request: DispatchRequest): DispatchHandle {
+export function dispatchTask(
+  request: DispatchRequest,
+  runtimeOptions: DispatchRuntimeOptions = {},
+): DispatchHandle {
   const input = request.input.trim();
   if (input.length === 0) throw new Error('输入为空');
-  const args =
-    request.mode === 'chatbi'
-      ? ['--import', 'tsx', ENTRY, '--ask', input]
-      : request.mode === 'rihua'
-        ? ['--import', 'tsx', ENTRY, '--topic', input]
-        : ['--import', 'tsx', ENTRY, '--input', input];
+
+  const tasksDir = runtimeOptions.tasksDir ?? path.resolve(REPO_ROOT, 'tasks');
+  const settingsFile = runtimeOptions.settingsFile ?? DEFAULT_SETTINGS_FILE;
   // 每次发送都是一轮；即使原文相同，也不能覆盖此前的问答。
-  const taskId = request.sessionId === undefined
-    ? deriveTaskId(input)
-    : deriveTaskId(input, `${request.sessionId}:${randomUUID()}`);
-  if (request.sessionId !== undefined) args.push('--task-id', taskId, '--session', request.sessionId);
-  if (request.dryRun) args.push('--dry-run');
-  const child = spawn(process.execPath, args, { cwd: REPO_ROOT, stdio: 'ignore', detached: false });
-  child.on('error', () => {}); // 进程级失败由任务目录的 FAILED 状态呈现（R-ERR-03 不静默靠文件）
-  child.unref();
-  return { taskId, pid: child.pid };
+  const taskId =
+    request.sessionId === undefined
+      ? deriveTaskId(input)
+      : deriveTaskId(input, `${request.sessionId}:${randomUUID()}`);
+
+  if (!request.dryRun) loadLocalEnv();
+  // 非 dryRun 时在返回前同步校验密钥并构造 provider，缺密钥立即抛错，不让前端空等 SSE。
+  const provider = request.dryRun
+    ? createSupervisorDryRunProvider()
+    : createZhipuProvider(loadZhipuConfig(process.env));
+
+  const settings = readRuntimeAgentSettings(settingsFile);
+  const customSkills = settings.skills;
+  const mcp =
+    !request.dryRun && settings.mcpServers.some((server) => server.enabled)
+      ? createRihuaMcpExtension({
+          servers: settings.mcpServers,
+          logPath: path.join(tasksDir, taskId, 'mcp.log'),
+        })
+      : undefined;
+  const reviewScoutMcp: SupervisorRunOptions['reviewScoutMcp'] =
+    mcp === undefined
+      ? undefined
+      : {
+          extension: mcp.extension,
+          gaps: mcp.gaps,
+          serverNamespaces: mcp.serverNamespaces,
+          resourceToolNames: MCP_RESOURCE_TOOL_NAMES,
+        };
+
+  void (async () => {
+    const dwDataSource = await getSharedDwDataSource();
+    await runSupervisorTask({
+      input,
+      tasksDir,
+      taskId,
+      ...(request.sessionId === undefined ? {} : { sessionId: request.sessionId }),
+      provider,
+      dryRun: request.dryRun,
+      cwd: REPO_ROOT,
+      ...(dwDataSource === undefined ? {} : { dwDataSource }),
+      ...(customSkills.length > 0 ? { customSkills } : {}),
+      ...(reviewScoutMcp === undefined ? {} : { reviewScoutMcp }),
+    });
+  })().catch((error: unknown) => {
+    const message = error instanceof Error ? (error.stack ?? error.message) : String(error);
+    process.stderr.write(`[panel] 任务 ${taskId} 执行失败：${message}\n`);
+  });
+
+  return { taskId };
 }
 
 // ---------------------------------------------------------------------------
@@ -304,8 +419,25 @@ export async function readWarehouseStats(): Promise<WarehouseStats> {
   }
 }
 
+const QueriesContainerSchema = z.object({
+  queries: z.array(z.unknown()),
+});
+
+const QueryMetricUsageItemSchema = z.object({
+  evidence: z.object({
+    metric: z.object({
+      name: z.string().min(1),
+    }),
+  }),
+});
+
+const LegacyResultMetricSchema = z.object({
+  metric: z.string().min(1),
+});
+
 /**
- * 指标使用热度：从每个任务的 answer/result.json 里读实际用到的指标并计数。
+ * 指标使用热度：优先从 M9 的 data/queries.json 统计 queries[].evidence.metric.name，
+ * 同时保留对历史 answer/result.json 的只读兼容。
  * 这是真实使用数据（不是造出来的热度），也是"哪些口径最常被问"的答案。
  */
 export function readMetricUsage(rootDir: string, maxTasks = 200): MetricUsage {
@@ -315,13 +447,37 @@ export function readMetricUsage(rootDir: string, maxTasks = 200): MetricUsage {
   const entries = fs.readdirSync(rootDir, { withFileTypes: true }).filter((entry) => entry.isDirectory());
   for (const entry of entries.slice(0, maxTasks)) {
     if (RESERVED_DIRS.has(entry.name) || entry.name === 'evals' || entry.name === 'evals-dryrun') continue;
+
+    const queriesFile = path.join(rootDir, entry.name, 'data', 'queries.json');
+    if (fs.existsSync(queriesFile)) {
+      try {
+        const container = QueriesContainerSchema.safeParse(
+          JSON.parse(fs.readFileSync(queriesFile, 'utf8')) as unknown,
+        );
+        if (container.success) {
+          for (const query of container.data.queries) {
+            const parsed = QueryMetricUsageItemSchema.safeParse(query);
+            if (!parsed.success) continue;
+            const metricName = parsed.data.evidence.metric.name;
+            totalAnswers += 1;
+            counts.set(metricName, (counts.get(metricName) ?? 0) + 1);
+          }
+        }
+      } catch {
+        // 半截写入的结果文件不影响热度统计（面板不因一行坏数据整页失败）
+      }
+      continue;
+    }
+
     const resultFile = path.join(rootDir, entry.name, 'answer', 'result.json');
     if (!fs.existsSync(resultFile)) continue;
     try {
-      const parsed = JSON.parse(fs.readFileSync(resultFile, 'utf8')) as { metric?: unknown };
-      if (typeof parsed.metric !== 'string' || parsed.metric.length === 0) continue;
+      const parsed = LegacyResultMetricSchema.safeParse(
+        JSON.parse(fs.readFileSync(resultFile, 'utf8')) as unknown,
+      );
+      if (!parsed.success) continue;
       totalAnswers += 1;
-      counts.set(parsed.metric, (counts.get(parsed.metric) ?? 0) + 1);
+      counts.set(parsed.data.metric, (counts.get(parsed.data.metric) ?? 0) + 1);
     } catch {
       // 半截写入的结果文件不影响热度统计（面板不因一行坏数据整页失败）
     }

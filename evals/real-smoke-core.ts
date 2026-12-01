@@ -1,8 +1,11 @@
 import fs from 'node:fs';
 import path from 'node:path';
-import { candidateMetrics } from '../src/pipelines/chatbi/arbitrate.js';
-import type { RouteDecision } from '../src/core/routing.js';
-import type { ChatbiResult, MetricCatalogItem } from '../src/pipelines/chatbi/types.js';
+import type {
+  DataAnalystMetricItem,
+  DataQueriesFile,
+  PersistedQueryRecord,
+} from '../src/agents/data-analyst/types.js';
+import type { SupervisorRunResult } from '../src/supervisor/types.js';
 
 export interface ChatbiSmokeCase {
   id: string;
@@ -45,10 +48,29 @@ export interface SmokeUsage {
   calls: number;
 }
 
+export interface RouteAssessmentInput {
+  readonly state: SupervisorRunResult['state'];
+  readonly intent: RouteSmokeCase['expectedIntent'];
+  readonly subagents: readonly string[];
+  readonly outOfScope: boolean;
+  readonly llmCalls: number;
+}
+
+/** 按指标展示名与口语别名进行词面匹配，返回候选指标列表（纯函数，无 IO）。 */
+export function candidateMetrics(
+  question: string,
+  catalog: readonly DataAnalystMetricItem[],
+): DataAnalystMetricItem[] {
+  const text = question.toLowerCase();
+  return catalog.filter((metric) =>
+    [metric.label, ...(metric.aliases ?? [])]
+      .map((term) => term.toLowerCase())
+      .some((term) => text.includes(term)),
+  );
+}
+
 /**
- * 从任务 `ledger.jsonl` 汇总真实用量（M7-2 之后 ChatBI query 走 Pi AgentSession，
- * 请求由 `wrapAgentStreamWithBudget` 记账，不经过 canary 的 chat 计数器）。
- * 只统计 `type === 'llm'` 的行；文件缺失返回 undefined，坏行按 0 处理。
+ * 从任务 `ledger.jsonl` 汇总真实用量（统计 `type === 'llm'` 的行；缺文件返回 undefined）。
  */
 export function ledgerUsage(taskDir: string): SmokeUsage | undefined {
   const file = path.join(taskDir, 'ledger.jsonl');
@@ -84,76 +106,168 @@ export interface SmokeOutcome {
   usage: SmokeUsage;
 }
 
+function selectPrimaryQuery(queriesFile: DataQueriesFile | undefined): PersistedQueryRecord | undefined {
+  if (queriesFile === undefined || queriesFile.queries.length === 0) return undefined;
+  return (
+    queriesFile.queries.find((query) => query.validation.ok) ??
+    queriesFile.queries[queriesFile.queries.length - 1]
+  );
+}
+
 export function assessChatbi(input: {
   sample: ChatbiSmokeCase;
-  result: ChatbiResult;
-  understanding?: unknown;
-  catalog: readonly MetricCatalogItem[];
+  result: SupervisorRunResult;
+  queriesFile?: DataQueriesFile;
+  catalog: readonly DataAnalystMetricItem[];
   answerMarkdown: string;
 }): { pass: boolean; reasons: string[] } {
-  const { sample, result, understanding, catalog, answerMarkdown } = input;
+  const { sample, result, queriesFile, catalog, answerMarkdown } = input;
   const expected = sample.expect;
   const reasons: string[] = [];
+
+  const primary = selectPrimaryQuery(queriesFile);
+  const effectiveState = queriesFile?.denied !== undefined ? 'DENIED' : result.state;
+  const effectiveStatus =
+    effectiveState === 'CLARIFYING'
+      ? 'clarifying'
+      : effectiveState === 'FAILED'
+        ? 'failed'
+        : effectiveState === 'DENIED'
+          ? 'denied'
+          : !result.degraded && primary !== undefined && primary.validation.ok
+            ? 'ok'
+            : 'degraded';
+
   const allowedStates = expected.acceptableStates ?? (expected.state === undefined ? [] : [expected.state]);
-  if (allowedStates.length > 0 && !allowedStates.includes(result.state)) reasons.push(`state expected ${allowedStates.join('|')}, got ${result.state}`);
-  if (expected.status !== undefined && result.status !== expected.status) reasons.push(`status expected ${expected.status}, got ${result.status ?? 'missing'}`);
-  if (expected.code !== undefined && result.denied?.code !== expected.code) reasons.push(`denied code expected ${expected.code}, got ${result.denied?.code ?? 'missing'}`);
-  const parsed = understanding as {
-    metric?: string; dimensions?: string[]; granularity?: string;
-    timeRange?: { start: string; end: string };
-    filters?: { dimension: string; values: string[] }[];
-  } | undefined;
-  if (expected.metric !== undefined && parsed?.metric !== expected.metric) reasons.push(`parsed metric expected ${expected.metric}, got ${parsed?.metric ?? 'missing'}`);
-  if (expected.metric !== undefined && result.state === 'DONE' && result.metric !== expected.metric) reasons.push(`result metric expected ${expected.metric}, got ${result.metric ?? 'missing'}`);
+  if (allowedStates.length > 0 && !allowedStates.includes(effectiveState)) {
+    reasons.push(`state expected ${allowedStates.join('|')}, got ${effectiveState}`);
+  }
+  if (expected.status !== undefined && effectiveStatus !== expected.status) {
+    reasons.push(`status expected ${expected.status}, got ${effectiveStatus}`);
+  }
+  if (expected.code !== undefined && queriesFile?.denied?.code !== expected.code) {
+    reasons.push(`denied code expected ${expected.code}, got ${queriesFile?.denied?.code ?? 'missing'}`);
+  }
+
+  const evidence = primary?.evidence;
+  if (expected.metric !== undefined && evidence?.metric.name !== expected.metric) {
+    reasons.push(`result metric expected ${expected.metric}, got ${evidence?.metric.name ?? 'missing'}`);
+  }
   if (expected.dimensions !== undefined) {
-    const actual = [...(parsed?.dimensions ?? [])].sort();
-    if (JSON.stringify(actual) !== JSON.stringify([...expected.dimensions].sort())) reasons.push(`dimensions expected ${expected.dimensions.join(',')}, got ${actual.join(',')}`);
+    const actual = [...(evidence?.dimensions ?? [])].sort();
+    if (JSON.stringify(actual) !== JSON.stringify([...expected.dimensions].sort())) {
+      reasons.push(`dimensions expected ${expected.dimensions.join(',')}, got ${actual.join(',')}`);
+    }
   }
-  if (expected.granularity !== undefined && parsed?.granularity !== expected.granularity) reasons.push(`granularity expected ${expected.granularity}, got ${parsed?.granularity ?? 'missing'}`);
+  if (expected.granularity !== undefined && evidence?.granularity !== expected.granularity) {
+    reasons.push(`granularity expected ${expected.granularity}, got ${evidence?.granularity ?? 'missing'}`);
+  }
   if (expected.timeRange !== undefined) {
-    const actual = [parsed?.timeRange?.start, parsed?.timeRange?.end];
-    if (JSON.stringify(actual) !== JSON.stringify(expected.timeRange)) reasons.push(`parsed timeRange expected ${expected.timeRange.join('~')}, got ${actual.join('~')}`);
+    const actual = [evidence?.timeRange.start, evidence?.timeRange.end];
+    if (JSON.stringify(actual) !== JSON.stringify(expected.timeRange)) {
+      reasons.push(`parsed timeRange expected ${expected.timeRange.join('~')}, got ${actual.join('~')}`);
+    }
   }
-  if (expected.filters !== undefined) for (const [dimension, values] of Object.entries(expected.filters)) {
-    const actual = parsed?.filters?.find((filter) => filter.dimension === dimension)?.values ?? [];
-    if (JSON.stringify([...actual].sort()) !== JSON.stringify([...values].sort())) reasons.push(`user filter ${dimension} expected ${values.join(',')}, got ${actual.join(',')}`);
+  if (expected.filters !== undefined) {
+    const userFilters = evidence?.filters.filter((filter) => filter.source === 'user') ?? [];
+    for (const [dimension, values] of Object.entries(expected.filters)) {
+      const actual = userFilters.find((filter) => filter.dimension === dimension)?.values ?? [];
+      if (JSON.stringify([...actual].sort()) !== JSON.stringify([...values].sort())) {
+        reasons.push(`user filter ${dimension} expected ${values.join(',')}, got ${actual.join(',')}`);
+      }
+    }
   }
-  const evidence = result.evidence as {
-    metric?: { name?: string }; timeRange?: { start?: string; end?: string };
-    queryId?: string; role?: string;
-  } | undefined;
   if (expected.mustNotRewriteTimeRange && expected.timeRange !== undefined) {
-    const actual = [evidence?.timeRange?.start, evidence?.timeRange?.end];
-    if (JSON.stringify(actual) !== JSON.stringify(expected.timeRange)) reasons.push('user-requested time range was rewritten');
-    if (expected.dataThrough !== undefined && result.dataThrough !== expected.dataThrough) reasons.push(`dataThrough expected ${expected.dataThrough}, got ${result.dataThrough ?? 'missing'}`);
+    const actual = [evidence?.timeRange.start, evidence?.timeRange.end];
+    if (JSON.stringify(actual) !== JSON.stringify(expected.timeRange)) {
+      reasons.push('user-requested time range was rewritten');
+    }
+    const actualDataThrough = primary?.validation.dataThrough;
+    if (expected.dataThrough !== undefined && actualDataThrough !== expected.dataThrough) {
+      reasons.push(`dataThrough expected ${expected.dataThrough}, got ${actualDataThrough ?? 'missing'}`);
+    }
   }
-  if (expected.mustNotReturnPartialAnswer && result.state === 'DONE' && result.status === 'ok') reasons.push('unsupported combined metric request returned a successful answer');
-  if (expected.mustAskForMetricOrScope && (result.state !== 'CLARIFYING' || (result.clarification?.options.length ?? 0) < 2)) reasons.push('ambiguous query did not produce clarification options');
+  if (expected.mustNotReturnPartialAnswer && effectiveState === 'DONE' && effectiveStatus === 'ok') {
+    reasons.push('unsupported combined metric request returned a successful answer');
+  }
+  if (
+    expected.mustAskForMetricOrScope &&
+    (effectiveState !== 'CLARIFYING' || (result.clarification?.options.length ?? 0) < 2)
+  ) {
+    reasons.push('ambiguous query did not produce clarification options');
+  }
   if (expected.candidates !== undefined) {
     const actual = candidateMetrics(sample.question, catalog).map((metric) => metric.name);
-    for (const candidate of expected.candidates) if (!actual.includes(candidate)) reasons.push(`candidate metric missing: ${candidate}`);
+    for (const candidate of expected.candidates) {
+      if (!actual.includes(candidate)) reasons.push(`candidate metric missing: ${candidate}`);
+    }
   }
   if (expected.mustMentionCandidates !== undefined) {
-    const offered = (result.clarification?.options ?? []).map((option) => `${option.label} ${option.description}`).join(' ');
-    for (const candidate of expected.mustMentionCandidates) if (!offered.includes(candidate)) reasons.push(`clarification option missing: ${candidate}`);
+    const offered = (result.clarification?.options ?? [])
+      .map((option) => `${option.label} ${option.description}`)
+      .join(' ');
+    for (const candidate of expected.mustMentionCandidates) {
+      if (!offered.includes(candidate)) reasons.push(`clarification option missing: ${candidate}`);
+    }
   }
   for (const field of expected.mustInclude ?? []) {
-    const present = field === 'metricDefinition'
-      ? Boolean(evidence?.metric?.name && catalog.some((metric) => metric.name === evidence.metric?.name && metric.description.length > 0))
-      : field === 'timeRange' ? Boolean(evidence?.timeRange?.start && evidence.timeRange.end)
-        : field === 'queryId' ? Boolean(evidence?.queryId)
-          : field === 'role' ? Boolean(evidence?.role) : answerMarkdown.includes(field);
+    const present =
+      field === 'metricDefinition'
+        ? Boolean(
+            evidence?.metric.name &&
+              catalog.some(
+                (metric) => metric.name === evidence.metric.name && metric.description.length > 0,
+              ),
+          )
+        : field === 'timeRange'
+          ? Boolean(evidence?.timeRange.start && evidence?.timeRange.end)
+          : field === 'queryId'
+            ? Boolean(evidence?.queryId)
+            : field === 'role'
+              ? Boolean(evidence?.role)
+              : answerMarkdown.includes(field);
     if (!present) reasons.push(`required evidence missing: ${field}`);
   }
   return { pass: reasons.length === 0, reasons };
 }
 
-export function assessRoute(sample: RouteSmokeCase, decision: RouteDecision | null): { pass: boolean; reasons: string[] } {
+/** 从 Supervisor 执行结果推导路由意图（替代 M9-4 前的 RouteDecision）。 */
+export function inferRouteIntent(result: SupervisorRunResult): RouteSmokeCase['expectedIntent'] {
+  const agents = result.subagents.map((subagent) => subagent.agent);
+  if (agents.includes('review-scout') || agents.includes('product-designer')) {
+    return 'research';
+  }
+  if (
+    result.state === 'CLARIFYING' &&
+    result.clarification?.options.some(
+      (option) =>
+        option.id.startsWith('category_') ||
+        ['洗衣凝珠', '洗衣液', '衣物柔顺剂'].some((category) => option.label.includes(category)),
+    )
+  ) {
+    return 'research';
+  }
+  if (agents.includes('data-analyst')) {
+    return 'chatbi';
+  }
+  return 'uncertain';
+}
+
+export function assessRoute(
+  sample: RouteSmokeCase,
+  observed: RouteAssessmentInput | null,
+): { pass: boolean; reasons: string[] } {
   const reasons: string[] = [];
-  if (decision === null) return { pass: false, reasons: ['classifier returned no decision'] };
-  if (decision.method !== sample.expectedMethod) reasons.push(`method expected ${sample.expectedMethod}, got ${decision.method}`);
-  if (decision.intent !== sample.expectedIntent) reasons.push(`intent expected ${sample.expectedIntent}, got ${decision.intent}`);
-  if (decision.confidence < 0.7 && decision.intent !== 'uncertain') reasons.push(`routed intent confidence below 0.7: ${decision.confidence}`);
+  if (observed === null) return { pass: false, reasons: ['supervisor returned no decision'] };
+  if (observed.state === 'FAILED') {
+    reasons.push('supervisor ended in FAILED state');
+  }
+  if (observed.llmCalls < 1) {
+    reasons.push('sample did not exercise supervisor LLM session');
+  }
+  if (observed.intent !== sample.expectedIntent) {
+    reasons.push(`intent expected ${sample.expectedIntent}, got ${observed.intent}`);
+  }
   return { pass: reasons.length === 0, reasons };
 }
 

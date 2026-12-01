@@ -1,9 +1,16 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { z } from 'zod';
-import type { Feature, LedgerLine, Review } from '../../src/pipelines/rihua/types.js';
-import { LedgerLineSchema, ReviewSchema } from '../../src/pipelines/rihua/types.js';
-import type { ParsedInsight } from '../score.js';
+import type { Feature } from '../../src/agents/product-designer/types.js';
+import { ReviewSchema, type Review } from '../../src/agents/review-scout/index.js';
+import { LedgerLineSchema, type LedgerLine } from '../../src/core/types.js';
+import {
+  checkFeatureRules,
+  checkPrdSections,
+  coverageOfInsights,
+  summarizeLedger,
+  type ParsedInsight,
+} from '../score.js';
 
 /** 评测固定配置（R-TST-06：命题 / 数据集 / 种子在 evals/config.json 固化）。 */
 export const EVAL_CONFIG = z
@@ -22,8 +29,8 @@ export const CHECKLIST = JSON.parse(
   fs.readFileSync(new URL('../golden/prd-checklist.json', import.meta.url), 'utf8'),
 );
 
-/** 评测档位：A 单 agent / C 混合（B 纯 workflow 档按验收人要求移除，见 docs/M3-eval-report.md）。 */
-export type TierName = 'A' | 'C';
+/** 评测档位：M9-4 起升级为 A 单 agent 基线 vs S Supervisor-Subagent（原 B/C 档已退出，见 docs/M9-plan.md）。 */
+export type TierName = 'A' | 'S';
 
 /** 各档的任务 id：同一命题加档位后缀，互不覆盖。 */
 export function evalTaskId(tier: TierName, attempt = 1): string {
@@ -76,7 +83,10 @@ export function parseInsightsMarkdown(markdown: string): ParsedInsight[] {
     insights.push({
       id,
       statement,
-      sourceIds: sourcesRaw.split('、').map((s) => s.trim()).filter((s) => s.length > 0),
+      sourceIds: sourcesRaw
+        .split('、')
+        .map((s) => s.trim())
+        .filter((s) => s.length > 0 && s !== '（无引用）'),
     });
   }
   return insights;
@@ -94,7 +104,21 @@ export interface TierArtifact {
   wallclockMs: number;
 }
 
-/** 统一从任务目录读产物（各档同一读法，产物即契约）。 */
+export interface TierRow {
+  tier: string;
+  state: string;
+  insights: number;
+  coverage: number;
+  checklist: string;
+  tokens: number;
+  costCNY: number;
+  llmCalls: number;
+  toolCalls: number;
+  wallclockMs: number;
+  gaps: number;
+}
+
+/** 统一从任务目录读产物（同时兼容 S 档 design/insights.md 与 A 档 analysis/insights.md）。 */
 export function readTierArtifact(tier: TierName, tasksRoot: string): TierArtifact {
   const taskId = resolveTierTaskId(tier, tasksRoot);
   const taskDir = path.join(tasksRoot, taskId);
@@ -114,13 +138,16 @@ export function readTierArtifact(tier: TierName, tasksRoot: string): TierArtifac
     .filter((dir) => fs.existsSync(dir))
     .flatMap((dir) => readTaskLedger(dir));
 
-  const reviews = read('raw/reviews.jsonl') === null
-    ? []
-    : (read('raw/reviews.jsonl') as string)
-        .split('\n')
-        .filter((line) => line.trim().length > 0)
-        .map((line) => ReviewSchema.parse(JSON.parse(line)));
+  const reviewsRaw = read('raw/reviews.jsonl');
+  const reviews =
+    reviewsRaw === null
+      ? []
+      : reviewsRaw
+          .split('\n')
+          .filter((line) => line.trim().length > 0)
+          .map((line) => ReviewSchema.parse(JSON.parse(line)));
 
+  const insightsRaw = read('design/insights.md') ?? read('analysis/insights.md');
   const prdMd = read('design/prd.md');
   const featuresRaw = read('design/features.json');
   const features =
@@ -130,11 +157,37 @@ export function readTierArtifact(tier: TierName, tasksRoot: string): TierArtifac
     tier,
     taskId,
     stateName: state?.state ?? 'MISSING',
-    insights: read('analysis/insights.md') === null ? [] : parseInsightsMarkdown(read('analysis/insights.md') as string),
+    insights: insightsRaw === null ? [] : parseInsightsMarkdown(insightsRaw),
     prdMd,
     features,
     ledger,
     reviews,
     wallclockMs,
+  };
+}
+
+/** 将单档产物与账本汇总为统一对比行（数字全部由代码复算，R-TST-05）。 */
+export function tierRow(artifact: TierArtifact): TierRow {
+  const validSourceIds = new Set(artifact.reviews.map((r) => r.sourceId));
+  const coverage = coverageOfInsights(artifact.insights, validSourceIds);
+  const checklist = [
+    ...(artifact.prdMd === null ? [] : checkPrdSections(artifact.prdMd)),
+    ...(artifact.features === null ? [] : checkFeatureRules(artifact.features)),
+  ];
+  const passed = checklist.filter((c) => c.pass).length;
+  const ledger = summarizeLedger(artifact.ledger);
+  const failedChecks = checklist.filter((c) => !c.pass).map((c) => c.id);
+  return {
+    tier: artifact.tier,
+    state: artifact.stateName,
+    insights: artifact.insights.length,
+    coverage: coverage.total === 0 ? 0 : coverage.ratio,
+    checklist: `${passed}/${checklist.length}${failedChecks.length > 0 ? `（未过：${failedChecks.join(',')}）` : ''}`,
+    tokens: ledger.tokens,
+    costCNY: ledger.costCNY,
+    llmCalls: ledger.llmCalls,
+    toolCalls: ledger.toolCalls,
+    wallclockMs: artifact.wallclockMs,
+    gaps: (artifact.prdMd === null ? 1 : 0) + (artifact.insights.length === 0 ? 1 : 0),
   };
 }

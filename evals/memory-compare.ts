@@ -1,18 +1,21 @@
 import fs from 'node:fs';
 import path from 'node:path';
-import { createDryRunProvider, createZhipuProvider, loadZhipuConfig, ProviderNotConfiguredError } from '../src/pipelines/rihua/models.js';
-import { runResearch } from '../src/pipelines/rihua/state-machine.js';
-import type { NodeDefinition } from '../src/pipelines/rihua/state-machine.js';
-import type { TaskState } from '../src/pipelines/rihua/types.js';
-import { LedgerLineSchema } from '../src/pipelines/rihua/types.js';
-import { createAnalystNode } from '../src/pipelines/rihua/nodes/analyst.js';
-import { createCriticNode } from '../src/pipelines/rihua/nodes/critic.js';
-import { createDesignerNode } from '../src/pipelines/rihua/nodes/designer.js';
-import { createPlanNode } from '../src/pipelines/rihua/nodes/plan.js';
-import { createScoutNode, type ScoutToolset } from '../src/pipelines/rihua/nodes/scout.js';
-import { listReviews as queryReviews } from '../src/mcp/rihua-data/data-source.js';
-import { MemoryStore } from '../src/pipelines/rihua/memory/store.js';
-import { createMemoryWriter } from '../src/pipelines/rihua/memory/writer.js';
+import { createZhipuProvider, loadZhipuConfig, ProviderNotConfiguredError } from '../src/core/llm-provider.js';
+import { LedgerLineSchema, TaskStateSchema, type LlmProvider, type TaskState } from '../src/core/types.js';
+import {
+  MEMORY_AUDIT_FILE,
+  MEMORY_DIR,
+  MEMORY_RESULT_FILE,
+  MemoryStore,
+  MemoryWriteResultSchema,
+  type MemoryWriteResult,
+} from '../src/memory/index.js';
+import {
+  SUPERVISOR_MEMORY_DIR,
+  createSupervisorDryRunProvider,
+  runSupervisorTask,
+  type SupervisorRunResult,
+} from '../src/supervisor/index.js';
 import { EVAL_CONFIG } from './runners/harness.js';
 import { assertEvalTargetsAvailable, resolveEvalIsolation, type EvalIsolationPaths } from './isolation.js';
 import { summarizeLedger } from './score.js';
@@ -30,11 +33,7 @@ const HELD_OUT_TOPICS = [
   '洗衣凝珠母婴细分市场的产品机会',
 ] as const;
 
-const MEMORY_PIPELINE = 'rihua-eval-mem';
-
-function toolset(): ScoutToolset {
-  return { listReviews: queryReviews };
-}
+const MEMORY_PIPELINE = 'supervisor-eval-mem';
 
 function memTaskId(topic: string): string {
   const slug = topic.replace(/[^\p{Script=Han}\w]+/gu, '-').slice(0, 24);
@@ -42,24 +41,21 @@ function memTaskId(topic: string): string {
 }
 
 function runMemTier(
-  provider: ReturnType<typeof createDryRunProvider> | ReturnType<typeof createZhipuProvider>,
+  provider: LlmProvider,
+  dryRun: boolean,
   topic: string,
   isolation: EvalIsolationPaths,
-): Promise<TaskState> {
+): Promise<SupervisorRunResult> {
   const store = new MemoryStore(isolation.memoryStoreRoot, MEMORY_PIPELINE);
-  const nodes: NodeDefinition[] = [
-    createPlanNode({ provider, memoryStore: store }),
-    createScoutNode({ provider, toolset: toolset() }),
-    createAnalystNode({ provider }),
-    createDesignerNode({ provider }),
-    createCriticNode({ provider }),
-  ];
-  return runResearch({
-    rootDir: isolation.tasksRoot,
+  return runSupervisorTask({
+    input: topic,
+    tasksDir: isolation.tasksRoot,
     taskId: memTaskId(topic),
-    topic,
-    nodes,
-    memoryWriter: createMemoryWriter({ provider, store }),
+    provider,
+    dryRun,
+    reviewTargetCount: EVAL_CONFIG.targetReviewCount,
+    enableMemory: true,
+    memoryStore: store,
   });
 }
 
@@ -73,7 +69,7 @@ interface MemRow {
   llmCalls: number;
 }
 
-/** 最近一次 `op=recall` 的命中条数（M8-1 起以 audit 为准，不再依赖 plan.priorFindings）。 */
+/** 最近一次 `op=recall` 的命中条数（M8-1 起以 audit 为准）。 */
 function readRecallCount(auditPath: string, taskId: string): number {
   if (!fs.existsSync(auditPath)) return 0;
   let count = 0;
@@ -87,12 +83,14 @@ function readRecallCount(auditPath: string, taskId: string): number {
 
 function readRow(run: string, topic: string, tasksRoot: string, auditPath: string): MemRow {
   const taskDir = path.join(tasksRoot, memTaskId(topic));
-  const state = JSON.parse(fs.readFileSync(path.join(taskDir, 'state.json'), 'utf8')) as TaskState;
+  const state: TaskState = TaskStateSchema.parse(
+    JSON.parse(fs.readFileSync(path.join(taskDir, 'state.json'), 'utf8')) as unknown,
+  );
   const ledger = fs
     .readFileSync(path.join(taskDir, 'ledger.jsonl'), 'utf8')
     .split('\n')
     .filter((l) => l.trim().length > 0)
-    .map((l) => LedgerLineSchema.parse(JSON.parse(l)));
+    .map((l) => LedgerLineSchema.parse(JSON.parse(l) as unknown));
   const summary = summarizeLedger(ledger);
   return {
     run,
@@ -114,7 +112,7 @@ async function main(): Promise<void> {
     taskDirs: [
       path.join(isolation.tasksRoot, memTaskId(HELD_OUT_TOPICS[0])),
       path.join(isolation.tasksRoot, memTaskId(HELD_OUT_TOPICS[1])),
-      path.join(isolation.memoryStoreRoot, '_memory', MEMORY_PIPELINE),
+      path.join(isolation.memoryStoreRoot, MEMORY_DIR, MEMORY_PIPELINE),
     ],
     reportFiles: [reportPath],
   });
@@ -123,17 +121,19 @@ async function main(): Promise<void> {
     const envPath = path.join(process.cwd(), '.env');
     if (fs.existsSync(envPath)) process.loadEnvFile(envPath);
   }
-  const provider = dryRun ? createDryRunProvider() : createZhipuProvider(loadZhipuConfig(process.env));
+  const provider = dryRun
+    ? createSupervisorDryRunProvider()
+    : createZhipuProvider(loadZhipuConfig(process.env));
 
   // 冷/热目录由 isolation.runId 构造性隔离，不做删除
   fs.mkdirSync(isolation.tasksRoot, { recursive: true });
   fs.mkdirSync(isolation.resultsDir, { recursive: true });
 
-  await runMemTier(provider, HELD_OUT_TOPICS[0], isolation);
-  const warmState = await runMemTier(provider, HELD_OUT_TOPICS[1], isolation);
+  await runMemTier(provider, dryRun, HELD_OUT_TOPICS[0], isolation);
+  const warmResultState = await runMemTier(provider, dryRun, HELD_OUT_TOPICS[1], isolation);
 
   const store = new MemoryStore(isolation.memoryStoreRoot, MEMORY_PIPELINE);
-  const auditPath = path.join(store.dir, 'audit.jsonl');
+  const auditPath = path.join(store.dir, MEMORY_AUDIT_FILE);
   const rows = [
     readRow('冷启动', HELD_OUT_TOPICS[0], isolation.tasksRoot, auditPath),
     readRow('预热', HELD_OUT_TOPICS[1], isolation.tasksRoot, auditPath),
@@ -144,18 +144,11 @@ async function main(): Promise<void> {
   const warmResultPath = path.join(
     isolation.tasksRoot,
     memTaskId(HELD_OUT_TOPICS[1]),
-    'memory',
-    'result.json',
+    SUPERVISOR_MEMORY_DIR,
+    MEMORY_RESULT_FILE,
   );
-  const warmResult = fs.existsSync(warmResultPath)
-    ? (JSON.parse(fs.readFileSync(warmResultPath, 'utf8')) as {
-        status?: string;
-        added?: number;
-        updated?: number;
-        deleted?: number;
-        rejected?: unknown[];
-        gaps?: string[];
-      })
+  const warmResult: Partial<MemoryWriteResult> = fs.existsSync(warmResultPath)
+    ? MemoryWriteResultSchema.parse(JSON.parse(fs.readFileSync(warmResultPath, 'utf8')) as unknown)
     : {};
 
   const report = [
@@ -173,7 +166,7 @@ async function main(): Promise<void> {
     '',
     `- 预热写入结果：status=${warmResult.status ?? 'n/a'}，add=${warmResult.added ?? 0} / update=${warmResult.updated ?? 0} / delete=${warmResult.deleted ?? 0} / reject=${(warmResult.rejected ?? []).length}`,
     `- 记忆审计行数：${auditLines.length}（audit.jsonl：${auditPath}）`,
-    '- 口径：dry-run 下 Plan 为确定性输出，召回条数以 audit.jsonl 的 op=recall 为准',
+    '- 口径：dry-run 下采用确定性 Supervisor Dry-Run Provider（显式开启 enableMemory），召回条数以 audit.jsonl 的 op=recall 为准',
     '- token/成本差：由上表 ledger 数字直接相减，不复述、不手填（R-TST-05）',
     '- 洞察质量（人工 1–5 分）：冷启动 ____ ｜ 预热 ____',
     '- 记忆污染数（人工对照 audit.jsonl 与本次数据判定）：____',
@@ -182,7 +175,7 @@ async function main(): Promise<void> {
 
   fs.writeFileSync(reportPath, report, 'utf8');
   process.stdout.write(report);
-  process.stdout.write(`\n[eval] 预热跑终态 ${warmState.state}；已写入 ${reportPath}\n`);
+  process.stdout.write(`\n[eval] 预热跑终态 ${warmResultState.state}；已写入 ${reportPath}\n`);
 }
 
 try {

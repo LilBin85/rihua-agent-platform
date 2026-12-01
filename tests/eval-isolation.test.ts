@@ -9,7 +9,7 @@ import {
   isValidEvalRunId,
   resolveEvalIsolation,
 } from '../evals/isolation.js';
-import { MemoryStore } from '../src/pipelines/rihua/memory/store.js';
+import { MemoryStore } from '../src/memory/index.js';
 
 const tempDirs: string[] = [];
 

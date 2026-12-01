@@ -2,20 +2,195 @@ import { useEffect, useMemo, useState } from 'react';
 import type { TaskSnapshot } from '../../core/inspect';
 import { fetchFirstArtifact } from './api';
 import { dimensionName, formatMetric, growthText, metricName, unitName } from './labels';
-import { answerCandidates, CHATBI_ANSWER_MD, yearFallbackQuestion } from './story';
+import {
+  answerCandidates,
+  CHATBI_ANSWER_MD,
+  SUPERVISOR_FINAL_RESPONSE,
+  yearFallbackQuestion,
+} from './story';
+
+function isPlainObject(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value);
+}
+
+interface NormalizedAnswerView {
+  readonly denied?: { readonly code: string; readonly message: string };
+  readonly rows: Record<string, unknown>[];
+  readonly evidence: Record<string, unknown>;
+  readonly gaps: string[];
+  readonly arbitration?: {
+    readonly metric: string;
+    readonly confidence: number;
+    readonly reasoning: string;
+    readonly alternatives: string[];
+  };
+  readonly selfCorrection?: { readonly rounds: number };
+  readonly requestedTimeRange?: { readonly start: string; readonly end: string };
+  readonly dataThrough?: string;
+}
+
+function normalizeAnswerPayload(raw: Record<string, unknown>): NormalizedAnswerView {
+  const deniedRaw = isPlainObject(raw.denied) ? raw.denied : undefined;
+  const denied =
+    deniedRaw !== undefined &&
+    typeof deniedRaw.code === 'string' &&
+    typeof deniedRaw.message === 'string'
+      ? { code: deniedRaw.code, message: deniedRaw.message }
+      : undefined;
+
+  if (Array.isArray(raw.queries)) {
+    const records: Record<string, unknown>[] = [];
+    for (const item of raw.queries) {
+      if (isPlainObject(item)) records.push(item);
+    }
+
+    const hasValidValue = (record: Record<string, unknown>): boolean =>
+      Array.isArray(record.rows) &&
+      record.rows.some((row) => isPlainObject(row) && row.value !== null && row.value !== undefined);
+
+    let chosen: Record<string, unknown> | undefined;
+    for (let index = records.length - 1; index >= 0; index -= 1) {
+      const candidate = records[index];
+      if (candidate === undefined) continue;
+      const validation = isPlainObject(candidate.validation) ? candidate.validation : undefined;
+      if (validation?.ok !== false && hasValidValue(candidate)) {
+        chosen = candidate;
+        break;
+      }
+    }
+    if (chosen === undefined) {
+      for (let index = records.length - 1; index >= 0; index -= 1) {
+        const candidate = records[index];
+        if (candidate !== undefined && hasValidValue(candidate)) {
+          chosen = candidate;
+          break;
+        }
+      }
+    }
+    chosen ??= records.at(-1) ?? records[0];
+
+    const rows: Record<string, unknown>[] = [];
+    if (chosen !== undefined && Array.isArray(chosen.rows)) {
+      for (const row of chosen.rows) {
+        if (isPlainObject(row)) rows.push(row);
+      }
+    }
+    const evidence = chosen !== undefined && isPlainObject(chosen.evidence) ? chosen.evidence : {};
+    const validation =
+      chosen !== undefined && isPlainObject(chosen.validation) ? chosen.validation : undefined;
+
+    const mergedGaps: string[] = [];
+    const pushGap = (value: unknown): void => {
+      if (typeof value === 'string' && value.trim().length > 0 && !mergedGaps.includes(value)) {
+        mergedGaps.push(value);
+      }
+    };
+    if (Array.isArray(raw.gaps)) {
+      for (const gap of raw.gaps) pushGap(gap);
+    }
+    if (validation !== undefined && Array.isArray(validation.gaps)) {
+      for (const gap of validation.gaps) pushGap(gap);
+    }
+
+    const reqRangeRaw = isPlainObject(validation?.requestedTimeRange)
+      ? validation.requestedTimeRange
+      : isPlainObject(raw.requestedTimeRange)
+        ? raw.requestedTimeRange
+        : undefined;
+    const requestedTimeRange =
+      reqRangeRaw !== undefined &&
+      typeof reqRangeRaw.start === 'string' &&
+      typeof reqRangeRaw.end === 'string'
+        ? { start: reqRangeRaw.start, end: reqRangeRaw.end }
+        : undefined;
+
+    const dataThrough =
+      typeof validation?.dataThrough === 'string'
+        ? validation.dataThrough
+        : typeof raw.dataThrough === 'string'
+          ? raw.dataThrough
+          : undefined;
+
+    const selfCorrection =
+      typeof raw.selfCorrectionRounds === 'number' && raw.selfCorrectionRounds > 0
+        ? { rounds: raw.selfCorrectionRounds }
+        : undefined;
+
+    return {
+      ...(denied !== undefined ? { denied } : {}),
+      rows,
+      evidence,
+      gaps: mergedGaps,
+      ...(selfCorrection !== undefined ? { selfCorrection } : {}),
+      ...(requestedTimeRange !== undefined ? { requestedTimeRange } : {}),
+      ...(dataThrough !== undefined ? { dataThrough } : {}),
+    };
+  }
+
+  const rows: Record<string, unknown>[] = [];
+  if (Array.isArray(raw.rows)) {
+    for (const row of raw.rows) {
+      if (isPlainObject(row)) rows.push(row);
+    }
+  }
+  const evidence = isPlainObject(raw.evidence) ? raw.evidence : {};
+  const gaps = Array.isArray(raw.gaps)
+    ? raw.gaps.filter((item): item is string => typeof item === 'string' && item.trim().length > 0)
+    : [];
+
+  const arbRaw = isPlainObject(raw.arbitration) ? raw.arbitration : undefined;
+  const arbitration =
+    arbRaw !== undefined &&
+    typeof arbRaw.metric === 'string' &&
+    typeof arbRaw.confidence === 'number' &&
+    typeof arbRaw.reasoning === 'string' &&
+    Array.isArray(arbRaw.alternatives)
+      ? {
+          metric: arbRaw.metric,
+          confidence: arbRaw.confidence,
+          reasoning: arbRaw.reasoning,
+          alternatives: arbRaw.alternatives.filter((item): item is string => typeof item === 'string'),
+        }
+      : undefined;
+
+  const scRaw = isPlainObject(raw.selfCorrection) ? raw.selfCorrection : undefined;
+  const selfCorrection =
+    scRaw !== undefined && typeof scRaw.rounds === 'number' ? { rounds: scRaw.rounds } : undefined;
+
+  const reqRangeRaw = isPlainObject(raw.requestedTimeRange) ? raw.requestedTimeRange : undefined;
+  const requestedTimeRange =
+    reqRangeRaw !== undefined &&
+    typeof reqRangeRaw.start === 'string' &&
+    typeof reqRangeRaw.end === 'string'
+      ? { start: reqRangeRaw.start, end: reqRangeRaw.end }
+      : undefined;
+  const dataThrough = typeof raw.dataThrough === 'string' ? raw.dataThrough : undefined;
+
+  return {
+    ...(denied !== undefined ? { denied } : {}),
+    rows,
+    evidence,
+    gaps,
+    ...(arbitration !== undefined ? { arbitration } : {}),
+    ...(selfCorrection !== undefined ? { selfCorrection } : {}),
+    ...(requestedTimeRange !== undefined ? { requestedTimeRange } : {}),
+    ...(dataThrough !== undefined ? { dataThrough } : {}),
+  };
+}
 
 /**
- * 答案产物路径：优先用 checkpoint（rihua 有），否则回落到 chatbi 的固定位置。
- *
- * 关键：chatbi 是线性流程、不写 checkpoint（`state.checkpoints` 为空），
- * 之前只从 checkpoint 找 answer 节点，导致 chatbi 的答案与澄清选项永远渲染不出来。
+ * 答案产物路径：优先用 M9 data/queries.json 或 checkpoint，否则回落到 chatbi 的固定位置。
  */
 /** 答案卡：结论数字为主角。 */
 export function AnswerCard(props: { snapshot: TaskSnapshot; onRetryQuestion?: (question: string) => void }) {
   const [payload, setPayload] = useState<Record<string, unknown> | null>(null);
   const [loadFailed, setLoadFailed] = useState(false);
   const [showEvidence, setShowEvidence] = useState(false);
-  const candidates = useMemo(() => answerCandidates(props.snapshot.nodes), [props.snapshot]);
+  const [markdownDetail, setMarkdownDetail] = useState<string | null>(null);
+  const candidates = useMemo(
+    () => answerCandidates(props.snapshot.nodes, props.snapshot.pipeline),
+    [props.snapshot],
+  );
   const candidatesKey = candidates.join('|');
   // 演示模式与真实模式查的是同一个数仓，数字相同；区别在"听懂问题"那一层。
   // 判定依据：演示 provider 不消耗 token，账本里该任务 tokens 恒为 0（账本是唯一事实源）。
@@ -23,13 +198,14 @@ export function AnswerCard(props: { snapshot: TaskSnapshot; onRetryQuestion?: (q
 
   useEffect(() => {
     let cancelled = false;
+    setMarkdownDetail(null);
     void fetchFirstArtifact(props.snapshot.taskId, candidates).then((content) => {
       if (cancelled) return;
       try {
         if (content === null) throw new Error('结果文件缺失');
         const parsed: unknown = JSON.parse(content);
-        if (parsed === null || typeof parsed !== 'object' || Array.isArray(parsed)) throw new Error('结果格式无效');
-        setPayload(parsed as Record<string, unknown>);
+        if (!isPlainObject(parsed)) throw new Error('结果格式无效');
+        setPayload(parsed);
         setLoadFailed(false);
       } catch {
         setPayload(null);
@@ -44,39 +220,47 @@ export function AnswerCard(props: { snapshot: TaskSnapshot; onRetryQuestion?: (q
   if (loadFailed) return <p className="caution">无法读取这一轮的问数结果。</p>;
   if (payload === null) return <p className="pending">正在读取结果…</p>;
 
-  const denied = payload.denied as { code: string; message: string } | undefined;
-  if (denied !== undefined) {
+  const view = normalizeAnswerPayload(payload);
+  if (view.denied !== undefined) {
     return (
       <section className="conclusion denied">
         <p className="eyebrow">无法回答</p>
-        <p className="conclusion-text">{denied.message}</p>
+        <p className="conclusion-text">{view.denied.message}</p>
         <p className="footnote">该数据超出当前角色的查看范围。权限在查询生成时就已生效，换个问法也绕不过去。</p>
       </section>
     );
   }
 
-  const rows = Array.isArray(payload.rows) ? (payload.rows as Record<string, unknown>[]) : [];
-  const evidence =
-    payload.evidence !== null && typeof payload.evidence === 'object'
-      ? (payload.evidence as Record<string, unknown>)
-      : {};
-  const metric = (evidence.metric as { name?: string; label?: string; description?: string; unit?: string; expression?: string } | undefined) ?? {};
+  const { rows, evidence, gaps, arbitration, selfCorrection, requestedTimeRange, dataThrough } = view;
+  const metric = (isPlainObject(evidence.metric) ? evidence.metric : {}) as {
+    name?: string;
+    label?: string;
+    description?: string;
+    unit?: string;
+    expression?: string;
+  };
   const metricLabel = metric.label ?? metricName(metric.name);
-  const dimensions = Array.isArray(evidence.dimensions) ? (evidence.dimensions as string[]) : [];
-  const filters = Array.isArray(evidence.filters)
-    ? (evidence.filters as { dimension: string; values: string[]; source: string }[])
+  const dimensions = Array.isArray(evidence.dimensions)
+    ? evidence.dimensions.filter((item): item is string => typeof item === 'string')
     : [];
-  const timeRange = evidence.timeRange as { start: string; end: string } | undefined;
-  const granularity = evidence.granularity as string | undefined;
-  const comparison = evidence.comparison as string | undefined;
-  const gaps = Array.isArray(payload.gaps) ? (payload.gaps as string[]) : [];
-  const arbitration = payload.arbitration as
-    | { metric: string; confidence: number; reasoning: string; alternatives: string[] }
-    | undefined;
-  const selfCorrection = payload.selfCorrection as { rounds: number } | undefined;
+  const filters = Array.isArray(evidence.filters)
+    ? evidence.filters.filter(
+        (item): item is { dimension: string; values: string[]; source: string } =>
+          isPlainObject(item) &&
+          typeof item.dimension === 'string' &&
+          Array.isArray(item.values) &&
+          typeof item.source === 'string',
+      )
+    : [];
+  const timeRange =
+    isPlainObject(evidence.timeRange) &&
+    typeof evidence.timeRange.start === 'string' &&
+    typeof evidence.timeRange.end === 'string'
+      ? { start: evidence.timeRange.start, end: evidence.timeRange.end }
+      : undefined;
+  const granularity = typeof evidence.granularity === 'string' ? evidence.granularity : undefined;
+  const comparison = typeof evidence.comparison === 'string' ? evidence.comparison : undefined;
 
-  const requestedTimeRange = payload.requestedTimeRange as typeof timeRange;
-  const dataThrough = payload.dataThrough as string | undefined;
   const fallbackQuestion = requestedTimeRange !== undefined && dataThrough !== undefined
     ? yearFallbackQuestion(props.snapshot.input ?? '', requestedTimeRange, dataThrough)
     : null;
@@ -92,6 +276,10 @@ export function AnswerCard(props: { snapshot: TaskSnapshot; onRetryQuestion?: (q
     : [];
   const singleRowTrend =
     isSingleRow && comparison !== undefined && 'growth' in first ? growthText(first.growth) : null;
+  const detailDocCandidates =
+    props.snapshot.pipeline === 'supervisor'
+      ? [SUPERVISOR_FINAL_RESPONSE, CHATBI_ANSWER_MD]
+      : [CHATBI_ANSWER_MD, SUPERVISOR_FINAL_RESPONSE];
 
   return (
     <section className="conclusion">
@@ -237,8 +425,8 @@ export function AnswerCard(props: { snapshot: TaskSnapshot; onRetryQuestion?: (q
                   type="button"
                   className="text-btn"
                   onClick={() => {
-                    void fetchFirstArtifact(props.snapshot.taskId, [CHATBI_ANSWER_MD]).then((text) => {
-                      if (text !== null) setPayload({ ...payload, _md: text });
+                    void fetchFirstArtifact(props.snapshot.taskId, detailDocCandidates).then((text) => {
+                      if (text !== null) setMarkdownDetail(text);
                     });
                   }}
                 >
@@ -246,7 +434,7 @@ export function AnswerCard(props: { snapshot: TaskSnapshot; onRetryQuestion?: (q
                 </button>
               </dd>
             </dl>
-            {typeof payload._md === 'string' ? <pre className="step-artifact">{payload._md}</pre> : null}
+            {markdownDetail !== null ? <pre className="step-artifact">{markdownDetail}</pre> : null}
           </details>
         </div>
       ) : null}

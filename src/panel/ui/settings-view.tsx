@@ -12,7 +12,7 @@ import { NODE_LABEL } from './story';
 
 /** 可注入的自定义 Skill 节点（顺序即展示顺序）；标签统一取 story 的 NODE_LABEL，不在这里重复维护。 */
 const MANAGED_NODES: { id: ManagedSkillNode; label: string }[] = (
-  ['plan', 'scout', 'analyst', 'designer', 'critic'] as const
+  ['supervisor', 'product-designer'] as const
 ).map((id) => ({ id, label: NODE_LABEL[id] ?? id }));
 
 /** 扩展配置页面：管理外部工具服务（MCP）与节点扩展技能（Skill）。 */
@@ -32,7 +32,7 @@ export function AgentSettingsView() {
   const [skillId, setSkillId] = useState('');
   const [skillName, setSkillName] = useState('');
   const [skillContent, setSkillContent] = useState('');
-  const [skillNodes, setSkillNodes] = useState<ManagedSkillNode[]>(['analyst']);
+  const [skillNodes, setSkillNodes] = useState<ManagedSkillNode[]>(['product-designer']);
 
   const load = useCallback(() => {
     setError(null);
@@ -292,7 +292,7 @@ export function AgentSettingsView() {
                   <strong>{skill.name}</strong>
                   <span className="tag">{skill.id}</span>
                   <p className="metric-meta">
-                    注入节点：{skill.nodes.map((node) => MANAGED_NODES.find((item) => item.id === node)?.label ?? node).join('、')}
+                    注入节点：{skill.nodes.map((node) => MANAGED_NODES.find((item) => item.id === node)?.label ?? NODE_LABEL[node] ?? node).join('、')}
                   </p>
                 </div>
                 {pendingDelete === `skill:${skill.id}` ? (

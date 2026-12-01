@@ -20,6 +20,7 @@ import {
   sessionDirectoryOf,
 } from '../core/session.js';
 import { TaskLockError, type TaskLockHandle } from '../core/harness/task-lock.js';
+import { ProviderNotConfiguredError } from '../core/llm-provider.js';
 import { DEFAULT_SETTINGS_FILE, readJsonDocument, writeJsonDocument } from '../core/agent-settings.js';
 import {
   AgentSettingsFileSchema,
@@ -31,6 +32,7 @@ import {
 import {
   assertRemovablePath,
   assertTaskNotRunning,
+  closeSharedDwDataSource,
   deleteConversationStore,
   deleteTask,
   dispatchTask,
@@ -39,18 +41,21 @@ import {
   readSemanticDoc,
   readWarehouseStats,
   taskDirectoryOf,
+  type DispatchHandle,
   type DispatchMode,
+  type DispatchRequest,
+  type DispatchRuntimeOptions,
 } from './workbench.js';
 
 /**
- * 观测面板服务（M5-5 / M5 整改）：只读接口 + SSE + 工作台（发起任务、数据中台）。
+ * 观测面板服务（M5-5 / M9-4）：只读接口 + SSE + 工作台（进程内直连调度、数据中台）。
  *
  * - 观测数据全部来自 core/inspect.ts（任务产物只读）；
- * - 发起任务 = spawn 既有 CLI 子进程（进程解耦，R-LAY-09：不 import pipelines）；
- * - 数据中台 = workbench.ts 只读语义层 YAML 与 DuckDB 统计（不 import mcp/*）。
+ * - 发起任务 = 进程内直调 Supervisor 主控（R-LAY-09：Node 宿主直调 `supervisor/` 与共享只读数据源）；
+ * - 数据中台 = workbench.ts 只读语义层 YAML 与 DuckDB 统计。
  *
  * 为什么观测是"文件尾随"而不是事件总线：唯一事实源已经是 tasks/<id>/{state,events,ledger}
- * （裁决 #10）；面板进程与任务进程可以完全分离，不需要在新进程里重放编排。
+ * （裁决 #10）；任务生命周期状态由落盘快照统一投影。
  */
 
 /** 固定端口：本地单用户演示，不做配置开关（R-SIM-02）；占用时启动期明确报错。 */
@@ -61,7 +66,7 @@ export const PANEL_DIST_DIR = path.resolve(import.meta.dirname, 'dist');
 
 const DEFAULT_POLL_INTERVAL_MS = 1_000;
 
-/** 已发起但任务目录迟迟不出现（CLI 起不来）时，SSE 最多等这么久再明确报错并断开。 */
+/** 已发起但任务目录迟迟不出现时，SSE 最多等这么久再明确报错并断开。 */
 const TASK_APPEAR_TIMEOUT_MS = 30_000;
 
 const CONTENT_TYPES: Record<string, string> = {
@@ -80,6 +85,11 @@ export interface PanelServerOptions {
   port?: number;
   pollIntervalMs?: number;
   settingsFile?: string;
+  /** 测试注入点（R-SIM-02）：替代默认的进程内 Supervisor 任务派发。 */
+  dispatchTask?: (
+    request: DispatchRequest,
+    runtimeOptions?: DispatchRuntimeOptions,
+  ) => DispatchHandle;
 }
 
 function sendJson(res: http.ServerResponse, status: number, body: unknown): void {
@@ -227,9 +237,10 @@ export function createPanelServer(options: PanelServerOptions = {}): http.Server
   const distDir = options.distDir ?? PANEL_DIST_DIR;
   const pollIntervalMs = options.pollIntervalMs ?? DEFAULT_POLL_INTERVAL_MS;
   const settingsFile = options.settingsFile ?? DEFAULT_SETTINGS_FILE;
+  const dispatch = options.dispatchTask ?? dispatchTask;
   const taskRoute = /^\/api\/tasks\/([^/]+)(\/(?:stream|artifact|sessions))?\/?$/;
 
-  return http.createServer((req, res) => {
+  const server = http.createServer((req, res) => {
     const url = new URL(req.url ?? '/', 'http://127.0.0.1');
     // 解码失败（如 `GET /%`）必须回 400：这里抛出会成为未捕获异常，直接打崩面板进程。
     let pathname: string;
@@ -325,10 +336,10 @@ export function createPanelServer(options: PanelServerOptions = {}): http.Server
       return;
     }
 
-    // 工作台：发起任务（M5 整改 + M5.5-2 统一入口）。子进程跑 CLI，响应只回 taskId，进度走既有 SSE。
+    // 工作台：发起任务（M9-4 进程内直连 Supervisor 主控）。响应只回 taskId，进度走既有 SSE。
     if (pathname === '/api/dispatch' && req.method === 'POST') {
       // CSRF 兜底：跨站简单请求（no-cors 表单 / text-plain）不可能带 JSON content-type，
-      // 而 dispatch 会真 spawn 付费任务，所以非同源时必须证明是 JSON 请求体。
+      // 而 dispatch 会触发付费任务，所以非同源时必须证明是 JSON 请求体。
       if (
         !isSameLocalOrigin(req) &&
         !(req.headers['content-type'] ?? '').toLowerCase().startsWith('application/json')
@@ -338,9 +349,13 @@ export function createPanelServer(options: PanelServerOptions = {}): http.Server
       }
       void readBody(req)
         .then((body) => {
-          const rawMode = (body as { mode?: string }).mode;
+          const payload =
+            typeof body === 'object' && body !== null && !Array.isArray(body)
+              ? (body as Record<string, unknown>)
+              : {};
+          const rawMode = payload.mode;
           const mode: DispatchMode = rawMode === 'rihua' || rawMode === 'chatbi' ? rawMode : 'auto';
-          const input = String((body as { input?: unknown }).input ?? '').trim();
+          const input = String(payload.input ?? '').trim();
           if (input.length === 0) {
             sendJson(res, 400, { error: '输入为空' });
             return;
@@ -349,12 +364,13 @@ export function createPanelServer(options: PanelServerOptions = {}): http.Server
             sendJson(res, 400, { error: '输入过长（≤500 字）' });
             return;
           }
-          const dryRun = (body as { dryRun?: unknown }).dryRun === true;
-          // M5.5-3：会话 id（可选）。只做格式校验，具体隔离由 CLI 侧同一规则保证。
-          const rawSession = (body as { sessionId?: unknown }).sessionId;
-          const sessionId = typeof rawSession === 'string' && isValidSessionId(rawSession) ? rawSession : undefined;
-          // M7-5：同一会话单写者。spawn 前先探一次会话锁（失败即 409，不 spawn）；
-          // 锁只覆盖这次准入判断，真正的跨进程互斥由 CLI 侧会话锁保证。
+          const dryRun = payload.dryRun === true;
+          // M5.5-3：会话 id（可选）。只做格式校验，具体隔离由运行侧同一规则保证。
+          const rawSession = payload.sessionId;
+          const sessionId =
+            typeof rawSession === 'string' && isValidSessionId(rawSession) ? rawSession : undefined;
+          // M7-5：同一会话单写者。派发前先探一次会话锁（失败即 409，不启动任务）；
+          // 真正的跨任务互斥由 Supervisor 内 resolveSessionScopeSync 会话锁保证。
           if (sessionId !== undefined) {
             try {
               acquireSessionLockSync(rootDir, sessionId).lock.release();
@@ -366,10 +382,21 @@ export function createPanelServer(options: PanelServerOptions = {}): http.Server
               throw error;
             }
           }
-          const handle = dispatchTask({ mode, input, dryRun, ...(sessionId === undefined ? {} : { sessionId }) });
-          sendJson(res, 200, { ...handle, mode, dryRun, ...(sessionId === undefined ? {} : { sessionId }) });
+          const handle = dispatch(
+            { mode, input, dryRun, ...(sessionId === undefined ? {} : { sessionId }) },
+            { tasksDir: rootDir, settingsFile },
+          );
+          sendJson(res, 200, {
+            ...handle,
+            dryRun,
+            ...(sessionId === undefined ? {} : { sessionId }),
+          });
         })
         .catch((error: unknown) => {
+          if (error instanceof ProviderNotConfiguredError) {
+            sendJson(res, 400, { error: error.message });
+            return;
+          }
           const message = error instanceof Error ? error.message : String(error);
           sendJson(res, 500, { error: message });
         });
@@ -522,6 +549,13 @@ export function createPanelServer(options: PanelServerOptions = {}): http.Server
     }
     serveStatic(res, distDir, pathname);
   });
+
+  if (options.dispatchTask === undefined) {
+    server.on('close', () => {
+      closeSharedDwDataSource();
+    });
+  }
+  return server;
 }
 
 export function startPanelServer(options: PanelServerOptions = {}): Promise<http.Server> {

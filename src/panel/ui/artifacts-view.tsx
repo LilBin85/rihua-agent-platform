@@ -8,10 +8,27 @@ import { parseMarkdown, parseStructuredReport, cleanReportText } from './story';
 /**
  * 产物侧栏（宽屏三栏 / 中窄屏浮层抽屉）：按任务列出产出文件并结构化预览。
  *
+ * - supervisor 探测 M9 全部规范产物（`final-response.md`、`data/`、`raw/`、`design/` 等）；
  * - rihua 的产物清单来自 snapshot.artifacts（checkpoint.outputPath），并在终态 DONE 时补充探测 final-report.md；
  * - chatbi 不写 checkpoint，仅在 pipeline === 'chatbi' 时探测固定候选（answer/），避免跨流水线触发 400。
  * 只读：读取仍走既有 GET /api/tasks/:id/artifact，不新增后端接口。
  */
+
+/** supervisor 的固定产物探测清单（存在才显示）。 */
+const SUPERVISOR_CANDIDATES = [
+  'design/final-report.md',
+  'final-response.md',
+  'result.json',
+  'clarification.md',
+  'clarification.json',
+  'data/queries.json',
+  'raw/clusters.json',
+  'raw/reviews.jsonl',
+  'design/insights.md',
+  'design/prd.md',
+  'design/features.json',
+  'design/prototype-brief.md',
+];
 
 /** chatbi 的固定候选：仅 chatbi 流水线按此顺序探测（存在才显示）。 */
 const CHATBI_CANDIDATES = ['answer/answer.md', 'answer/result.json'];
@@ -57,11 +74,13 @@ export function ArtifactsPanel(props: {
       .then(async (snapshot) => {
         const refs = snapshot.artifacts.filter((item) => item.exists).map((item) => item.path);
         const candidates =
-          snapshot.pipeline === 'chatbi'
-            ? CHATBI_CANDIDATES
-            : snapshot.pipeline === 'rihua' && snapshot.state === 'DONE'
-              ? ['final-report.md']
-              : [];
+          snapshot.pipeline === 'supervisor'
+            ? SUPERVISOR_CANDIDATES
+            : snapshot.pipeline === 'chatbi'
+              ? CHATBI_CANDIDATES
+              : snapshot.pipeline === 'rihua' && snapshot.state === 'DONE'
+                ? ['final-report.md']
+                : [];
         const extras: string[] = [];
         for (const candidate of candidates) {
           if (refs.includes(candidate)) continue;
@@ -74,9 +93,13 @@ export function ArtifactsPanel(props: {
         }
         if (cancelled) return;
         const merged = [...new Set([...refs, ...extras])];
-        const initial = merged.includes('final-report.md')
-          ? 'final-report.md'
-          : (merged.find(isMarkdown) ?? merged[0] ?? null);
+        const initial = merged.includes('design/final-report.md')
+          ? 'design/final-report.md'
+          : merged.includes('final-report.md')
+            ? 'final-report.md'
+            : merged.includes('final-response.md')
+              ? 'final-response.md'
+              : (merged.find(isMarkdown) ?? merged[0] ?? null);
         setFiles(merged);
         setSelected(initial);
         if (merged.length === 0) setError('这个任务还没有产物。');
@@ -115,16 +138,18 @@ export function ArtifactsPanel(props: {
     };
   }, [props.taskId, selected]);
 
+  const isStructuredFinalReport =
+    selected === 'final-report.md' || selected === 'design/final-report.md';
   const parsedReport = useMemo(
-    () => (selected === 'final-report.md' && content !== null ? parseStructuredReport(content) : null),
-    [selected, content],
+    () => (isStructuredFinalReport && content !== null ? parseStructuredReport(content) : null),
+    [isStructuredFinalReport, content],
   );
   const parsedBlocks = useMemo(
     () =>
-      selected !== null && selected !== 'final-report.md' && isMarkdown(selected) && content !== null
+      selected !== null && !isStructuredFinalReport && isMarkdown(selected) && content !== null
         ? parseMarkdown(cleanReportText(content))
         : null,
-    [selected, content],
+    [selected, isStructuredFinalReport, content],
   );
   const formattedJson = useMemo(
     () => (selected !== null && isJson(selected) && content !== null ? formatJsonContent(content) : null),

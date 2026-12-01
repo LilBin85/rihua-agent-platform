@@ -1,19 +1,31 @@
-import { NODE_BUDGETS, RIHUA_LAYOUT } from '../src/pipelines/rihua/constants.js';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { z } from 'zod';
 import { Blackboard, type Clock } from '../src/core/blackboard.js';
+import { MINUTE_MS } from '../src/core/constants.js';
 import { Ledger } from '../src/core/ledger.js';
 import { runLlmNode } from '../src/core/llm-node.js';
+import type { NodeBudgets, PipelineLayout } from '../src/core/pipeline.js';
 import {
   DEFAULT_STRUCTURED_MAX_OUTPUT_TOKENS,
   buildCorrectionPrompt,
 } from '../src/core/harness/structured-turn.js';
-import type { NodeOutput } from '../src/pipelines/rihua/types.js';
+import type { NodeOutput } from '../src/core/types.js';
 import { fakeClock } from './helpers/clock.js';
 import { createScriptedProvider } from './helpers/fake-llm-provider.js';
+
+const TEST_LAYOUT: PipelineLayout = {
+  taskSubdirs: ['sessions'],
+  nodeWriteDir: { plan: '.' },
+  initialState: 'INIT',
+  terminalStates: ['DONE', 'FAILED'],
+};
+
+const NODE_BUDGETS = {
+  plan: { tokens: 60_000, toolCalls: 1, llmCalls: 3, wallclockMs: 2 * MINUTE_MS },
+} satisfies NodeBudgets;
 
 /** 与 ResearchPlan 无关的最小契约：只验骨架的校验/重试/记账，不与业务字段耦合。 */
 const TestSchema = z.object({
@@ -38,7 +50,7 @@ describe('LLM 节点骨架：校验、纠错重试与记账（架构 §9.3、R-B
 
   function createEnv(budgets = NODE_BUDGETS): { clock: Clock; blackboard: Blackboard; ledger: Ledger } {
     const clock = fakeClock();
-    const blackboard = Blackboard.open(rootDir, 'task-1', RIHUA_LAYOUT, clock);
+    const blackboard = Blackboard.open(rootDir, 'task-1', TEST_LAYOUT, clock);
     blackboard.initState('task-1');
     return { clock, blackboard, ledger: new Ledger(blackboard, clock, budgets) };
   }
@@ -71,7 +83,7 @@ describe('LLM 节点骨架：校验、纠错重试与记账（架构 §9.3、R-B
     // F3：thinking 会吃满 4096，结构化节点默认值改为 16k（预扣上限，不是实际计费）
     expect(provider.dispatches[0]?.options?.maxTokens).toBe(DEFAULT_STRUCTURED_MAX_OUTPUT_TOKENS);
 
-    const board = Blackboard.open(rootDir, 'task-1', RIHUA_LAYOUT, fakeClock());
+    const board = Blackboard.open(rootDir, 'task-1', TEST_LAYOUT, fakeClock());
     const ledger = board.readLedgerLines();
     expect(ledger).toHaveLength(1);
     expect(ledger[0]?.node).toBe('plan');
@@ -101,7 +113,7 @@ describe('LLM 节点骨架：校验、纠错重试与记账（架构 §9.3、R-B
     expect(retryText).toContain('未通过校验');
     expect(retryText).toContain('topic');
 
-    const ledger = Blackboard.open(rootDir, 'task-1', RIHUA_LAYOUT, fakeClock()).readLedgerLines();
+    const ledger = Blackboard.open(rootDir, 'task-1', TEST_LAYOUT, fakeClock()).readLedgerLines();
     expect(ledger).toHaveLength(2); // 每次调用恰好一行（R-BUD-01）
     expect(ledger.every((line) => line.status === 'ok')).toBe(true);
   });
@@ -115,7 +127,7 @@ describe('LLM 节点骨架：校验、纠错重试与记账（架构 §9.3、R-B
     expect(provider.calls).toBe(3);
     expect(output.gaps?.some((gap) => gap.includes('连续 3 次'))).toBe(true);
 
-    const ledger = Blackboard.open(rootDir, 'task-1', RIHUA_LAYOUT, fakeClock()).readLedgerLines();
+    const ledger = Blackboard.open(rootDir, 'task-1', TEST_LAYOUT, fakeClock()).readLedgerLines();
     expect(ledger).toHaveLength(3);
   });
 
@@ -162,7 +174,7 @@ describe('LLM 节点骨架：校验、纠错重试与记账（架构 §9.3、R-B
     expect(output.gaps?.some((gap) => gap.includes('退避重试 3 次'))).toBe(true);
     expect(provider.calls).toBe(4); // 1 次初始 + 3 次退避重试
 
-    const ledger = Blackboard.open(rootDir, 'task-1', RIHUA_LAYOUT, fakeClock()).readLedgerLines();
+    const ledger = Blackboard.open(rootDir, 'task-1', TEST_LAYOUT, fakeClock()).readLedgerLines();
     expect(ledger).toHaveLength(4); // 账本行数 == 调用次数
     expect(ledger.every((line) => line.status === 'failed')).toBe(true);
     expect(ledger.every((line) => line.tokens === 0)).toBe(true);
@@ -176,7 +188,7 @@ describe('LLM 节点骨架：校验、纠错重试与记账（架构 §9.3、R-B
     expect(provider.calls).toBe(3);
     expect(output.gaps?.some((gap) => gap.includes('预算耗尽（llmCalls，上限 3）'))).toBe(true);
 
-    const board = Blackboard.open(rootDir, 'task-1', RIHUA_LAYOUT, fakeClock());
+    const board = Blackboard.open(rootDir, 'task-1', TEST_LAYOUT, fakeClock());
     const ledger = board.readLedgerLines();
     expect(ledger).toHaveLength(3);
     expect(ledger.every((line) => line.status === 'failed')).toBe(true);
@@ -186,7 +198,7 @@ describe('LLM 节点骨架：校验、纠错重试与记账（架构 §9.3、R-B
 
   it('80% 预算预警降档后：即使前 2 次 Schema 校验失败，第 3 次仍禁止升回 strong（tier 序列 cheap → cheap → cheap）', async () => {
     const clock = fakeClock();
-    const blackboard = Blackboard.open(rootDir, 'task-warning-lock', RIHUA_LAYOUT, clock);
+    const blackboard = Blackboard.open(rootDir, 'task-warning-lock', TEST_LAYOUT, clock);
     blackboard.initState('task-warning-lock');
     const budgets = {
       ...NODE_BUDGETS,

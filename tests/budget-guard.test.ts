@@ -1,8 +1,9 @@
-import { NODE_BUDGETS, RIHUA_LAYOUT } from '../src/pipelines/rihua/constants.js';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { z } from 'zod';
+import { PRODUCT_DESIGNER_MAX_REWORK_ROUNDS } from '../src/agents/product-designer/constants.js';
 import { Blackboard } from '../src/core/blackboard.js';
 import {
   applyBudgetLadder,
@@ -16,15 +17,33 @@ import {
 import {
   CONTEXT_MAX_CHARS,
   GLOBAL_BUDGET,
-  MAX_REWORK_ROUNDS,
+  MINUTE_MS,
   SCOPE_MAX_ITEMS,
-} from '../src/pipelines/rihua/constants.js';
+} from '../src/core/constants.js';
 import { Ledger } from '../src/core/ledger.js';
-import { createDesignerNode } from '../src/pipelines/rihua/nodes/designer.js';
+import { runLlmNode } from '../src/core/llm-node.js';
+import type { NodeBudgets, PipelineLayout } from '../src/core/pipeline.js';
 import { fakeClock } from './helpers/clock.js';
 import { createScriptedProvider } from './helpers/fake-llm-provider.js';
 
 const LIMIT = { tokens: 1000, toolCalls: 10, llmCalls: 4, wallclockMs: 60_000 };
+
+const TEST_LAYOUT: PipelineLayout = {
+  taskSubdirs: ['design', 'sessions'],
+  nodeWriteDir: {
+    scout: 'raw',
+    analyst: 'analysis',
+    designer: 'design',
+  },
+  initialState: 'INIT',
+  terminalStates: ['DONE', 'FAILED'],
+};
+
+const TEST_NODE_BUDGETS = {
+  scout: { tokens: 300_000, toolCalls: 50, llmCalls: 20, wallclockMs: 6 * MINUTE_MS },
+  analyst: { tokens: 100_000, toolCalls: 10, llmCalls: 3, wallclockMs: 3 * MINUTE_MS },
+  designer: { tokens: 150_000, toolCalls: 5, llmCalls: 6, wallclockMs: 4 * MINUTE_MS },
+} satisfies NodeBudgets;
 
 describe('预算水位与阈值（R-BUD-05：80% 预警、100% 触发）', () => {
   it('79% → ok；80% → warning；100% → exceeded', () => {
@@ -109,31 +128,31 @@ describe('降级阶梯四步：每步一个函数（R-BUD-04）', () => {
   });
 });
 
-describe('plan.json 预算覆盖（R-BUD-06：可覆盖节点，不可超全局硬上限）', () => {
+describe('预算覆盖（R-BUD-06：可覆盖节点，不可超全局硬上限）', () => {
   it('覆盖节点预算生效；超过全局硬上限时被钳制；全局上限不变', () => {
     const resolved = resolveBudgets(
       {
         analyst: { tokens: 50_000 },
         designer: { tokens: 9_000_000, llmCalls: 999 },
       },
-      NODE_BUDGETS,
+      TEST_NODE_BUDGETS,
     );
 
     expect(resolved.analyst!.tokens).toBe(50_000);
-    expect(resolved.analyst!.llmCalls).toBe(NODE_BUDGETS.analyst.llmCalls); // 未覆盖的维度保持默认
+    expect(resolved.analyst!.llmCalls).toBe(TEST_NODE_BUDGETS.analyst.llmCalls); // 未覆盖的维度保持默认
     expect(resolved.designer!.tokens).toBe(GLOBAL_BUDGET.tokens); // 钳制
     expect(resolved.designer!.llmCalls).toBe(GLOBAL_BUDGET.llmCalls);
     expect(GLOBAL_BUDGET.tokens).toBe(800_000); // 全局上限常量未被改写
     // 未覆盖的节点完全用默认值
-    expect(resolved.scout!).toEqual(NODE_BUDGETS.scout);
+    expect(resolved.scout!).toEqual(TEST_NODE_BUDGETS.scout);
   });
 
   it('没有覆盖时返回默认预算表', () => {
-    expect(resolveBudgets(undefined, NODE_BUDGETS)).toEqual(NODE_BUDGETS);
+    expect(resolveBudgets(undefined, TEST_NODE_BUDGETS)).toEqual(TEST_NODE_BUDGETS);
   });
 });
 
-describe('预算降级在节点与状态机里可见（R-BUD-05）', () => {
+describe('预算降级在节点执行底座里可见（R-BUD-05）', () => {
   let rootDir: string;
 
   beforeEach(() => {
@@ -144,18 +163,10 @@ describe('预算降级在节点与状态机里可见（R-BUD-05）', () => {
     fs.rmSync(rootDir, { recursive: true, force: true });
   });
 
-  it('80% 预警：Designer 被降档到 cheap 调用，输出 status=degraded 且 gaps 含降级阶梯 1', async () => {
+  it('80% 预警：runLlmNode 自动降档到 cheap 调用，输出 status=degraded 且 gaps 含降级阶梯 1', async () => {
     const clock = fakeClock();
-    const blackboard = Blackboard.open(rootDir, 'task-1', RIHUA_LAYOUT, clock);
+    const blackboard = Blackboard.open(rootDir, 'task-1', TEST_LAYOUT, clock);
     blackboard.initState('task-1');
-    blackboard.writeJson('plan', 'plan.json', {
-      topic: '洗衣凝珠',
-      scope: { category: '洗衣凝珠', region: '全国', audience: '年轻家庭' },
-      dataSources: ['dataset'],
-      targetReviewCount: 200,
-      deliverables: ['prd'],
-    });
-    blackboard.writeFile('analyst', 'insights.md', '- **I-1** 机会 —— 引用：jd-1\n');
     // 预置账本：designer 已用 120k tokens（150k 的 80%），模拟续跑时预算已消耗
     blackboard.appendLedgerLine({
       ts: new Date(clock.now()).toISOString(),
@@ -167,48 +178,34 @@ describe('预算降级在节点与状态机里可见（R-BUD-05）', () => {
       latencyMs: 10,
       status: 'ok',
     });
-    const ledger = new Ledger(blackboard, clock, NODE_BUDGETS);
+    const ledger = new Ledger(blackboard, clock, TEST_NODE_BUDGETS);
 
-    const provider = createScriptedProvider(() =>
-      JSON.stringify({
-        title: 't',
-        background: 'b',
-        goals: ['g'],
-        nonGoals: ['n'],
-        features: [
-          {
-            id: 'F-1',
-            name: '需求',
-            description: 'd',
-            priority: 'P1',
-            userStory: 'u',
-            acceptanceCriteria: ['a'],
-            insightIds: ['I-1'],
-          },
-        ],
-        risks: ['r'],
-        metrics: ['m'],
-        prototypeBrief: ['p'],
-      }),
-    );
-    const output = await createDesignerNode({ provider }).run({
-      taskId: 'task-1',
-      topic: '洗衣凝珠',
-      round: 1,
-      blackboard,
+    const OutputSchema = z.object({
+      title: z.string().min(1),
+      count: z.number().int().positive(),
+    });
+    const provider = createScriptedProvider(() => JSON.stringify({ title: '冷水快溶方案', count: 3 }));
+    const output = await runLlmNode({
+      node: 'designer',
+      provider,
       ledger,
       clock,
+      tier: 'strong',
+      system: '你是设计输出节点。',
+      prompt: '调研命题：洗衣凝珠',
+      schema: OutputSchema,
     });
 
-    // 预算水位在节点内部被识别为 warning → 第 1 步降档
+    // 预算水位在执行底座内部被识别为 warning → 第 1 步降档
     expect(provider.requests[0]?.tier).toBe('cheap');
     expect(output.status).toBe('degraded');
+    expect(output.data).toEqual({ title: '冷水快溶方案', count: 3 });
     expect(output.gaps?.some((gap) => gap.includes('降级阶梯 1'))).toBe(true);
     expect(output.gaps?.some((gap) => gap.includes('80%'))).toBe(true);
   });
 
-  it('预算上限常量集中：返工上限与全局预算来自 constants', () => {
-    expect(MAX_REWORK_ROUNDS).toBe(2);
+  it('预算与自修上限常量集中：来自 product-designer 与 core/constants', () => {
+    expect(PRODUCT_DESIGNER_MAX_REWORK_ROUNDS).toBe(2);
     expect(GLOBAL_BUDGET.tokens).toBe(800_000);
   });
 });

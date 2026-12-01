@@ -16,7 +16,7 @@ import type {
   ModelTier,
   ScoutChatRequest,
   ScoutCompletion,
-} from '../../src/pipelines/rihua/models.js';
+} from '../../src/core/types.js';
 import { CLOCK_BASE } from './clock.js';
 
 /**
@@ -140,26 +140,4 @@ export function createScriptedProvider(
       return { message, tokens: message.usage.totalTokens, costCNY: 0.01 };
     },
   };
-}
-
-/** 从请求里取命题（plan 节点的 prompt 固定写「调研命题：…」）。 */
-function topicOf(request: ScoutChatRequest): string {
-  const text = JSON.stringify(request.messages).replaceAll('\\"', '"');
-  return /调研命题：([^"\\\n]+)/.exec(text)?.[1]?.trim() ?? '';
-}
-
-/** 一份合法的 ResearchPlan JSON（供 plan 节点与状态机用例复用）。 */
-function planJson(request: ScoutChatRequest): string {
-  return JSON.stringify({
-    topic: topicOf(request),
-    scope: { category: '洗衣凝珠', region: '全国', audience: '年轻家庭' },
-    dataSources: ['dataset'],
-    targetReviewCount: 200,
-    deliverables: ['insights', 'prd', 'review-report'],
-  });
-}
-
-/** 永远返回合法 plan 的 provider：让 M1 既有状态机用例无需关心 LLM 细节。 */
-export function createPlanProvider(): LlmProvider {
-  return createScriptedProvider((_call, request) => planJson(request));
 }

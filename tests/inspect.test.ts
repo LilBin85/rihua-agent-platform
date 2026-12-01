@@ -2,7 +2,13 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import {
+  REVIEW_SCOUT_AGENT_ID,
+  REVIEW_SCOUT_BUDGET,
+  createReviewScoutSubagentSpec,
+} from '../src/agents/review-scout/index.js';
 import { Blackboard } from '../src/core/blackboard.js';
+import { MINUTE_MS } from '../src/core/constants.js';
 import {
   ArtifactPathError,
   listTasks,
@@ -12,16 +18,38 @@ import {
 } from '../src/core/inspect.js';
 import { Ledger } from '../src/core/ledger.js';
 import { createDeterministicHarnessRuntime } from '../src/core/harness/model-runtime.js';
+import { runSubagent } from '../src/core/harness/subagent-runner.js';
 import { runHarnessStructuredTurn } from '../src/core/harness/structured-turn.js';
+import type { NodeBudgets, PipelineLayout } from '../src/core/pipeline.js';
 import { buildRuntimeTimeline } from '../src/panel/ui/story.js';
-import { RIHUA_LAYOUT, NODE_BUDGETS } from '../src/pipelines/rihua/constants.js';
-import { createScoutNode } from '../src/pipelines/rihua/nodes/scout.js';
 import { createRihuaMcpExtension } from '../src/mcp/client-manager.js';
-import { taskUsage } from '../src/usage.js';
 import { createAssistantMessageEventStream, type AssistantMessage, type JsonObject, type ToolCall } from '@earendil-works/pi-ai';
 import { z } from 'zod';
 import { fakeClock } from './helpers/clock.js';
 import { FakeMcpTransport } from './helpers/fake-mcp-transport.js';
+
+const TEST_LAYOUT: PipelineLayout = {
+  taskSubdirs: ['raw', 'analysis', 'design', 'review', 'memory', 'sessions'],
+  nodeWriteDir: {
+    plan: '.',
+    scout: 'raw',
+    analyst: 'analysis',
+    designer: 'design',
+    critic: 'review',
+    finalize: '.',
+    memory: 'memory',
+    supervisor: '.',
+    [REVIEW_SCOUT_AGENT_ID]: 'raw',
+  },
+  initialState: 'INIT',
+  terminalStates: ['DONE', 'FAILED'],
+};
+
+const NODE_BUDGETS = {
+  plan: { tokens: 60_000, toolCalls: 1, llmCalls: 3, wallclockMs: 2 * MINUTE_MS },
+  scout: { tokens: 300_000, toolCalls: 50, llmCalls: 20, wallclockMs: 6 * MINUTE_MS },
+  [REVIEW_SCOUT_AGENT_ID]: REVIEW_SCOUT_BUDGET,
+} satisfies NodeBudgets;
 
 /** 观测读模型（M5-1）：只读、坏行不炸页、路径穿越拒绝、预算余量可算。 */
 
@@ -31,7 +59,7 @@ describe('任务观测读模型（core/inspect）', () => {
 
   beforeEach(() => {
     rootDir = fs.mkdtempSync(path.join(os.tmpdir(), 'rihua-inspect-'));
-    blackboard = Blackboard.open(rootDir, 'task-1', RIHUA_LAYOUT, fakeClock());
+    blackboard = Blackboard.open(rootDir, 'task-1', TEST_LAYOUT, fakeClock());
   });
 
   afterEach(() => {
@@ -380,25 +408,17 @@ describe('任务观测读模型（core/inspect）', () => {
     }
   });
 
-  it('M7-8：真实 Scout Codemode 落盘经 inspect 与 buildRuntimeTimeline 保留嵌套深度', async () => {
+  it('M7-8：review-scout Codemode 落盘经 inspect 与 buildRuntimeTimeline 保留嵌套深度', async () => {
     const clock = fakeClock();
-    const state = blackboard.initState('task-1', { pipeline: 'rihua' });
+    const state = blackboard.initState('task-1', { pipeline: 'supervisor' });
     blackboard.saveBudgets(NODE_BUDGETS);
-    blackboard.writeJson('plan', 'plan.json', {
-      topic: '洗衣凝珠在年轻家庭市场的产品机会',
-      scope: { category: '洗衣凝珠', region: '全国', audience: '年轻家庭' },
-      subQuestions: ['核心差评点是什么'],
-      dataSources: ['dataset'],
-      targetReviewCount: 200,
-      deliverables: ['insights'],
-    });
     blackboard.appendEvent({
       v: 1,
       ts: state.startedAt,
       name: 'state.transition',
       taskId: 'task-1',
-      from: 'PLANNING',
-      to: 'COLLECTING',
+      from: 'INIT',
+      to: 'RUNNING',
       guards: { status: true, budget: true, schema: true, wallclock: true },
       reason: '进入采集',
     });
@@ -478,8 +498,7 @@ describe('任务观测读模型（core/inspect）', () => {
     };
 
     const ledger = new Ledger(blackboard, clock, NODE_BUDGETS);
-    const scoutOutput = await createScoutNode({
-      provider,
+    const scoutSpec = createReviewScoutSubagentSpec({
       toolset: {
         listReviews: (input) => ({
           items: dataset.filter((r) => r.category === input.category).slice(input.offset, input.offset + input.limit),
@@ -487,10 +506,12 @@ describe('任务观测读模型（core/inspect）', () => {
         }),
       },
       mcp: { extension: mcp.extension, gaps: mcp.gaps, serverNamespaces: mcp.serverNamespaces, resourceToolNames: [] },
-    }).run({
-      taskId: 'task-1',
-      topic: '洗衣凝珠在年轻家庭市场的产品机会',
-      round: 1,
+    });
+    const scoutOutput = await runSubagent(scoutSpec, {
+      task: '采集洗衣凝珠在年轻家庭市场的产品评论',
+      parentRunId: 'sup-run-1',
+      parentToolCallId: 'del-1',
+      provider,
       blackboard,
       ledger,
       clock,
@@ -516,11 +537,11 @@ describe('任务观测读模型（core/inspect）', () => {
     expect(childToolEnds.every((item) => item.depth === 1)).toBe(true);
     expect(blockedChild?.depth).toBe(1);
 
-    const usage = taskUsage(rootDir, 'task-1');
-    expect(usage?.toolCalls).toBe(4);
+    expect(snapshot?.globalUsage.toolCalls).toBe(4);
+    expect(snapshot?.usage.find((item) => item.node === REVIEW_SCOUT_AGENT_ID)?.toolCalls).toBe(4);
   });
 
-  it('M7-8：structured-turn node_budget_gate 零账本拦截，inspect 与 taskUsage 口径一致', async () => {
+  it('M7-8：structured-turn node_budget_gate 零账本拦截，readTaskSnapshot 与账本投影口径一致', async () => {
     const clock = fakeClock();
     blackboard.initState('task-1', { pipeline: 'rihua' });
     blackboard.saveBudgets(NODE_BUDGETS);
@@ -569,12 +590,13 @@ describe('任务观测读模型（core/inspect）', () => {
     ).toBe(true);
 
     const snapshot = readTaskSnapshot(rootDir, 'task-1')!;
-    const stats = taskUsage(rootDir, 'task-1')!;
-    expect(snapshot.globalUsage.llmCalls).toBe(stats.llmCalls);
-    expect(snapshot.globalUsage.toolCalls).toBe(stats.toolCalls);
-    expect(snapshot.globalUsage.tokens).toBe(stats.totalTokens);
-    expect(snapshot.globalUsage.costCNY).toBeCloseTo(stats.costCNY);
-    expect(snapshot.globalUsage.budgetTokens).toBe(stats.budgetTokens);
-    expect(snapshot.globalUsage.usageEstimatedCalls).toBe(stats.usageEstimatedCalls);
+    const projected = ledger.accountingProjection().global;
+    expect(snapshot.globalUsage.llmCalls).toBe(projected.llmCalls);
+    expect(snapshot.globalUsage.toolCalls).toBe(projected.toolCalls);
+    expect(snapshot.globalUsage.tokens).toBe(projected.tokens);
+    expect(snapshot.globalUsage.costCNY).toBeCloseTo(projected.costCNY);
+    expect(snapshot.globalUsage.budgetTokens).toBe(projected.budgetTokens);
+    expect(snapshot.globalUsage.usageEstimatedCalls).toBe(projected.usageEstimatedCalls);
+    expect(snapshot.globalUsage.overrun).toBe(projected.overrun);
   });
 });

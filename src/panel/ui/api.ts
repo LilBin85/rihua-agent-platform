@@ -53,11 +53,10 @@ export async function fetchFirstArtifact(
 }
 
 /**
- * 发起任务（后端 spawn CLI 子进程），返回 taskId 供立刻跟踪。
- * `sessionId` 存在时，CLI 会带上同一会话最近几轮上文（M5.5-3 追问）。
+ * 发起任务（后端进程内直连 Supervisor 调度），返回 taskId 供立刻跟踪。
+ * `sessionId` 存在时，Supervisor 会带上同一会话最近几轮上文（M5.5-3 / M9 追问）。
  */
 export async function dispatchTask(
-  mode: 'chatbi' | 'rihua' | 'auto',
   input: string,
   dryRun: boolean,
   sessionId?: string,
@@ -65,7 +64,7 @@ export async function dispatchTask(
   const body = await fetchJson<{ taskId: string }>('/api/dispatch', {
     method: 'POST',
     headers: { 'content-type': 'application/json' },
-    body: JSON.stringify({ mode, input, dryRun, ...(sessionId === undefined ? {} : { sessionId }) }),
+    body: JSON.stringify({ input, dryRun, ...(sessionId === undefined ? {} : { sessionId }) }),
   });
   return body.taskId;
 }

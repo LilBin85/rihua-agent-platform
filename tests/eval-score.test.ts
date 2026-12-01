@@ -8,7 +8,8 @@ import {
   type GoldenItem,
   type ParsedInsight,
 } from '../evals/score.js';
-import type { Feature, LedgerLine } from '../src/pipelines/rihua/types.js';
+import type { Feature } from '../src/agents/product-designer/types.js';
+import type { LedgerLine } from '../src/core/types.js';
 
 function feature(overrides: Partial<Feature> = {}): Feature {
   return {

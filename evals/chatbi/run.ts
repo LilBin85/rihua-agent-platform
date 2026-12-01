@@ -1,22 +1,29 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { DuckDBInstance, type DuckDBConnection } from '@duckdb/node-api';
-import { createDwToolset } from '../../src/index.js';
+import {
+  DATA_QUERIES_FILE,
+  DataQueriesFileSchema,
+  type DataQueriesFile,
+  type PersistedQueryRecord,
+} from '../../src/agents/data-analyst/index.js';
 import { createZhipuProvider, loadZhipuConfig } from '../../src/core/llm-provider.js';
+import type { LlmProvider } from '../../src/core/types.js';
 import { DB_PATH } from '../../src/mcp/dw/build-db.js';
 import { DwDataSource } from '../../src/mcp/dw/data-source.js';
-import { createChatbiDryRunProvider } from '../../src/pipelines/chatbi/dry-run.js';
-import { runChatbi } from '../../src/pipelines/chatbi/state-machine.js';
-import type { ChatbiResult } from '../../src/pipelines/chatbi/types.js';
-import type { LlmProvider } from '../../src/core/types.js';
-import { isAdditiveMetric, recomputeAggregate } from './recompute.js';
+import {
+  createSupervisorDryRunProvider,
+  runSupervisorTask,
+  type SupervisorRunResult,
+} from '../../src/supervisor/index.js';
 import { assertEvalTargetsAvailable, resolveEvalIsolation } from '../isolation.js';
 import { isTransientFailureText, runEvalAttempts } from '../runners/retry.js';
+import { isAdditiveMetric, recomputeAggregate } from './recompute.js';
 
 /**
- * chatbi 50 题回归（M4-6）。
+ * chatbi 50 题回归（M4-6 / M9-4 切流 Supervisor）：
  *
- * 默认 `--dry-run`：确定性规则 provider，零成本、可复现，用于门禁首跑；
+ * 默认 `--dry-run`：确定性 Supervisor Dry-Run Provider，零成本、可复现；
  * `--real`：真实模型（需 .env 的 ZHIPU_API_KEY / ZHIPU_BASE_URL）。
  * 须设置 EVAL_RUN_ID 或 --run-id <id> 隔离运行目录与报告输出。
  * 数值题用独立手写 SQL 复算（不复用编译器），R-TST-05。
@@ -31,18 +38,40 @@ interface Question {
 
 interface QuestionOutcome {
   question: Question;
-  result: ChatbiResult;
+  result: SupervisorRunResult;
+  classification: Question['expect'] | 'failed';
+  metric?: string;
   pass: boolean;
   reasons: string[];
 }
 
 const QUESTIONS_PATH = path.resolve(process.cwd(), 'evals/chatbi/questions.json');
 
-function classificationOf(result: ChatbiResult): Question['expect'] | 'failed' {
+function readQueriesFile(taskDir: string): DataQueriesFile | undefined {
+  const queriesPath = path.join(taskDir, 'data', DATA_QUERIES_FILE);
+  if (!fs.existsSync(queriesPath)) return undefined;
+  return DataQueriesFileSchema.parse(JSON.parse(fs.readFileSync(queriesPath, 'utf8')) as unknown);
+}
+
+function primaryQueryOf(queriesFile: DataQueriesFile | undefined): PersistedQueryRecord | undefined {
+  if (queriesFile === undefined || queriesFile.queries.length === 0) return undefined;
+  return (
+    queriesFile.queries.find((query) => query.validation.ok) ??
+    queriesFile.queries[queriesFile.queries.length - 1]
+  );
+}
+
+function classificationOf(
+  result: SupervisorRunResult,
+  queriesFile: DataQueriesFile | undefined,
+): Question['expect'] | 'failed' {
   if (result.state === 'CLARIFYING') return 'clarify';
-  if (result.state === 'DENIED') return 'deny';
+  if (queriesFile?.denied !== undefined) return 'deny';
   if (result.state === 'FAILED') return 'failed';
-  if (result.state === 'DONE') return result.status === 'ok' ? 'answer' : 'empty';
+  if (result.state === 'DONE') {
+    const hasValidQuery = queriesFile?.queries.some((query) => query.validation.ok) ?? false;
+    return hasValidQuery ? 'answer' : 'empty';
+  }
   return 'failed';
 }
 
@@ -67,11 +96,7 @@ async function main(): Promise<void> {
   if (questions.length !== 50) throw new Error(`题集应为 50 题，实际 ${questions.length}`);
 
   const dataSource = await DwDataSource.create();
-  const catalog = dataSource.searchMetrics().metrics;
-  const toolset = createDwToolset(dataSource);
-  const provider = dryRun
-    ? createChatbiDryRunProvider(catalog)
-    : createRealProvider();
+  const provider = dryRun ? createSupervisorDryRunProvider() : createRealProvider();
   const dbInstance = await DuckDBInstance.create(DB_PATH, { access_mode: 'READ_ONLY' });
   const connection = await dbInstance.connect();
 
@@ -80,27 +105,32 @@ async function main(): Promise<void> {
   try {
     fs.mkdirSync(rootDir, { recursive: true });
     for (const [index, question] of questions.entries()) {
-      if (process.env.DEBUG_EVAL === '1') process.stderr.write(`[eval] ${index + 1}/50 ${question.id}\n`);
+      if (process.env.DEBUG_EVAL === '1') {
+        process.stderr.write(`[eval] ${index + 1}/50 ${question.id}\n`);
+      }
       const taskId = `chatbi-eval-${question.id}`;
       const { value: result } = await runEvalAttempts(
         `chatbi ${question.id}`,
         (attempt) =>
-          runChatbi({
-            rootDir,
+          runSupervisorTask({
+            input: question.question,
+            tasksDir: rootDir,
             taskId: attempt === 1 ? taskId : `${taskId}-r${attempt}`,
-            question: question.question,
             provider,
-            toolset,
-            catalog,
+            dryRun,
+            dwDataSource: dataSource,
+            enableMemory: false,
           }),
-        (outcome) => outcome.state === 'FAILED' && isTransientFailureText((outcome.gaps ?? []).join(' ')),
+        (outcome) => outcome.state === 'FAILED' && isTransientFailureText(outcome.gaps.join(' ')),
         {
           attempts: dryRun ? 1 : 2,
           onRetry: (info) =>
             retryNotes.push(`${info.label}第 ${info.attempt} 次尝试失败（${info.reason}），开始重试`),
         },
       );
-      if (process.env.DEBUG_EVAL === '1') process.stderr.write(`[eval] ${question.id} -> ${result.state}/${result.status}\n`);
+      if (process.env.DEBUG_EVAL === '1') {
+        process.stderr.write(`[eval] ${question.id} -> ${result.state}/degraded=${result.degraded}\n`);
+      }
       outcomes.push(await assess(question, result, connection));
     }
   } finally {
@@ -120,30 +150,39 @@ function createRealProvider(): LlmProvider {
 
 async function assess(
   question: Question,
-  result: ChatbiResult,
+  result: SupervisorRunResult,
   connection: DuckDBConnection,
 ): Promise<QuestionOutcome> {
   const reasons: string[] = [];
-  const actual = classificationOf(result);
+  const queriesFile = readQueriesFile(result.taskDir);
+  const primaryQuery = primaryQueryOf(queriesFile);
+  const actual = classificationOf(result, queriesFile);
+  const actualMetric = primaryQuery?.evidence.metric.name;
+
   if (actual !== question.expect) {
-    reasons.push(`分类不符：期望 ${question.expect}，实际 ${actual}（state=${result.state}, status=${result.status}）`);
+    reasons.push(
+      `分类不符：期望 ${question.expect}，实际 ${actual}（state=${result.state}, degraded=${result.degraded}）`,
+    );
   }
-  if (question.metric !== undefined && result.metric !== question.metric) {
-    reasons.push(`指标不符：期望 ${question.metric}，实际 ${result.metric ?? '无'}`);
+  if (question.metric !== undefined && actualMetric !== question.metric) {
+    reasons.push(`指标不符：期望 ${question.metric}，实际 ${actualMetric ?? '无'}`);
   }
-  if (actual === 'answer' && result.metric !== undefined && isAdditiveMetric(result.metric)) {
-    const evidence = result.evidence as unknown as Parameters<typeof recomputeAggregate>[1]['evidence'];
-    const recomputed = await recomputeAggregate(connection, {
-      rows: result.rows ?? [],
-      rowCount: result.rows?.length ?? 0,
-      evidence,
-    });
-    const answered = (result.rows ?? []).reduce((sum, row) => sum + Number(row.value ?? 0), 0);
+  if (actual === 'answer' && primaryQuery !== undefined && isAdditiveMetric(primaryQuery.evidence.metric.name)) {
+    const recomputed = await recomputeAggregate(connection, primaryQuery);
+    const answered = primaryQuery.rows.reduce((sum, row) => sum + Number(row.value ?? 0), 0);
     if (recomputed !== null && Math.abs(recomputed - answered) > 0.01) {
       reasons.push(`数字不符：答案合计 ${answered}，独立复算 ${recomputed}`);
     }
   }
-  return { question, result, pass: reasons.length === 0, reasons };
+
+  return {
+    question,
+    result,
+    classification: actual,
+    ...(actualMetric !== undefined ? { metric: actualMetric } : {}),
+    pass: reasons.length === 0,
+    reasons,
+  };
 }
 
 function report(
@@ -159,7 +198,7 @@ function report(
     '',
     `- 运行标识：${runId}`,
     `- 运行时间：${new Date().toISOString()}`,
-    `- 模式：${dryRun ? 'dry-run（确定性规则 provider，零成本）' : 'real（真实模型）'}`,
+    `- 模式：${dryRun ? 'dry-run（确定性 Supervisor Dry-Run Provider，零成本）' : 'real（真实模型）'}`,
     `- 题集：evals/chatbi/questions.json（50 题）`,
     '',
     '## 分类通过率',
@@ -184,14 +223,14 @@ function report(
     lines.push('', '## 失败明细', '', '| 题号 | 问题 | 期望 | 实际 | 原因 |', '|---|---|---|---|---|');
     for (const failure of failures) {
       lines.push(
-        `| ${failure.question.id} | ${failure.question.question} | ${failure.question.expect} | ${failure.result.state}/${failure.result.status} | ${failure.reasons.join('；')} |`,
+        `| ${failure.question.id} | ${failure.question.question} | ${failure.question.expect} | ${failure.result.state}/${failure.classification} | ${failure.reasons.join('；')} |`,
       );
     }
   }
   lines.push('', '## 逐题结果', '', '| 题号 | 期望 | 实际 | 指标 | 结果 |', '|---|---|---|---|---|');
   for (const outcome of outcomes) {
     lines.push(
-      `| ${outcome.question.id} | ${outcome.question.expect} | ${outcome.result.state}/${outcome.result.status} | ${outcome.result.metric ?? '—'} | ${outcome.pass ? 'PASS' : 'FAIL'} |`,
+      `| ${outcome.question.id} | ${outcome.question.expect} | ${outcome.result.state}/${outcome.classification} | ${outcome.metric ?? '—'} | ${outcome.pass ? 'PASS' : 'FAIL'} |`,
     );
   }
 

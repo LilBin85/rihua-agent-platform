@@ -1,5 +1,6 @@
 import fs from 'node:fs';
 import { describe, expect, it } from 'vitest';
+import { PRODUCT_DESIGNER_SKILL_NAMES } from '../src/agents/product-designer/skills.js';
 import {
   AgentSettingsFileSchema,
   BUILTIN_SKILL_NAMES,
@@ -8,13 +9,12 @@ import {
   McpServerSettingSchema,
 } from '../src/contracts/agent-settings.js';
 import { McpServerSettingSchema as runtimeMcpSchema } from '../src/mcp/client-manager.js';
-import { CustomSkillInjectionSchema as skillsCustomSchema, SKILL_NAMES } from '../src/pipelines/rihua/skills.js';
 
-/** ADR 0013：`.panel-data/agent-settings.json` 只有一个契约（src/contracts/agent-settings.ts）。 */
+/** `.panel-data/agent-settings.json` 只有一个契约（src/contracts/agent-settings.ts）。 */
 
 const stdioServer = { name: 'fixture', type: 'stdio', command: 'unused', enabled: true };
 const httpServer = { name: 'docs', type: 'http', url: 'https://example.test/mcp', enabled: true };
-const validSkill = { id: 'custom-check', name: 'Evidence check', content: 'Check every claim.', nodes: ['analyst'] };
+const validSkill = { id: 'custom-check', name: 'Evidence check', content: 'Check every claim.', nodes: ['product-designer'] };
 
 function readSource(relative: string): string {
   return fs.readFileSync(new URL(`../src/${relative}`, import.meta.url), 'utf8');
@@ -79,10 +79,10 @@ describe('设置文件契约：跨字段规则', () => {
   });
 });
 
-describe('单一来源：消费方 re-export 的是同一个 schema 对象', () => {
-  it('SKILL_NAMES 与 BUILTIN_SKILL_NAMES 是同一数组引用且内容固定', () => {
-    expect(SKILL_NAMES).toBe(BUILTIN_SKILL_NAMES);
-    expect([...SKILL_NAMES]).toEqual([
+describe('单一来源：消费方直接引用或 re-export 同一契约对象', () => {
+  it('PRODUCT_DESIGNER_SKILL_NAMES 与 BUILTIN_SKILL_NAMES 是同一数组引用且内容固定', () => {
+    expect(PRODUCT_DESIGNER_SKILL_NAMES).toBe(BUILTIN_SKILL_NAMES);
+    expect([...PRODUCT_DESIGNER_SKILL_NAMES]).toEqual([
       'rihua-category-knowledge',
       'review-analysis-method',
       'prd-writing-standard',
@@ -90,13 +90,23 @@ describe('单一来源：消费方 re-export 的是同一个 schema 对象', () 
     ]);
   });
 
-  it('client-manager / skills 的 re-export 指向契约导出（不是副本）', () => {
+  it('client-manager / product-designer / supervisor 全部同源于 contracts/agent-settings.ts', () => {
     expect(runtimeMcpSchema).toBe(McpServerSettingSchema);
-    expect(skillsCustomSchema).toBe(CustomSkillInjectionSchema);
+
+    const designerSkillsSource = readSource('agents/product-designer/skills.ts');
+    expect(designerSkillsSource).toContain("from '../../contracts/agent-settings.js'");
+    expect(designerSkillsSource).toContain('BUILTIN_SKILL_NAMES');
+    expect(designerSkillsSource).toContain('CustomSkillInjectionSchema');
+    expect(designerSkillsSource).not.toMatch(/CustomSkillInjectionSchema\s*=/);
+
+    const supervisorSource = readSource('supervisor/index.ts');
+    expect(supervisorSource).toContain("from '../contracts/agent-settings.js'");
+    expect(supervisorSource).toContain('CustomSkillInjectionSchema');
+    expect(supervisorSource).not.toMatch(/CustomSkillInjectionSchema\s*=/);
   });
 });
 
-describe('面板与运行时同源（ADR 0013 结构性断言）', () => {
+describe('面板与运行时同源（结构性断言）', () => {
   it('panel/server.ts 直接使用契约，不再自带第二套 schema 与内置名单', () => {
     const source = readSource('panel/server.ts');
     expect(source).toContain("from '../contracts/agent-settings.js'");
@@ -106,8 +116,9 @@ describe('面板与运行时同源（ADR 0013 结构性断言）', () => {
     expect(source).not.toMatch(/BUILTIN_SKILL_NAMES\s*=\s*\[/);
   });
 
-  it('CLI 运行时用同一份 AgentSettingsFileSchema 解析设置文件', () => {
-    const source = readSource('index.ts');
+  it('panel/workbench.ts 运行时用同一份 AgentSettingsFileSchema 解析设置文件', () => {
+    const source = readSource('panel/workbench.ts');
+    expect(source).toContain("from '../contracts/agent-settings.js'");
     expect(source).toContain('AgentSettingsFileSchema.parse(raw)');
     expect(source).not.toContain('RuntimeSettingsSchema');
   });

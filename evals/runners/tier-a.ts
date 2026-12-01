@@ -21,12 +21,34 @@ import {
   type PolicyBlockedInput,
 } from '../../src/core/harness/trace-recorder.js';
 import { withTaskRunLock, type TaskLockOptions } from '../../src/core/harness/task-lock.js';
-import { NODE_BUDGETS, RIHUA_LAYOUT } from '../../src/pipelines/rihua/constants.js';
-import type { LlmProvider } from '../../src/core/types.js';
-import { InsightsSchema, PrdSchema, type Feature, type Review, type TaskState } from '../../src/pipelines/rihua/types.js';
-import { INSIGHTS_FILE } from '../../src/pipelines/rihua/constants.js';
+import { INSIGHTS_FILE } from '../../src/agents/product-designer/constants.js';
+import {
+  InsightsSchema,
+  PrdSchema,
+  type Feature,
+} from '../../src/agents/product-designer/types.js';
+import type { Review } from '../../src/agents/review-scout/types.js';
+import type { NodeBudgets, PipelineLayout } from '../../src/core/pipeline.js';
+import type { LlmProvider, TaskState } from '../../src/core/types.js';
 import { listReviews } from '../../src/mcp/rihua-data/data-source.js';
 import { EVAL_CONFIG, evalTaskId } from './harness.js';
+
+/** A 档单 agent 评测布局：使用标准任务目录，脱离旧流水线常量。 */
+const TIER_A_LAYOUT: PipelineLayout = {
+  taskSubdirs: ['raw', 'analysis', 'design'],
+  nodeWriteDir: {
+    scout: 'raw',
+    analyst: 'analysis',
+    designer: 'design',
+  },
+  initialState: 'INIT',
+  terminalStates: ['DONE', 'FAILED'],
+};
+
+/** A 档是 15 轮单 agent loop，直接使用全局预算档作为 analyst 上限（R-TYP-04）。 */
+const TIER_A_BUDGETS: NodeBudgets = {
+  analyst: GLOBAL_BUDGET,
+};
 
 /**
  * A 档（架构 §10 对照基线）：一个强模型 agent 自主完成采集到 PRD，无编排骨架。
@@ -211,11 +233,8 @@ async function runTierAExclusive(
   taskId: string,
 ): Promise<TaskState> {
   const clock = systemClock;
-  const blackboard = Blackboard.open(tasksRoot, taskId, RIHUA_LAYOUT, clock);
-  // A 档是 15 轮单 agent loop，不能套 analyst 的「单次调用+重试」档；
-  // 用全局预算档做 A 档的 agent loop 上限（复用既有常量，不自造数字，R-TYP-04）
-  const agentBudgets = { ...NODE_BUDGETS, analyst: GLOBAL_BUDGET };
-  const ledger = new Ledger(blackboard, clock, agentBudgets);
+  const blackboard = Blackboard.open(tasksRoot, taskId, TIER_A_LAYOUT, clock);
+  const ledger = new Ledger(blackboard, clock, TIER_A_BUDGETS);
   const gaps: string[] = [];
   const reviews: Review[] = [];
 

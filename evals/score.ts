@@ -1,5 +1,6 @@
 import { z } from 'zod';
-import type { Feature, LedgerLine } from '../src/pipelines/rihua/types.js';
+import type { Feature } from '../src/agents/product-designer/types.js';
+import type { LedgerLine } from '../src/core/types.js';
 
 /**
  * 评测打分纯函数（无 IO、无时间依赖，R-NOD-03 口径）。

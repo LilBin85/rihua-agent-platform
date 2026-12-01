@@ -1,5 +1,5 @@
 import type { DuckDBConnection } from '@duckdb/node-api';
-import type { QueryToolResult } from '../../src/pipelines/chatbi/types.js';
+import type { DataAnalystQueryResult } from '../../src/agents/data-analyst/types.js';
 
 /**
  * known-answer 独立复算（M4-6 / R-TST-05）：
@@ -32,7 +32,7 @@ function quote(value: string): string {
 /** 用与语义层无关的手写 SQL 复算同一时间/过滤条件下的总量。 */
 export async function recomputeAggregate(
   connection: DuckDBConnection,
-  result: QueryToolResult,
+  result: DataAnalystQueryResult,
 ): Promise<number | null> {
   const metric = ADDITIVE_METRICS[result.evidence.metric.name];
   if (metric === undefined) return null;

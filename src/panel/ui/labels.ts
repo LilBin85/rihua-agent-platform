@@ -163,6 +163,14 @@ export function growthText(growth: unknown): { text: string; tone: 'up' | 'down'
 
 /** 产物路径 → 中文业务名称映射（侧栏标签与报告交付物表格共用）。 */
 const ARTIFACT_LABELS: Record<string, string> = {
+  'final-response.md': '最终分析答复',
+  'result.json': '任务结构化结果',
+  'clarification.md': '澄清说明文档',
+  'clarification.json': '澄清选项数据',
+  'data/queries.json': '数据中台查询事实',
+  'raw/clusters.json': '评论聚类结果',
+  'design/insights.md': '市场洞察报告',
+  'design/final-report.md': '最终调研报告',
   'final-report.md': '最终调研报告',
   'design/prd.md': '产品需求文档',
   'design/features.json': '功能需求清单',
@@ -180,6 +188,8 @@ const ARTIFACT_LABELS: Record<string, string> = {
 
 /** 节点目录前缀 → 中文阶段名（用于未命名通用产物如 design/result.json 的兜底映射）。 */
 const NODE_DIR_LABELS: Record<string, string> = {
+  data: '问数阶段',
+  supervisor: '主控阶段',
   design: '设计阶段',
   analysis: '分析阶段',
   memory: '记忆阶段',
@@ -208,6 +218,7 @@ export function displayTaskTitle(input: string | undefined, taskId: string, pipe
     .trim();
 
   if (/\p{Script=Han}/u.test(cleaned)) return cleaned;
+  if (pipeline === 'supervisor') return '历史智能分析';
   if (pipeline === 'chatbi') return '历史数据问答';
   if (pipeline === 'rihua') return '历史产品调研';
   if (pipeline === 'route') return '历史意图确认';

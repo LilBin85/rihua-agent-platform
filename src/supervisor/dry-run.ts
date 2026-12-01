@@ -58,16 +58,36 @@ const ZERO_COST_USAGE = {
   cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 },
 } as const;
 
-const METRIC_KEYWORDS: readonly { readonly name: string; readonly keywords: readonly string[] }[] = [
-  { name: 'gross_margin', keywords: ['毛利率', '利润', '成本'] },
-  { name: 'negative_review_rate', keywords: ['差评率', '差评占比', '负面率'] },
-  { name: 'rating_avg', keywords: ['平均评分', '评分', '星级'] },
-  { name: 'review_count', keywords: ['评论数', '评价数', '评论量'] },
-  { name: 'avg_order_value', keywords: ['客单价', '平均每单', '每单金额'] },
-  { name: 'order_count', keywords: ['订单量', '订单数', '单量'] },
-  { name: 'gmv', keywords: ['成交额', '成交总额', 'gmv', '销售额', '营收', '卖了多少钱'] },
-  { name: 'units_sold', keywords: ['销量', '卖了多少', '件数', '售出'] },
+interface MetricKeywordEntry {
+  readonly name: string;
+  readonly label: string;
+  readonly keywords: readonly string[];
+}
+
+const METRIC_KEYWORDS: readonly MetricKeywordEntry[] = [
+  { name: 'gross_margin', label: '毛利率', keywords: ['毛利率', '利润', '成本'] },
+  { name: 'negative_review_rate', label: '差评率', keywords: ['差评率', '差评占比', '负面率'] },
+  { name: 'rating_avg', label: '平均评分', keywords: ['平均评分', '评分', '星级'] },
+  { name: 'review_count', label: '评论数', keywords: ['评论数', '评价数', '评论量'] },
+  { name: 'avg_order_value', label: '客单价', keywords: ['客单价', '平均每单', '每单金额'] },
+  { name: 'order_count', label: '订单量', keywords: ['订单量', '订单数', '单量'] },
+  { name: 'gmv', label: '成交总额', keywords: ['成交额', '成交总额', 'gmv', '销售额', '营收', '卖了多少钱'] },
+  { name: 'units_sold', label: '销量', keywords: ['销量', '卖了多少', '件数', '售出'] },
 ];
+
+const MULTI_METRIC_COMPARE_HINTS = [
+  '同一张表',
+  '同表',
+  '放一起',
+  '放到一起',
+  '放在一起',
+  '对比',
+  '比较',
+  '和',
+  '与',
+  '以及',
+  '、',
+] as const;
 
 const FORBIDDEN_REGION_KEYWORDS = ['北美', '海外'] as const;
 const FORBIDDEN_REGION_CANONICAL = '北美';
@@ -77,6 +97,7 @@ const CHANNEL_VALUES = ['线上', '线下'] as const;
 const AMBIGUOUS_BI_PHRASES = [
   '表现怎么样',
   '表现如何',
+  '产品怎么样',
   '整体表现',
   '整体效果',
   '整体如何',
@@ -100,6 +121,10 @@ const RESEARCH_KEYWORDS = [
   '痛点',
   '口碑',
   '方案',
+  '机会',
+  '使用场景',
+  '竞品',
+  '需求分析',
 ] as const;
 
 const DATA_TREND_KEYWORDS = ['飙升', '同比', '环比'] as const;
@@ -254,11 +279,21 @@ function categoryFromSessionFacts(facts: Record<string, string | number>): strin
   return null;
 }
 
-function findMetricMatch(question: string): { readonly name: string } | undefined {
+function findMatchedMetrics(question: string): readonly MetricKeywordEntry[] {
   const lower = question.toLowerCase();
-  return METRIC_KEYWORDS.find((candidate) =>
-    candidate.keywords.some((keyword) => lower.includes(keyword.toLowerCase())),
+  // 「卖了多少钱」专属 GMV，匹配销量别名「卖了多少」前先剔除，防止同一短语误命中双指标
+  const lowerWithoutMoneyPhrase = lower.replace(/卖了多少钱/g, '');
+  return METRIC_KEYWORDS.filter((candidate) =>
+    candidate.keywords.some((keyword) => {
+      const normalized = keyword.toLowerCase();
+      const target = normalized === '卖了多少' ? lowerWithoutMoneyPhrase : lower;
+      return target.includes(normalized);
+    }),
   );
+}
+
+function findMetricMatch(question: string): MetricKeywordEntry | undefined {
+  return findMatchedMetrics(question)[0];
 }
 
 function hasAmbiguousSalesCountPhrase(question: string): boolean {
@@ -266,8 +301,9 @@ function hasAmbiguousSalesCountPhrase(question: string): boolean {
 }
 
 function hasResearchIntent(question: string): boolean {
-  const lower = question.toLowerCase();
-  if (RESEARCH_KEYWORDS.some((keyword) => lower.includes(keyword))) return true;
+  // 检查「评论」等调研词前先剔除纯数量指标词，防止评论数/评论量/评价数误判为调研
+  const cleaned = question.replace(/评论数|评论量|评价数/g, '').toLowerCase();
+  if (RESEARCH_KEYWORDS.some((keyword) => cleaned.includes(keyword))) return true;
   const hasImprove = question.includes('改进');
   const hasDomainSignal =
     detectCategory(question) !== null ||
@@ -275,6 +311,12 @@ function hasResearchIntent(question: string): boolean {
     question.includes('消费者') ||
     question.includes('产品');
   return hasImprove && hasDomainSignal;
+}
+
+function hasMultiMetricSameTableIntent(question: string): boolean {
+  const matched = findMatchedMetrics(question);
+  if (matched.length < 2) return false;
+  return MULTI_METRIC_COMPARE_HINTS.some((hint) => question.includes(hint));
 }
 
 function hasDataSignal(question: string): boolean {
@@ -317,10 +359,11 @@ function classifySupervisorIntent(
   const forbidden = hasForbiddenQuerySignal(question);
   const futureYear = hasFutureYearSignal(question);
   const ambiguousBi = isAmbiguousBiQuestion(question);
+  const multiMetricCombine = !research && hasMultiMetricSameTableIntent(question);
   const hasInheritedMetric = typeof facts.metric === 'string' && facts.metric.length > 0;
 
-  // 1. 多口径澄清：歧义表现词且无单一指标（非越权直问），或调研诉求缺品类且无继承
-  if ((!forbidden && ambiguousBi) || (research && resolvedCategory === null)) {
+  // 1. 多口径澄清 / 跨表多指标同表对比拦截 / 调研缺品类澄清
+  if ((!forbidden && (ambiguousBi || multiMetricCombine)) || (research && resolvedCategory === null)) {
     return 'clarify';
   }
   // 2. 数据+评论混合调研
@@ -365,6 +408,21 @@ function buildClarificationPayload(
         },
       ],
       reason: '问题包含产品调研诉求，但未指明具体日化品类且会话上文无历史继承品类。',
+    };
+  }
+
+  const matchedMetrics = findMatchedMetrics(question);
+  if (!research && matchedMetrics.length >= 2) {
+    const selected = matchedMetrics.slice(0, 4);
+    const metricNames = selected.map((item) => item.label).join('、');
+    return {
+      question: `「${metricNames}」来自不同口径或事实表，暂不支持放在同一张表直接拼接对比，请问您希望先分别查询哪一个认证指标？`,
+      options: selected.map((item) => ({
+        id: `metric_${item.name}`,
+        label: `分别查询：${item.label}（${item.name}）`,
+        description: `先按受控语义层口径单独查询「${item.label}」，避免跨表拼接只返回部分结果`,
+      })),
+      reason: `请求同时包含多个不同指标（${metricNames}）且有同表/对比意图，需分别查询两个认证指标。`,
     };
   }
 

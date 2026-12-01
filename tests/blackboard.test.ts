@@ -1,11 +1,29 @@
-import { RIHUA_LAYOUT } from '../src/pipelines/rihua/constants.js';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { Blackboard } from '../src/core/blackboard.js';
-import { PLAN_FILE, TASK_SUBDIRS } from '../src/pipelines/rihua/constants.js';
+import type { PipelineLayout } from '../src/core/pipeline.js';
 import { fakeClock } from './helpers/clock.js';
+
+const TASK_SUBDIRS = ['raw', 'analysis', 'design', 'review', 'memory'] as const;
+const PLAN_FILE = 'plan.json';
+
+const TEST_LAYOUT: PipelineLayout = {
+  taskSubdirs: [...TASK_SUBDIRS, 'route'],
+  nodeWriteDir: {
+    plan: '.',
+    scout: 'raw',
+    analyst: 'analysis',
+    designer: 'design',
+    critic: 'review',
+    finalize: '.',
+    memory: 'memory',
+    route: 'route',
+  },
+  initialState: 'INIT',
+  terminalStates: ['CLARIFYING', 'DONE', 'FAILED', 'CANCELLED'],
+};
 
 describe('blackboard 目录布局与落盘（架构 §8.1/§8.2）', () => {
   let rootDir: string;
@@ -13,7 +31,7 @@ describe('blackboard 目录布局与落盘（架构 §8.1/§8.2）', () => {
 
   beforeEach(() => {
     rootDir = fs.mkdtempSync(path.join(os.tmpdir(), 'rihua-bb-'));
-    blackboard = Blackboard.open(rootDir, 'task-1', RIHUA_LAYOUT, fakeClock());
+    blackboard = Blackboard.open(rootDir, 'task-1', TEST_LAYOUT, fakeClock());
   });
 
   afterEach(() => {

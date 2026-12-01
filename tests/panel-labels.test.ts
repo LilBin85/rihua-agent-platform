@@ -193,6 +193,7 @@ describe('会话标题、用户消息清洗与产物名称中文化', () => {
     expect(displayTaskTitle(undefined, 'ask-755d1faf', 'chatbi')).toBe('历史数据问答');
     expect(displayTaskTitle(undefined, 'demo-01ab-test-12345678', 'rihua')).toBe('历史产品调研');
     expect(displayTaskTitle(undefined, 'route-1234abcd', 'route')).toBe('历史意图确认');
+    expect(displayTaskTitle(undefined, 'sup-1234abcd', 'supervisor')).toBe('历史智能分析');
     expect(displayTaskTitle(undefined, 'task-1234abcd', null)).toBe('历史对话');
   });
 
@@ -226,5 +227,18 @@ describe('会话标题、用户消息清洗与产物名称中文化', () => {
     expect(artifactLabel('memory/memory-result.json')).toBe('memory-result数据');
     expect(artifactLabel('raw/extra.jsonl')).toBe('extra数据');
     expect(artifactLabel('other/readme.txt')).toBe('readme.txt');
+  });
+
+  it('artifactLabel：覆盖 M9 supervisor / data / raw / design 产物与阶段前缀中文映射', () => {
+    expect(artifactLabel('final-response.md')).toBe('最终分析答复');
+    expect(artifactLabel('result.json')).toBe('任务结构化结果');
+    expect(artifactLabel('clarification.md')).toBe('澄清说明文档');
+    expect(artifactLabel('clarification.json')).toBe('澄清选项数据');
+    expect(artifactLabel('data/queries.json')).toBe('数据中台查询事实');
+    expect(artifactLabel('raw/clusters.json')).toBe('评论聚类结果');
+    expect(artifactLabel('design/insights.md')).toBe('市场洞察报告');
+    expect(artifactLabel('design/final-report.md')).toBe('最终调研报告');
+    expect(artifactLabel('data/result.json')).toBe('问数阶段数据');
+    expect(artifactLabel('supervisor/result.json')).toBe('主控阶段数据');
   });
 });
