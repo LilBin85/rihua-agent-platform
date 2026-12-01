@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { bm25Scores, tokenize } from '../src/pipelines/rihua/memory/bm25.js';
+import { bm25Scores, tokenize } from '../src/memory/bm25.js';
 
 describe('tokenize（CJK 二元 + ASCII 词，裁决 #19）', () => {
   it('中文切二元组，英文切小写词，按出现顺序输出', () => {

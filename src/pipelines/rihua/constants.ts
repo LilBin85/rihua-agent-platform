@@ -1,5 +1,6 @@
 import { FIRST_ROUND, MINUTE_MS, type Budget } from '../../core/constants.js';
 import type { PipelineLayout } from '../../core/pipeline.js';
+import { MEMORY_RESULT_FILE } from '../../memory/constants.js';
 import type { RiHuaNodeName, RiHuaStateName } from './types.js';
 
 /**
@@ -76,33 +77,22 @@ export const RIHUA_LAYOUT: PipelineLayout = {
 // 以下为 rihua 业务常量（任务目录六区的产物文件名 / rubric 阈值 / 记忆参数）
 // ---------------------------------------------------------------------------
 
-/** 长期记忆根目录：tasks/_memory/<pipeline>/（裁决 #17：运行期产物，不进 data/）。 */
-export const MEMORY_DIR = '_memory';
-export const MEMORY_ENTRIES_FILE = 'entries.jsonl';
-export const MEMORY_AUDIT_FILE = 'audit.jsonl';
-export const MEMORY_RESULT_FILE = 'result.json';
-
-/** 架构 §8.3 读取路径：topK=6、渲染 token 预算 1200、置信度入库阈值 0.6、时间衰减半衰期 90 天。 */
-export const MEMORY_RECALL_TOP_K = 6;
-export const MEMORY_RECALL_TOKEN_BUDGET = 1200;
-export const MEMORY_MIN_CONFIDENCE = 0.6;
-export const MEMORY_HALF_LIFE_DAYS = 90;
-/**
- * 绝对相关性门槛（M8-1）：剔除品类词后，query 至少要命中这么多个不同的词。
- *
- * 取 1 =「只要有一个非品类词重合就算相关」。取 2 会把计划里自己的示例
- * （`凝珠的差评集中在哪` 只与「差评」重合）也挡掉，等于让记忆永远不触发；
- * 词法检索没有其他相关性信号，1 是最小可解释值。
- */
-export const MEMORY_RECALL_MIN_OVERLAP = 1;
-/** MemoryWriter 的输入装配预算（架构 §8.3 写入路径第 1 步：≤6k token）。 */
-export const MEMORY_WRITER_INPUT_TOKENS = 6_000;
-/** 单段截断标记（`【降级：上下文已截断…】`）预留的 token，避免截断后反超总预算。 */
-export const MEMORY_WRITER_SECTION_RESERVE_TOKENS = 64;
-/** 写时合并（M8-2）：prompt 里最多带多少条同品类已有记忆供模型做 add/update/delete 决策。 */
-export const MEMORY_CONSOLIDATION_CANDIDATES = 8;
-/** MemoryWriter 候选上限（架构 §8.3：≤6 条）。 */
-export const MEMORY_WRITER_MAX_CANDIDATES = 6;
+/** M9-2：记忆常量已迁至 `src/memory/constants.ts`，此处保留过渡 re-export。 */
+export {
+  MEMORY_DIR,
+  MEMORY_ENTRIES_FILE,
+  MEMORY_AUDIT_FILE,
+  MEMORY_RESULT_FILE,
+  MEMORY_RECALL_TOP_K,
+  MEMORY_RECALL_TOKEN_BUDGET,
+  MEMORY_MIN_CONFIDENCE,
+  MEMORY_HALF_LIFE_DAYS,
+  MEMORY_RECALL_MIN_OVERLAP,
+  MEMORY_WRITER_INPUT_TOKENS,
+  MEMORY_WRITER_SECTION_RESERVE_TOKENS,
+  MEMORY_CONSOLIDATION_CANDIDATES,
+  MEMORY_WRITER_MAX_CANDIDATES,
+} from '../../memory/constants.js';
 
 export const PLAN_FILE = 'plan.json';
 export const REVIEWS_FILE = 'reviews.jsonl';

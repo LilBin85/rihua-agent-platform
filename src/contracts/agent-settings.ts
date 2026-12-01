@@ -58,8 +58,18 @@ export const McpServerSettingSchema = z.discriminatedUnion('type', [
 });
 export type McpServerSetting = z.infer<typeof McpServerSettingSchema>;
 
-/** 自定义 skill 可注入的节点集合（业务事实，与 rihua 流水线节点同名）。 */
-export const CUSTOM_SKILL_NODE_NAMES = ['plan', 'scout', 'analyst', 'designer', 'critic'] as const;
+/** 自定义 skill 可注入的节点集合（业务事实，覆盖 rihua 节点与 M9 supervisor / 子 Agent）。 */
+export const CUSTOM_SKILL_NODE_NAMES = [
+  'plan',
+  'scout',
+  'analyst',
+  'designer',
+  'critic',
+  'supervisor',
+  'data-analyst',
+  'review-scout',
+  'product-designer',
+] as const;
 
 /** 单条自定义 skill：id 是键，nodes 至少一个。 */
 export const CustomSkillInjectionItemSchema = z.object({

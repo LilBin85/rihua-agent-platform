@@ -2,9 +2,9 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
-import { recallMemories } from '../src/pipelines/rihua/memory/recall.js';
-import { memoryIdOf, MemoryStore } from '../src/pipelines/rihua/memory/store.js';
-import type { MemoryEntry } from '../src/pipelines/rihua/types.js';
+import { recallMemories } from '../src/memory/recall.js';
+import { memoryIdOf, MemoryStore } from '../src/memory/store.js';
+import type { MemoryEntry } from '../src/memory/types.js';
 
 /**
  * 召回质量门禁（M8-1）：抗噪 / 别名 / 会话品类兜底 / 跨品类隔离。

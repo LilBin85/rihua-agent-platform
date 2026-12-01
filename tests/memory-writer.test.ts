@@ -5,10 +5,11 @@ import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { Blackboard, type Clock } from '../src/core/blackboard.js';
 import { Ledger } from '../src/core/ledger.js';
-import { memoryIdOf, MemoryStore } from '../src/pipelines/rihua/memory/store.js';
-import { createMemoryWriter } from '../src/pipelines/rihua/memory/writer.js';
+import type { PipelineLayout } from '../src/core/pipeline.js';
+import { memoryIdOf, MemoryStore } from '../src/memory/store.js';
+import { createMemoryWriter } from '../src/memory/writer.js';
 import { INSIGHTS_FILE, REVIEWS_FILE } from '../src/pipelines/rihua/constants.js';
-import type { MemoryEntry } from '../src/pipelines/rihua/types.js';
+import type { MemoryEntry } from '../src/memory/types.js';
 import { fakeClock } from './helpers/clock.js';
 import { createScriptedProvider, type ScriptedProvider } from './helpers/fake-llm-provider.js';
 
@@ -308,5 +309,177 @@ describe('MemoryWriter（M2.5-3 / 架构 §8.3 写入路径）', () => {
     expect(prompt).toContain('【降级：上下文已截断');
     const result = JSON.parse(board.readFile('memory', 'result.json')!) as { gaps?: string[] };
     expect(result.gaps?.filter((gap) => gap.includes('已截断'))).toHaveLength(5);
+  });
+});
+
+const M9_SUPERVISOR_LAYOUT: PipelineLayout = {
+  taskSubdirs: ['data', 'design', 'memory'],
+  nodeWriteDir: {
+    supervisor: '.',
+    memory: 'memory',
+  },
+  initialState: 'INIT',
+  terminalStates: ['DONE', 'FAILED'],
+};
+
+const M9_SUPERVISOR_BUDGETS = {
+  supervisor: { tokens: 100_000, toolCalls: 20, llmCalls: 10, wallclockMs: 60_000 },
+  memory: NODE_BUDGETS.memory,
+};
+
+describe('MemoryWriter（M9 直传 scope + topic + artifacts，无 plan.json）', () => {
+  const M9_TASK = 'task-m9-mem';
+  let rootDir: string;
+  let board: Blackboard;
+  let clock: Clock;
+  let ledger: Ledger;
+  let store: MemoryStore;
+
+  beforeEach(() => {
+    rootDir = fs.mkdtempSync(path.join(os.tmpdir(), 'm9-mem-writer-'));
+    clock = fakeClock();
+    board = Blackboard.open(rootDir, M9_TASK, M9_SUPERVISOR_LAYOUT, clock);
+    board.initState(M9_TASK);
+    ledger = new Ledger(board, clock, M9_SUPERVISOR_BUDGETS);
+    store = new MemoryStore(rootDir, 'supervisor');
+  });
+
+  afterEach(() => {
+    fs.rmSync(rootDir, { recursive: true, force: true });
+  });
+
+  it('直传 scope + topic + artifacts（无 plan.json / 无 scout 写区）：过滤空白后写入成功', async () => {
+    const provider = createScriptedProvider(() =>
+      candidatesJson([
+        {
+          op: 'add',
+          kind: 'insight',
+          key: '冷水溶解',
+          text: '洗衣凝珠外膜在冷水快洗场景中存在溶解偏慢问题',
+          confidence: 0.9,
+          importance: 4,
+          sourcePath: 'final-report.md',
+        },
+      ]),
+    );
+
+    const output = await createMemoryWriter({ provider, store })({
+      taskId: M9_TASK,
+      round: 1,
+      blackboard: board,
+      ledger,
+      clock,
+      scope: { category: '洗衣凝珠', region: '全国', audience: '年轻家庭' },
+      topic: '洗衣凝珠冷水快洗痛点调研',
+      artifacts: [
+        { path: 'final-report.md', content: '# 最终报告\n外膜在冷水快洗时容易残留。' },
+        { path: 'data/empty.json', content: '   \n\t  ' },
+      ],
+    });
+
+    expect(output.status).toBe('ok');
+    expect(output.data?.added).toBe(1);
+    expect(output.data?.writtenIds).toHaveLength(1);
+    expect(provider.calls).toBe(1);
+
+    const prompt = JSON.stringify(provider.requests[0]?.messages);
+    expect(prompt).toContain('洗衣凝珠冷水快洗痛点调研');
+    expect(prompt).toContain('[sourcePath=final-report.md]');
+    expect(prompt).not.toContain('data/empty.json');
+
+    const entries = store.readEntries().entries;
+    expect(entries).toHaveLength(1);
+    expect(entries[0]!.scope).toEqual({
+      category: '洗衣凝珠',
+      region: '全国',
+      audience: '年轻家庭',
+    });
+    expect(entries[0]!.sources[0]).toEqual({ taskId: M9_TASK, path: 'final-report.md' });
+    expect(JSON.parse(board.readFile('memory', 'result.json')!)).toMatchObject({
+      status: 'ok',
+      added: 1,
+    });
+  });
+
+  it('直传 artifacts 全为空白或空数组：failed reason=no-artifacts，不调用模型', async () => {
+    const provider = createScriptedProvider(() => candidatesJson([VALID_CANDIDATE]));
+
+    const blankOut = await createMemoryWriter({ provider, store })({
+      taskId: M9_TASK,
+      round: 1,
+      blackboard: board,
+      ledger,
+      clock,
+      scope: { category: '洗衣凝珠' },
+      topic: '空产物测试',
+      artifacts: [{ path: 'design/final-report.md', content: '  \n\t  ' }],
+    });
+
+    expect(blankOut.status).toBe('failed');
+    expect(blankOut.data?.reason).toContain('no-artifacts');
+    expect(provider.calls).toBe(0);
+    expect(JSON.parse(board.readFile('memory', 'result.json')!)).toMatchObject({
+      status: 'failed',
+    });
+
+    const emptyOut = await createMemoryWriter({ provider, store })({
+      taskId: M9_TASK,
+      round: 1,
+      blackboard: board,
+      ledger,
+      clock,
+      scope: { category: '洗衣凝珠' },
+      topic: '空数组测试',
+      artifacts: [],
+    });
+
+    expect(emptyOut.status).toBe('failed');
+    expect(emptyOut.data?.reason).toContain('no-artifacts');
+    expect(provider.calls).toBe(0);
+  });
+
+  it('直传 reviewSourceIds：无 scout 写区时按注入集合校验 sourceIds', async () => {
+    const provider = createScriptedProvider(() =>
+      candidatesJson([
+        {
+          op: 'add',
+          kind: 'insight',
+          key: '包装防潮',
+          text: '密封包装可显著降低凝珠粘连率',
+          confidence: 0.85,
+          importance: 4,
+          sourcePath: 'design/final-report.md',
+          sourceIds: ['jd-0001'],
+        },
+        {
+          op: 'add',
+          kind: 'insight',
+          key: '幽灵评论',
+          text: '不存在的评论引用应被拒收',
+          confidence: 0.85,
+          importance: 3,
+          sourcePath: 'design/final-report.md',
+          sourceIds: ['jd-9999'],
+        },
+      ]),
+    );
+
+    const output = await createMemoryWriter({ provider, store })({
+      taskId: M9_TASK,
+      round: 1,
+      blackboard: board,
+      ledger,
+      clock,
+      scope: { category: '洗衣凝珠' },
+      topic: '凝珠防潮包装评估',
+      artifacts: [{ path: 'design/final-report.md', content: '密封包装降低粘连。' }],
+      reviewSourceIds: new Set(['jd-0001']),
+    });
+
+    expect(output.status).toBe('ok');
+    expect(output.data?.added).toBe(1);
+    expect(output.data?.rejected).toHaveLength(1);
+    expect(store.readEntries().entries).toHaveLength(1);
+    expect(store.readEntries().entries[0]!.sources[0]!.sourceIds).toEqual(['jd-0001']);
   });
 });

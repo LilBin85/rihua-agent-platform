@@ -2,9 +2,9 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
-import { memoryIdOf, MemoryStore, normalizeKey } from '../src/pipelines/rihua/memory/store.js';
-import { recallMemories } from '../src/pipelines/rihua/memory/recall.js';
-import type { MemoryEntry } from '../src/pipelines/rihua/types.js';
+import { memoryIdOf, MemoryStore, normalizeKey } from '../src/memory/store.js';
+import { recallMemories } from '../src/memory/recall.js';
+import type { MemoryEntry } from '../src/memory/types.js';
 
 const NOW = Date.parse('2026-11-18T00:00:00.000Z');
 const NOW_ISO = new Date(NOW).toISOString();

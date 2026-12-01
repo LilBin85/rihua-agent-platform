@@ -5,7 +5,7 @@ import {
   findPii,
   validateCandidates,
   type CandidateFields,
-} from '../src/pipelines/rihua/memory/validate.js';
+} from '../src/memory/validate.js';
 
 const TASK_DIR = path.join(os.tmpdir(), 'rihua-validate-task');
 

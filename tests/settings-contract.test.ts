@@ -3,6 +3,7 @@ import { describe, expect, it } from 'vitest';
 import {
   AgentSettingsFileSchema,
   BUILTIN_SKILL_NAMES,
+  CUSTOM_SKILL_NODE_NAMES,
   CustomSkillInjectionSchema,
   McpServerSettingSchema,
 } from '../src/contracts/agent-settings.js';
@@ -51,6 +52,30 @@ describe('设置文件契约：跨字段规则', () => {
     expect(AgentSettingsFileSchema.safeParse({ mcpServers: [], skills: [validSkill, { ...validSkill }] }).success).toBe(false);
     expect(AgentSettingsFileSchema.safeParse({ mcpServers: [], skills: [{ ...validSkill, id: 'ad-law-compliance' }] }).success).toBe(false);
     expect(AgentSettingsFileSchema.safeParse({ mcpServers: [], skills: [{ ...validSkill, name: 'ad-law-compliance' }] }).success).toBe(false);
+  });
+
+  it('M9 新增节点名（supervisor / data-analyst / review-scout / product-designer）合法且未知节点仍拒绝', () => {
+    expect([...CUSTOM_SKILL_NODE_NAMES]).toEqual([
+      'plan',
+      'scout',
+      'analyst',
+      'designer',
+      'critic',
+      'supervisor',
+      'data-analyst',
+      'review-scout',
+      'product-designer',
+    ]);
+    for (const node of ['supervisor', 'data-analyst', 'review-scout', 'product-designer']) {
+      const parsed = CustomSkillInjectionSchema.safeParse([
+        { id: `skill-${node}`, name: `Skill for ${node}`, content: '注入规则正文', nodes: [node] },
+      ]);
+      expect(parsed.success, `node=${node}`).toBe(true);
+    }
+    const invalid = CustomSkillInjectionSchema.safeParse([
+      { id: 'skill-bad', name: 'Bad Node', content: '正文', nodes: ['unknown-node'] },
+    ]);
+    expect(invalid.success).toBe(false);
   });
 });
 

@@ -1,6 +1,6 @@
 import { existsSync, readFileSync } from 'node:fs';
 import path from 'node:path';
-import { MemoryEntrySchema, type MemoryEntry } from '../types.js';
+import { MemoryEntrySchema, type MemoryEntry } from '../../../memory/types.js';
 
 /**
  * `pnpm memory:list`（纪律附录 B）：查看长期记忆。
