@@ -44,7 +44,7 @@ export const HARNESS_SELF_CORRECT_MAX = 3;
  *
  * 4096 实测不够：glm-5.3-flash 的 thinking 会吃满 4096，导致可见文本为 0
  * （C 档真实跑批 analyst/designer 共 5 次 stopReason=length、textlen=0）；
- * A 档中文 PRD 交付物已用 16k 验证。该值只影响单次预扣上限，实际计费按真实输出。
+ * A 档中文长结构化交付物已用 16k 验证。该值只影响单次预扣上限，实际计费按真实输出。
  */
 export const DEFAULT_STRUCTURED_MAX_OUTPUT_TOKENS = 16_384;
 
