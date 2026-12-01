@@ -3,6 +3,7 @@ import type { PipelineLayout } from './core/pipeline.js';
 import {
   ROUTE_DECISION_FILE,
   ROUTE_LAYOUT,
+  RouteRefusalSchema,
   buildRouteClarification,
   classifyByKeywords,
   classifyByLlm,
@@ -10,6 +11,7 @@ import {
   type RouteDecision,
   type RouteIntent,
   type RouteLexicon,
+  type RouteRefusal,
   type RouteUsage,
 } from './core/routing.js';
 import type { Clarification } from './core/clarify.js';
@@ -56,6 +58,30 @@ export const ROUTE_LEXICON: RouteLexicon = {
     '各区域',
     '各品类',
     '各渠道',
+  ],
+  outOfScope: [
+    '你好',
+    '您好',
+    '早上好',
+    '下午好',
+    '晚上好',
+    '嗨',
+    '你是谁',
+    '你能做什么',
+    '介绍一下你自己',
+    '讲个笑话',
+    '聊聊天',
+    '天气',
+    '写代码',
+    '写一段代码',
+    '写个脚本',
+    '帮我写程序',
+    '翻译成',
+    '菜谱',
+    '旅游攻略',
+    '股票',
+    '彩票',
+    '算命',
   ],
 };
 
@@ -123,7 +149,12 @@ export async function routeInput(
   const keyword = classifyByKeywords(text, ROUTE_LEXICON);
   if (keyword !== null) return { decision: keyword, usage: null };
 
-  const hint = options.sessionHint === undefined || options.sessionHint === 'uncertain' ? undefined : options.sessionHint;
+  const hint =
+    options.sessionHint === undefined ||
+    options.sessionHint === 'uncertain' ||
+    options.sessionHint === 'out_of_scope'
+      ? undefined
+      : options.sessionHint;
 
   if (options.provider !== undefined) {
     const classified = await classifyByLlm(
@@ -173,12 +204,13 @@ export async function routeInput(
   };
 }
 
-/** 路由澄清任务的落盘形态（面板读它渲染可点选项）。 */
+/** 路由澄清 / 范围引导任务的落盘形态（面板读它渲染可点选项或引导示例）。 */
 export interface RouteFile {
   taskId: string;
   input: string;
   route: RouteDecision;
   clarification?: Clarification;
+  refusal?: RouteRefusal;
 }
 
 export interface RecordRouteOptions {
@@ -292,4 +324,53 @@ export function writeRouteClarification(options: ClarifyRouteOptions): Clarifica
   });
   blackboard.saveState({ ...state, state: 'CLARIFYING', route: options.decision });
   return clarification;
+}
+
+/** 构造日化垂类能力边界的礼貌拒答与示例引导（业务文案留应用层，不污染 core/）。 */
+export function buildRouteRefusal(reason: string): RouteRefusal {
+  return RouteRefusalSchema.parse({
+    title: '该问题暂不在当前工作台的服务范围内',
+    message:
+      '我目前专注于日化业务的数据问答与产品调研分析，暂不处理日常闲聊或跨领域通用问题。你可以直接点击下方示例开始体验：',
+    reason,
+    suggestions: [
+      { label: '查品类销量', prompt: '2025年各品类销量是多少', kind: 'chatbi' },
+      { label: '查凝珠成交额', prompt: '2025年洗衣凝珠卖了多少钱', kind: 'chatbi' },
+      { label: '看成交额趋势', prompt: '2025年成交额环比趋势', kind: 'chatbi' },
+      { label: '做产品机会调研', prompt: '洗衣凝珠在年轻家庭市场的产品机会', kind: 'research' },
+    ],
+  });
+}
+
+/**
+ * 超出垂类范围时的拒答引导任务：落盘 DONE 终态与引导示例，不跑下游业务流水线。
+ */
+export function writeRouteRefusal(options: ClarifyRouteOptions): RouteRefusal {
+  const clock = options.clock ?? systemClock;
+  const refusal = buildRouteRefusal(options.decision.reason);
+  const blackboard = Blackboard.open(options.rootDir, options.taskId, ROUTE_LAYOUT, clock);
+  const state = blackboard.initState(options.taskId, {
+    pipeline: 'route',
+    input: options.input,
+    ...(options.sessionId === undefined ? {} : { sessionId: options.sessionId }),
+  });
+  blackboard.writeJson('route', ROUTE_DECISION_FILE, {
+    taskId: options.taskId,
+    input: options.input,
+    route: options.decision,
+    refusal,
+  } satisfies RouteFile);
+  blackboard.appendEvent({
+    v: 1,
+    ts: new Date(clock.now()).toISOString(),
+    name: 'route.decided',
+    taskId: options.taskId,
+    node: 'route',
+    from: 'INPUT',
+    to: 'DONE',
+    guards: { status: true, budget: true, schema: true, wallclock: true },
+    reason: options.decision.reason,
+  });
+  blackboard.saveState({ ...state, state: 'DONE', route: options.decision });
+  return refusal;
 }

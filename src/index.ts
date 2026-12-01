@@ -22,9 +22,11 @@ import {
   ROUTE_DECISION_FILE,
   ROUTE_LAYOUT,
   RouteDecisionSchema,
+  RouteRefusalSchema,
   buildRouteClarification,
   type RouteDecision,
   type RouteIntent,
+  type RouteRefusal,
 } from './core/routing.js';
 import {
   SessionBusyError,
@@ -42,7 +44,7 @@ import {
 } from './core/session.js';
 import { TaskLockError } from './core/harness/task-lock.js';
 import { deriveTaskId } from './core/task-id.js';
-import { writeRouteClarification, recordRoute, routeInput } from './ask.js';
+import { buildRouteRefusal, writeRouteClarification, writeRouteRefusal, recordRoute, routeInput } from './ask.js';
 import { listReviews as queryReviews } from './mcp/rihua-data/data-source.js';
 import { DwDataSource } from './mcp/dw/data-source.js';
 import { GovernanceError } from './mcp/dw/semantic/schema.js';
@@ -403,17 +405,19 @@ function printRiHuaClarification(taskId: string): void {
   }
 }
 
-/** 统一入口的结果：分发到哪条流水线，或"需要澄清"。 */
+/** 统一入口的结果：分发到哪条流水线，"需要澄清"，或"超出垂类范围引导"。 */
 export interface RoutedOutcome {
   taskId: string;
-  kind: 'chatbi' | 'research' | 'clarification';
+  kind: 'chatbi' | 'research' | 'clarification' | 'out_of_scope';
   decision: RouteDecision;
   clarification?: Clarification;
+  refusal?: RouteRefusal;
 }
 
 const StoredRouteFileSchema = z.object({
   route: RouteDecisionSchema,
   clarification: ClarificationSchema.optional(),
+  refusal: RouteRefusalSchema.optional(),
 });
 
 /**
@@ -457,6 +461,22 @@ export async function bootstrapAsk(argv: readonly string[]): Promise<RoutedOutco
               ? storedFile.data.clarification
               : buildRouteClarification(input, decision.reason);
           return { taskId, kind: 'clarification', decision, clarification };
+        }
+        if (
+          existingState.pipeline === 'route' &&
+          existingState.state === 'DONE' &&
+          parsedDecision.success &&
+          parsedDecision.data.intent === 'out_of_scope'
+        ) {
+          const storedFile = StoredRouteFileSchema.safeParse(
+            existingBoard.readJsonOf('route', ROUTE_DECISION_FILE),
+          );
+          const decision = storedFile.success ? storedFile.data.route : parsedDecision.data;
+          const refusal =
+            storedFile.success && storedFile.data.refusal !== undefined
+              ? storedFile.data.refusal
+              : buildRouteRefusal(decision.reason);
+          return { taskId, kind: 'out_of_scope', decision, refusal };
         }
         if (
           parsedDecision.success &&
@@ -537,6 +557,20 @@ export async function bootstrapAsk(argv: readonly string[]): Promise<RoutedOutco
       return { taskId: clarifyTaskId, kind: 'clarification', decision, clarification };
     }
 
+    if (decision.intent === 'out_of_scope') {
+      const refusalTaskId = dryRun
+        ? (readFlag(argv, '--task-id') ?? deriveTaskId(input, `route:${sessionId ?? ''}`))
+        : taskId;
+      const refusal = writeRouteRefusal({
+        rootDir: TASKS_ROOT,
+        taskId: refusalTaskId,
+        input,
+        decision,
+        ...(sessionId === undefined ? {} : { sessionId }),
+      });
+      return { taskId: refusalTaskId, kind: 'out_of_scope', decision, refusal };
+    }
+
     const research = decision.intent === 'research';
     // M7-5：确定 intent 后才分配业务轮次；意图澄清不生成任何业务 turn
     const turn =
@@ -595,6 +629,12 @@ if (isDirectRun()) {
         process.stdout.write(`路由理由：${routed.decision.reason}\n`);
         if (routed.clarification !== undefined) {
           process.stdout.write(`\n${renderClarificationMarkdown('需要确认意图', routed.clarification)}\n`);
+        }
+        if (routed.refusal !== undefined) {
+          process.stdout.write(`\n${routed.refusal.title}\n${routed.refusal.message}\n`);
+          for (const item of routed.refusal.suggestions) {
+            process.stdout.write(`- ${item.label}：${item.prompt}\n`);
+          }
         }
       }
     } else if (argv.includes('--ask')) {

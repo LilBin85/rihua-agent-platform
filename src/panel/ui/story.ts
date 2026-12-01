@@ -1,5 +1,5 @@
 import type { PlatformEvent, TraceEntry } from '../../core/types';
-import { DIMENSION_NAMES, METRIC_NAMES, dimensionName, metricName } from './labels';
+import { DIMENSION_NAMES, METRIC_NAMES, artifactLabel, dimensionName, metricName } from './labels';
 
 /**
  * 展示层叙事（第三轮）：把事件契约翻译成"人话"，绝不把内部标识符上屏。
@@ -72,6 +72,7 @@ const PHRASE_TEXT: [RegExp, string][] = [
   [/同时命中研究类关键词（(.+?)）与查数类关键词（(.+?)）：混合命题按调研处理.*/, '这句话既像调研又像查数（$1 / $2），按调研处理'],
   [/命中研究类关键词：(.+)/, '判断为调研：出现了「$1」'],
   [/命中数据查询类关键词：(.+)/, '判断为查数：出现了「$1」'],
+  [/命中非垂类范围关键词：(.+)/, '识别为非日化业务问题（$1）'],
   [/关键词无法唯一判定，且当前为演示模式（不调用模型）/, '演示模式无法自动判断，请先选一个方向'],
   [/分类调用失败或输出不合法，按不确定处理/, '没能判断清楚，请先选一个方向'],
   [/编译期治理拒绝：(.+)/, '数据权限拒绝：$1'],
@@ -82,6 +83,11 @@ const PHRASE_TEXT: [RegExp, string][] = [
   [/评审通过，进入 FINALIZING/, '评审通过'],
   [/按结构化 issues 返工/, '按评审意见修改'],
   [/FINALIZING 汇编完成/, '报告汇编完成'],
+  [/全局 wallclock 超限/g, '总耗时达到上限'],
+  [/wallclock/g, '总耗时'],
+  [/FINALIZING/g, '报告汇编'],
+  [/长期记忆写入 failed/g, '长期记忆写入未完成'],
+  [/degraded/g, '降级模式'],
 ];
 
 /**
@@ -584,4 +590,403 @@ export function answerCandidates(nodes: readonly { node: string; outputPath: str
       ? []
       : [answer.outputPath.replace(/answer\.md$/, 'result.json'), answer.outputPath];
   return [...fromCheckpoint, CHATBI_ANSWER_RESULT, CHATBI_ANSWER_MD];
+}
+
+export interface ReportMetaChip {
+  label: string;
+  tone?: 'ok' | 'warn' | 'dim';
+}
+
+export type MarkdownBlock =
+  | { type: 'h1' | 'h2' | 'h3' | 'quote' | 'paragraph'; text: string }
+  | { type: 'list'; items: string[] }
+  | { type: 'table'; headers: string[]; rows: string[][] };
+
+export interface ParsedReport {
+  title: string | null;
+  metaChips: ReportMetaChip[];
+  mainBlocks: MarkdownBlock[];
+  appendixSections: { title: string; blocks: MarkdownBlock[] }[];
+}
+
+/**
+ * 清理报告正文里的内部标识符与工程术语：
+ * 替换口径 queryId、数据集内部路径、过滤条件表达式、工程状态词及冗余 Markdown 修饰符。
+ */
+export function cleanReportText(text: string): string {
+  return text
+    .replace(/`([^`\n]+)`/g, '$1')
+    .replace(/\*\*/g, '')
+    .replace(/([a-zA-Z0-9_]+)\s*·\s*queryId=[a-f0-9]+/gi, (_, metricId: string) => `${metricName(metricId)} · 语义层认证口径`)
+    .replace(/queryId=[a-f0-9]+/gi, '语义层认证口径')
+    .replace(/[（(]模拟数据集[，,]\s*见\s*data\/dataset-manifest\.json[）)]/g, '（模拟演示数据集）')
+    .replace(/见\s*data\/dataset-manifest\.json/g, '模拟演示数据集')
+    .replace(/raw\/reviews\.jsonl/g, '原始评论样本')
+    .replace(/\b([a-zA-Z_]+)\s+in\s+\[([^\]]+)\]/g, (_, dim: string, values: string) => `${dimensionName(dim)}：${values.trim()}`)
+    .replace(/状态[：:]\s*ok\b/gi, '状态：正常')
+    .replace(/状态[：:]\s*degraded\b/gi, '状态：降级')
+    .replace(/(?<![a-zA-Z0-9_-])ins-[a-z0-9-]+(?:\s*[（(](P\d)[）)])?/gi, (_, priority?: string) =>
+      priority === undefined ? '重点洞察' : `[${priority.toUpperCase()} 洞察]`,
+    )
+    .replace(
+      /\s*——\s*引用[：:]\s*(?:jd|tmall|pdd|tb|douyin)-[\w-]+(?:[、,，\s]+(?:jd|tmall|pdd|tb|douyin)-[\w-]+)*/gi,
+      '（已关联原始评论）',
+    )
+    .replace(/(?<![a-zA-Z0-9_-])(?:jd|tmall|pdd|tb|douyin)-\d{4}-\d+(?![a-zA-Z0-9_-])/gi, '原始评论')
+    .replace(/全局\s*wallclock\s*超限/gi, '总耗时达到上限')
+    .replace(/\bwallclock\b/gi, '总耗时')
+    .replace(/\bFINALIZING\b/g, '报告汇编')
+    .replace(/[（(]r(\d+)[）)]/g, '（第 $1 轮）')
+    .replace(/\bdegraded\b/gi, '降级模式')
+    .replace(/[ \t]{2,}/g, ' ')
+    .trim();
+}
+
+/** 清理行内成对反引号与加粗标记，用于通用 Markdown 块的单元格与正文。 */
+function cleanInlineMarkdown(text: string): string {
+  return text
+    .replace(/`([^`\n]+)`/g, '$1')
+    .replace(/\*\*/g, '')
+    .trim();
+}
+
+/** 判定是否为 Markdown 表格分隔行（例如 |---|---| 或 |:---|---:|）。 */
+function isTableSeparatorRow(line: string): boolean {
+  const trimmed = line.trim();
+  if (!trimmed.startsWith('|')) return false;
+  let inner = trimmed.slice(1);
+  if (inner.endsWith('|')) inner = inner.slice(0, -1);
+  const cells = inner.split('|').map((cell) => cell.trim());
+  return cells.length > 0 && cells.every((cell) => /^:?-{2,}:?$/.test(cell));
+}
+
+/** 解析单行表格并去除单元格首尾空格与冗余反引号/加粗标记。 */
+function splitTableRow(line: string): string[] {
+  let trimmed = line.trim();
+  if (trimmed.startsWith('|')) trimmed = trimmed.slice(1);
+  if (trimmed.endsWith('|')) trimmed = trimmed.slice(0, -1);
+  return trimmed.split('|').map((cell) => cleanInlineMarkdown(cell));
+}
+
+/** 解析通用 Markdown 为结构化块（标题/引用/无序与有序列表/多列表格/段落）。 */
+export function parseMarkdown(markdown: string): MarkdownBlock[] {
+  const lines = markdown.replace(/\r\n/g, '\n').split('\n');
+  const blocks: MarkdownBlock[] = [];
+  let paragraphLines: string[] = [];
+  let listItems: string[] = [];
+  let quoteLines: string[] = [];
+  let tableLines: string[] = [];
+  let inCodeFence = false;
+  let codeLines: string[] = [];
+
+  const flushParagraph = (): void => {
+    if (paragraphLines.length === 0) return;
+    const text = paragraphLines.map(cleanInlineMarkdown).filter((item) => item.length > 0).join(' ');
+    paragraphLines = [];
+    if (text.length > 0) blocks.push({ type: 'paragraph', text });
+  };
+
+  const flushList = (): void => {
+    if (listItems.length === 0) return;
+    blocks.push({ type: 'list', items: listItems });
+    listItems = [];
+  };
+
+  const flushQuote = (): void => {
+    if (quoteLines.length === 0) return;
+    const text = quoteLines.join('\n').trim();
+    quoteLines = [];
+    if (text.length > 0) blocks.push({ type: 'quote', text });
+  };
+
+  const flushTable = (): void => {
+    if (tableLines.length === 0) return;
+    const collected = tableLines;
+    tableLines = [];
+    if (collected.length < 2) {
+      // 仅单行以 | 开头时不视作多列表格，按普通段落处理
+      paragraphLines.push(...collected);
+      flushParagraph();
+      return;
+    }
+    const dataRows = collected.filter((rowLine) => !isTableSeparatorRow(rowLine)).map(splitTableRow);
+    const [headers, ...rows] = dataRows;
+    if (headers === undefined || headers.length === 0) return;
+    const normalizedRows = rows.map((row) => headers.map((_, colIdx) => row[colIdx] ?? ''));
+    blocks.push({ type: 'table', headers, rows: normalizedRows });
+  };
+
+  const flushAll = (): void => {
+    flushParagraph();
+    flushList();
+    flushQuote();
+    flushTable();
+  };
+
+  for (const rawLine of lines) {
+    const trimmed = rawLine.trim();
+
+    if (trimmed.startsWith('```')) {
+      if (inCodeFence) {
+        inCodeFence = false;
+        const codeText = codeLines.join('\n').trim();
+        codeLines = [];
+        if (codeText.length > 0) blocks.push({ type: 'paragraph', text: codeText });
+      } else {
+        flushAll();
+        inCodeFence = true;
+      }
+      continue;
+    }
+
+    if (inCodeFence) {
+      codeLines.push(rawLine);
+      continue;
+    }
+
+    if (trimmed.length === 0) {
+      flushAll();
+      continue;
+    }
+
+    if (trimmed.startsWith('### ')) {
+      flushAll();
+      const text = cleanInlineMarkdown(trimmed.slice(4));
+      if (text.length > 0) blocks.push({ type: 'h3', text });
+      continue;
+    }
+    if (trimmed.startsWith('## ')) {
+      flushAll();
+      const text = cleanInlineMarkdown(trimmed.slice(3));
+      if (text.length > 0) blocks.push({ type: 'h2', text });
+      continue;
+    }
+    if (trimmed.startsWith('# ')) {
+      flushAll();
+      const text = cleanInlineMarkdown(trimmed.slice(2));
+      if (text.length > 0) blocks.push({ type: 'h1', text });
+      continue;
+    }
+
+    if (trimmed.startsWith('>')) {
+      flushParagraph();
+      flushList();
+      flushTable();
+      const content = cleanInlineMarkdown(trimmed.replace(/^>\s?/, ''));
+      if (content.length > 0) {
+        quoteLines.push(content);
+      } else {
+        flushQuote();
+      }
+      continue;
+    }
+
+    if (trimmed.startsWith('|')) {
+      flushParagraph();
+      flushList();
+      flushQuote();
+      tableLines.push(trimmed);
+      continue;
+    }
+
+    const listMatch = /^(?:[-*]|\d+\.)\s+(.+)$/.exec(trimmed);
+    if (listMatch?.[1] !== undefined) {
+      flushParagraph();
+      flushQuote();
+      flushTable();
+      const itemText = cleanInlineMarkdown(listMatch[1]);
+      if (itemText.length > 0) listItems.push(itemText);
+      continue;
+    }
+
+    flushList();
+    flushQuote();
+    flushTable();
+    paragraphLines.push(trimmed);
+  }
+
+  if (inCodeFence && codeLines.length > 0) {
+    const codeText = codeLines.join('\n').trim();
+    if (codeText.length > 0) blocks.push({ type: 'paragraph', text: codeText });
+  }
+  flushAll();
+
+  return blocks;
+}
+
+const APPENDIX_TITLES = ['交付物清单', '可溯源引用', '评审意见附录'] as const;
+
+function isAppendixTitle(title: string): boolean {
+  return APPENDIX_TITLES.some((keyword) => title.includes(keyword));
+}
+
+function formatLocalDateTime(iso: string): string | null {
+  const date = new Date(iso.trim());
+  if (Number.isNaN(date.getTime())) return null;
+  const year = date.getFullYear();
+  const month = String(date.getMonth() + 1).padStart(2, '0');
+  const day = String(date.getDate()).padStart(2, '0');
+  const hours = String(date.getHours()).padStart(2, '0');
+  const minutes = String(date.getMinutes()).padStart(2, '0');
+  return `${year}-${month}-${day} ${hours}:${minutes}`;
+}
+
+function isMetaQuoteLine(line: string): boolean {
+  if (!line.startsWith('>')) return false;
+  return (
+    /(?:^|\s|｜|\|)状态[：:]/.test(line) &&
+    (line.includes('｜') ||
+      line.includes('|') ||
+      /生成时间[：:]/.test(line) ||
+      /(?:设计)?轮次[：:]/.test(line) ||
+      /任务[：:]/.test(line))
+  );
+}
+
+/** 将顶部状态元数据引用行拆解为简明中文状态胶囊，隐藏 taskId 与内部节点描述。 */
+function parseMetaQuoteLine(line: string): ReportMetaChip[] {
+  const body = line.replace(/^>\s*/, '').trim();
+  const segments = body
+    .split(/[｜|]/)
+    .map((seg) => seg.trim())
+    .filter((seg) => seg.length > 0);
+  const chips: ReportMetaChip[] = [];
+
+  for (const segment of segments) {
+    const statusMatch = /^状态[：:]\s*(.+)$/i.exec(segment);
+    if (statusMatch?.[1] !== undefined) {
+      const value = statusMatch[1].trim().toLowerCase();
+      if (value === 'ok' || value === 'done' || value === '已完成') {
+        chips.push({ label: '已完成', tone: 'ok' });
+      } else if (value === 'degraded' || value.includes('降级')) {
+        chips.push({ label: '降级生成', tone: 'warn' });
+      } else if (value === 'failed' || value.includes('失败')) {
+        chips.push({ label: '未完成', tone: 'warn' });
+      }
+      continue;
+    }
+
+    const roundMatch = /^(?:设计)?轮次[：:]\s*r?(\d+)$/i.exec(segment);
+    if (roundMatch?.[1] !== undefined) {
+      chips.push({ label: `第 ${roundMatch[1]} 轮设计`, tone: 'dim' });
+      continue;
+    }
+
+    const timeMatch = /^生成时间[：:]\s*(.+)$/.exec(segment);
+    if (timeMatch?.[1] !== undefined) {
+      const formatted = formatLocalDateTime(timeMatch[1]);
+      if (formatted !== null) {
+        chips.push({ label: `生成于 ${formatted}`, tone: 'dim' });
+      }
+    }
+    // 刻意忽略「任务：...-hash」「生成方式：FINALIZING 代码节点」等内部开发信息
+  }
+
+  return chips;
+}
+
+function cleanMarkdownBlock(block: MarkdownBlock): MarkdownBlock {
+  if (block.type === 'table') {
+    return {
+      type: 'table',
+      headers: block.headers.map(cleanReportText),
+      rows: block.rows.map((row) => row.map(cleanReportText)),
+    };
+  }
+  if (block.type === 'list') {
+    return {
+      type: 'list',
+      items: block.items.map(cleanReportText),
+    };
+  }
+  return {
+    type: block.type,
+    text: cleanReportText(block.text),
+  };
+}
+
+function transformDeliverablesTable(block: Extract<MarkdownBlock, { type: 'table' }>): MarkdownBlock {
+  const pathColIndex = block.headers.findIndex((header) => header.trim() === '路径');
+  const headers = block.headers.map(cleanReportText);
+  const rows = block.rows.map((row) =>
+    row.map((cell, index) => (index === pathColIndex ? artifactLabel(cell) : cleanReportText(cell))),
+  );
+  return { type: 'table', headers, rows };
+}
+
+/**
+ * 解析结构化调研报告：
+ * 提取标题与顶部元数据胶囊，隐藏任务哈希与节点实现字样，并将交付物/溯源/评审附录拆至折叠区。
+ */
+export function parseStructuredReport(markdown: string): ParsedReport {
+  const lines = markdown.replace(/\r\n/g, '\n').split('\n');
+  let cursor = 0;
+
+  while (cursor < lines.length && lines[cursor]?.trim().length === 0) {
+    cursor += 1;
+  }
+
+  let title: string | null = null;
+  const firstLine = lines[cursor]?.trim() ?? '';
+  if (firstLine.startsWith('# ')) {
+    const cleaned = cleanReportText(firstLine.slice(2));
+    title = cleaned.length > 0 ? cleaned : null;
+    cursor += 1;
+  }
+
+  while (cursor < lines.length && lines[cursor]?.trim().length === 0) {
+    cursor += 1;
+  }
+
+  let metaChips: ReportMetaChip[] = [];
+  const metaCandidate = lines[cursor]?.trim() ?? '';
+  if (isMetaQuoteLine(metaCandidate)) {
+    metaChips = parseMetaQuoteLine(metaCandidate);
+    cursor += 1;
+  }
+
+  const bodyBlocks = parseMarkdown(lines.slice(cursor).join('\n'));
+  const mainBlocks: MarkdownBlock[] = [];
+  const appendixSections: { title: string; blocks: MarkdownBlock[] }[] = [];
+  let currentAppendix: { title: string; blocks: MarkdownBlock[] } | null = null;
+
+  for (const block of bodyBlocks) {
+    if (block.type === 'h2') {
+      const cleanedTitle = cleanReportText(block.text);
+      if (isAppendixTitle(cleanedTitle)) {
+        currentAppendix = { title: cleanedTitle, blocks: [] };
+        appendixSections.push(currentAppendix);
+        continue;
+      }
+      // 评审意见附录内嵌评审原文的二级小节，只有遇到免责声明等后续顶层章节才切回正文
+      if (
+        currentAppendix !== null &&
+        currentAppendix.title.includes('评审意见附录') &&
+        !cleanedTitle.includes('免责声明')
+      ) {
+        currentAppendix.blocks.push(cleanMarkdownBlock(block));
+        continue;
+      }
+      currentAppendix = null;
+      // 主区隐藏掉交付物与溯源附录后，剥离残留的中文序号前缀（如“二、结论摘要” → “结论摘要”），防止主界面跳号
+      const mainTitle = cleanedTitle.replace(/^[一二三四五六七八九十]+、\s*/, '');
+      mainBlocks.push({ type: 'h2', text: mainTitle.length > 0 ? mainTitle : cleanedTitle });
+      continue;
+    }
+
+    if (currentAppendix !== null) {
+      if (currentAppendix.title.includes('交付物清单') && block.type === 'table') {
+        currentAppendix.blocks.push(transformDeliverablesTable(block));
+      } else if (currentAppendix.title.includes('可溯源引用')) {
+        // 可溯源引用折叠区供技术核对使用，保留原始洞察与评论编号链
+        currentAppendix.blocks.push(block);
+      } else {
+        currentAppendix.blocks.push(cleanMarkdownBlock(block));
+      }
+    } else {
+      mainBlocks.push(cleanMarkdownBlock(block));
+    }
+  }
+
+  return { title, metaChips, mainBlocks, appendixSections };
 }

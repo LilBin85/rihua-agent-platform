@@ -92,6 +92,11 @@ function resolveTaskDirectory(rootDir: string, taskId: string): { root: string; 
   return { root, taskDir };
 }
 
+/** 获取已通过边界校验的任务目录绝对路径。 */
+export function taskDirectoryOf(rootDir: string, taskId: string): string {
+  return resolveTaskDirectory(rootDir, taskId).taskDir;
+}
+
 /** 任务内节点 transcript 目录（tasks/<taskId>/sessions，core/constants.ts 的 SESSIONS_DIR）。 */
 export function taskTranscriptsDirOf(rootDir: string, taskId: string): string {
   return path.join(resolveTaskDirectory(rootDir, taskId).taskDir, SESSIONS_DIR);
@@ -148,7 +153,7 @@ export function removePathWithin(rootDir: string, target: string): void {
  * 删除前确认任务没有在跑：探一次 `.run.lock`（timeoutMs 0 = 不等待，死进程的锁会被回收）。
  * 拿不到锁就抛 `TaskLockError`，服务端据此回 409（与删会话同口径，不删运行中的任务）。
  */
-function assertTaskNotRunning(taskDir: string): void {
+export function assertTaskNotRunning(taskDir: string): void {
   let handle;
   try {
     handle = acquireTaskRunLockSync(taskDir, { timeoutMs: 0 });

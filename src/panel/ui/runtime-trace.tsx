@@ -45,7 +45,7 @@ export function RuntimeTracePanel(props: { snapshot: TaskSnapshot }) {
       onToggle={(event) => setOpen(event.currentTarget.open)}
     >
       <summary>
-        运行轨迹与节点会话
+        运行详情
         <span className="runtime-summary-meta">
           {traceCount > 0 ? `轨迹 ${traceCount} 条` : '仅状态事件'}
         </span>
@@ -71,7 +71,7 @@ export function RuntimeTracePanel(props: { snapshot: TaskSnapshot }) {
           )}
 
           <div className="runtime-sessions">
-            <p className="runtime-subhead">节点 Pi Session 元数据（仅统计摘要，不展示原文）</p>
+            <p className="runtime-subhead">节点执行会话摘要（仅统计信息，不含原文）</p>
             {sessionError !== null ? <p className="caution">{sessionError}</p> : null}
             {sessions === null && sessionError === null ? (
               <p className="footnote">正在读取节点会话元数据…</p>
@@ -80,31 +80,33 @@ export function RuntimeTracePanel(props: { snapshot: TaskSnapshot }) {
               <p className="footnote">该任务无节点 Pi Session 文件记录。</p>
             ) : null}
             {sessions !== null && sessions.length > 0 ? (
-              <table className="data-table compact">
-                <thead>
-                  <tr>
-                    <th>节点</th>
-                    <th>文件</th>
-                    <th className="num">消息 / 条目</th>
-                    <th className="num">压缩</th>
-                    <th className="num">大小</th>
-                  </tr>
-                </thead>
-                <tbody>
-                  {sessions.map((item) => (
-                    <tr key={`${item.node}/${item.fileName}`}>
-                      <td>{nodeLabel(item.node)}</td>
-                      <td>
-                        <code>{item.fileName}</code>
-                        {item.malformedLines > 0 ? `（坏行 ${item.malformedLines}）` : ''}
-                      </td>
-                      <td className="num">{item.messageCount} / {item.entryCount}</td>
-                      <td className="num">{item.compactionCount}</td>
-                      <td className="num">{item.sizeBytes.toLocaleString('zh-CN')} B</td>
+              <div className="table-scroll">
+                <table className="data-table compact">
+                  <thead>
+                    <tr>
+                      <th>节点</th>
+                      <th>文件</th>
+                      <th className="num">消息 / 条目</th>
+                      <th className="num">压缩</th>
+                      <th className="num">大小</th>
                     </tr>
-                  ))}
-                </tbody>
-              </table>
+                  </thead>
+                  <tbody>
+                    {sessions.map((item) => (
+                      <tr key={`${item.node}/${item.fileName}`}>
+                        <td>{nodeLabel(item.node)}</td>
+                        <td>
+                          <code>{item.fileName}</code>
+                          {item.malformedLines > 0 ? `（坏行 ${item.malformedLines}）` : ''}
+                        </td>
+                        <td className="num">{item.messageCount} / {item.entryCount}</td>
+                        <td className="num">{item.compactionCount}</td>
+                        <td className="num">{item.sizeBytes.toLocaleString('zh-CN')} B</td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
             ) : null}
           </div>
         </div>

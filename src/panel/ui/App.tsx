@@ -1,18 +1,20 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { groupTasks, isFinished, type ConversationTask } from './conversation';
 import { deleteSession, dispatchTask, fetchJson } from './api';
+import { cleanUserMessage, displayTaskTitle } from './labels';
 import { stateLabel } from './story';
 import { TaskTurn } from './turn';
 import { DataView } from './data-view';
 import { AgentSettingsView } from './settings-view';
+import { ArtifactsPanel } from './artifacts-view';
 import './styles.css';
 
 /**
- * 智能工作台（M5 交互第三轮）：
- * - 会话侧栏 + 单一对话流（问数/调研合并）；
- * - 执行步骤以浅灰步骤行内嵌聊天流；
- * - 答案卡以「结论数字」为主角（面试演示第一眼要有份量）；
- * - 所有内部标识（指标名/维度名/表名/表达式）一律中文化，技术细节只进折叠区。
+ * 智能工作台（对话气泡 + 紧凑胶囊 + 防遮挡产物栏）：
+ * - 左侧导航 + 会话侧栏 + 中间双方气泡对话流；
+ * - 执行过程收进助手气泡顶部的紧凑进度胶囊；
+ * - 答案卡与调研报告结构化展示，技术溯源默认收起；
+ * - 支持从底部或任意轮次打开右侧产物侧栏（宽屏三栏 / 窄屏浮层抽屉）。
  */
 
 type SessionKind = 'chatbi' | 'rihua';
@@ -60,6 +62,10 @@ function Workspace(props: {
   deleting: boolean;
   dryRun: boolean;
   onDryRun: (value: boolean) => void;
+  artifactsOpen: boolean;
+  hasTask: boolean;
+  onToggleArtifacts: () => void;
+  onOpenArtifacts: (taskId: string) => void;
   onSent: (task: ConversationTask) => void;
   onSettled: (taskId: string, state: string) => void;
 }) {
@@ -119,24 +125,36 @@ function Workspace(props: {
         <div ref={content} className="thread-content">
           {props.turns.length === 0 && pending === null ? (
             <div className="thread-intro">
+              <div className="intro-badge">
+                <span className="dot run" aria-hidden="true" />
+                <span>智能问数与产品调研工作台</span>
+              </div>
               <h1>今天想了解什么？</h1>
-              <p className="sub">问一个数据问题，或者给一个调研命题——下面两组例子分别对应两种任务。</p>
-              {(['chatbi', 'rihua'] as const).map((kind) => (
-                <div className="example-group" key={kind}>
-                  <p className="example-title">{kind === 'chatbi' ? '问数据' : '做调研'}</p>
-                  <div className="examples">
-                    {EXAMPLES[kind].map((example) => (
-                      <button key={example} type="button" className="example" onClick={() => void send(example)}>
-                        {example}
-                      </button>
-                    ))}
+              <p className="sub">问一个数据问题，或者给一个调研命题——我将自动识别意图并为你完成分析。</p>
+              <div className="example-grid">
+                {(['chatbi', 'rihua'] as const).map((kind) => (
+                  <div className="example-group" key={kind}>
+                    <p className="example-title">{kind === 'chatbi' ? '问数据' : '做调研'}</p>
+                    <div className="examples">
+                      {EXAMPLES[kind].map((example) => (
+                        <button key={example} type="button" className="example" onClick={() => void send(example)}>
+                          {example}
+                        </button>
+                      ))}
+                    </div>
                   </div>
-                </div>
-              ))}
+                ))}
+              </div>
             </div>
           ) : null}
           {props.turns.map((task) => (
-            <TaskTurn key={task.taskId} task={task} live={task.taskId === props.activeTaskId || (task === last && !isFinished(task.state))} onSettled={props.onSettled}
+            <TaskTurn
+              key={task.taskId}
+              task={task}
+              live={task.taskId === props.activeTaskId || (task === last && !isFinished(task.state))}
+              onSettled={props.onSettled}
+              onOpenArtifacts={props.onOpenArtifacts}
+              onSuggest={!busy ? (question) => void send(question) : undefined}
               onRetryQuestion={task === last && !busy ? (question) => void sendWith('chatbi', question) : undefined}
               onPick={task === last && !busy ? (label, id) => {
                 const base = (task.input ?? '').replace(/（.*）$/, '');
@@ -145,15 +163,42 @@ function Workspace(props: {
                 } else if (id === 'chatbi' || id === 'research') {
                   void sendWith(id === 'chatbi' ? 'chatbi' : 'rihua', base);
                 } else {
-                  void send(`${base}（按${label.replace(/（.*?）/, '')}口径，即${id}）`);
+                  const cleanLabel = label.replace(/（.*?）/, '');
+                  const queryLabel = id === 'gmv' ? '成交额' : cleanLabel;
+                  void send(`${base}（按${queryLabel}口径）`);
                 }
               } : undefined}
             />
           ))}
           {pending === null ? null : (
-            <section className="conversation-turn">
-              <h2 className="thread-question">{pending}</h2>
-              <p className="pending">正在启动任务…</p>
+            <section className="chat-turn">
+              <div className="msg-row user">
+                <div className="bubble user-bubble">{pending}</div>
+              </div>
+              <div className="msg-row assistant">
+                <div className="avatar assistant-avatar" aria-hidden="true">
+                  <svg
+                    width="16"
+                    height="16"
+                    viewBox="0 0 16 16"
+                    fill="none"
+                    stroke="currentColor"
+                    strokeWidth="1.5"
+                    strokeLinecap="round"
+                    strokeLinejoin="round"
+                  >
+                    <path d="M8 2.2 9.4 6.6 13.8 8 9.4 9.4 8 13.8 6.6 9.4 2.2 8 6.6 6.6Z" />
+                  </svg>
+                </div>
+                <div className="assistant-col">
+                  <div className="bubble assistant-bubble">
+                    <p className="pending">
+                      <span className="pending-dot" aria-hidden="true" />
+                      <span>正在启动任务…</span>
+                    </p>
+                  </div>
+                </div>
+              </div>
             </section>
           )}
         </div>
@@ -174,10 +219,21 @@ function Workspace(props: {
             发送
           </button>
         </div>
-        <label className="dry-toggle">
-          <input type="checkbox" checked={props.dryRun} onChange={(event) => props.onDryRun(event.target.checked)} />
-          演示模式（不调用真实模型）
-        </label>
+        <div className="composer-foot">
+          <label className="dry-toggle">
+            <input type="checkbox" checked={props.dryRun} onChange={(event) => props.onDryRun(event.target.checked)} />
+            演示模式（不调用真实模型）
+          </label>
+          <button
+            type="button"
+            className={props.artifactsOpen ? 'artifact-toggle on' : 'artifact-toggle'}
+            onClick={props.onToggleArtifacts}
+            disabled={!props.hasTask}
+            title="在右侧显示本轮任务的产物文件"
+          >
+            产物
+          </button>
+        </div>
       </div>
     </div>
   );
@@ -190,10 +246,19 @@ export function App() {
   const [submitted, setSubmitted] = useState<ConversationTask[]>([]);
   const [selectedId, setSelectedId] = useState(() => sessionStorage.getItem('rihua-conversation') ?? newSessionId());
   const [filter, setFilter] = useState<'all' | SessionKind>('all');
-  /** 待确认删除的会话 id（两步确认：点 × → 行内出现"删除/取消"）。 */
-  const [pendingDelete, setPendingDelete] = useState<string | null>(null);
+  /** 待确认删除的会话信息（点击 × 弹出警示弹窗，明确告知连带删除全部产物）。 */
+  const [pendingDelete, setPendingDelete] = useState<{
+    uiConversationId: string;
+    apiConversationId: string;
+    title: string;
+    turnCount: number;
+  } | null>(null);
   const [deletingId, setDeletingId] = useState<string | null>(null);
   const [deleteError, setDeleteError] = useState<string | null>(null);
+  /** 右侧产物栏状态：支持锁定查看某轮任务产物及加宽切换。 */
+  const [artifactsOpen, setArtifactsOpen] = useState(false);
+  const [artifactTaskId, setArtifactTaskId] = useState<string | null>(null);
+  const [artifactsWide, setArtifactsWide] = useState(false);
 
   /** 拉一次任务列表；发起/删除后立刻调用，不必等 4 秒轮询。 */
   const refreshTasks = useCallback(async (): Promise<void> => {
@@ -224,7 +289,14 @@ export function App() {
   }, [refreshTasks]);
 
   const conversations = useMemo(() => {
-    const byId = new Map(tasks.map((task) => [task.taskId, task]));
+    const normalizeConversationId = (task: ConversationTask): ConversationTask =>
+      task.sessionId === selectedId && task.conversationId.startsWith('legacy-')
+        ? { ...task, conversationId: selectedId }
+        : task;
+    const byId = new Map(tasks.map((raw) => {
+      const task = normalizeConversationId(raw);
+      return [task.taskId, task];
+    }));
     for (const task of submitted) {
       const stored = byId.get(task.taskId);
       if (stored === undefined) byId.set(task.taskId, task);
@@ -233,21 +305,46 @@ export function App() {
       }
     }
     return groupTasks([...byId.values()]);
-  }, [tasks, submitted]);
+  }, [tasks, submitted, selectedId]);
   const filtered = conversations.filter((turns) => filter === 'all' || turns.some((task) => task.pipeline === filter));
   const selected = conversations.find((turns) => turns[0]?.conversationId === selectedId) ?? [];
+  /** 产物栏默认跟随当前会话最新一轮任务，也支持点击任意历史轮次的「查看产物」定格查看。 */
+  const latestTaskId = selected.at(-1)?.taskId;
+  const targetTaskId =
+    artifactTaskId !== null && selected.some((task) => task.taskId === artifactTaskId)
+      ? artifactTaskId
+      : latestTaskId;
   const activeTaskId = submitted.find((task) => task.conversationId === selectedId && !isFinished(task.state))?.taskId;
   const persistedIds = new Set(tasks.map((task) => task.taskId));
 
   const openSession = (conversationId: string): void => {
     sessionStorage.setItem('rihua-conversation', conversationId);
     setSelectedId(conversationId);
+    setArtifactTaskId(null);
+    setArtifactsOpen(false);
     setView('chat');
+  };
+  const closeArtifacts = (): void => {
+    setArtifactsOpen(false);
+    setArtifactTaskId(null);
+  };
+  const toggleArtifacts = (): void => {
+    if (artifactsOpen) {
+      closeArtifacts();
+    } else {
+      setArtifactTaskId(null);
+      setArtifactsOpen(true);
+    }
+  };
+  const openTurnArtifacts = (taskId: string): void => {
+    setArtifactTaskId(taskId);
+    setArtifactsOpen(true);
   };
   const onSent = (task: ConversationTask): void => {
     if (sessionStorage.getItem('rihua-conversation') === null) {
       sessionStorage.setItem('rihua-conversation', task.conversationId);
     }
+    setArtifactTaskId(null);
     setSubmitted((current) => [...current.filter((item) => item.taskId !== task.taskId), task]);
     void refreshTasks();
   };
@@ -256,16 +353,38 @@ export function App() {
     void refreshTasks();
   }, [refreshTasks]);
 
-  const removeConversation = async (conversationId: string): Promise<void> => {
+  useEffect(() => {
+    if (pendingDelete === null || deletingId !== null) return;
+    const onKeyDown = (event: KeyboardEvent): void => {
+      if (event.key === 'Escape') {
+        setPendingDelete(null);
+        setDeleteError(null);
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [pendingDelete, deletingId]);
+
+  const removeConversation = async (target: {
+    uiConversationId: string;
+    apiConversationId: string;
+  }): Promise<void> => {
     if (deletingId !== null) return;
     setDeleteError(null);
-    setDeletingId(conversationId);
+    setDeletingId(target.apiConversationId);
     try {
-      await deleteSession(conversationId);
+      await deleteSession(target.apiConversationId);
+      const deletedTaskIds = new Set(
+        tasks.filter((item) => item.conversationId === target.apiConversationId).map((item) => item.taskId),
+      );
       setPendingDelete(null);
-      setTasks((current) => current.filter((item) => item.conversationId !== conversationId));
-      setSubmitted((current) => current.filter((item) => item.conversationId !== conversationId));
-      if (sessionStorage.getItem('rihua-conversation') === conversationId) openSession(newSessionId());
+      setTasks((current) => current.filter((item) => item.conversationId !== target.apiConversationId));
+      setSubmitted((current) =>
+        current.filter((item) => item.conversationId !== target.uiConversationId && !deletedTaskIds.has(item.taskId)),
+      );
+      if (selectedId === target.uiConversationId || sessionStorage.getItem('rihua-conversation') === target.uiConversationId) {
+        openSession(newSessionId());
+      }
     } catch (reason: unknown) {
       setDeleteError(reason instanceof Error ? reason.message : String(reason));
     } finally {
@@ -274,11 +393,25 @@ export function App() {
     }
   };
 
+  const showArtifacts = view === 'chat' && artifactsOpen && targetTaskId !== undefined;
+  const shellClass = showArtifacts
+    ? artifactsWide
+      ? 'shell with-artifacts artifacts-wide'
+      : 'shell with-artifacts'
+    : 'shell';
+
   return (
-    <div className="shell">
+    <div className={shellClass}>
       <aside className="rail">
         <div className="rail-head">
-          <span className="brand">日化智能体</span>
+          <div className="brand-wrap">
+            <span className="brand-mark" aria-hidden="true">
+              <svg width="15" height="15" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round">
+                <path d="M8 2.2 9.4 6.6 13.8 8 9.4 9.4 8 13.8 6.6 9.4 2.2 8 6.6 6.6Z" />
+              </svg>
+            </span>
+            <span className="brand">日化智能体</span>
+          </div>
           <button
             type="button"
             className="new"
@@ -291,19 +424,39 @@ export function App() {
 
         <nav className="rail-nav">
           <button type="button" className={view === 'chat' && filter === 'all' ? 'nav on' : 'nav'} onClick={() => { setView('chat'); setFilter('all'); }}>
-            全部对话
+            <svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+              <path d="M2.5 3.5h11a1 1 0 0 1 1 1v6a1 1 0 0 1-1 1H6l-3.5 2.5V4.5a1 1 0 0 1 1-1Z" />
+            </svg>
+            <span>全部对话</span>
           </button>
-          <button type="button" className={filter === 'chatbi' ? 'nav on' : 'nav'} onClick={() => { setView('chat'); setFilter('chatbi'); }}>
-            数据问答
+          <button type="button" className={view === 'chat' && filter === 'chatbi' ? 'nav on' : 'nav'} onClick={() => { setView('chat'); setFilter('chatbi'); }}>
+            <svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+              <path d="M3 13V8.5M8 13V4M13 13V6.5" />
+            </svg>
+            <span>数据问答</span>
           </button>
-          <button type="button" className={filter === 'rihua' ? 'nav on' : 'nav'} onClick={() => { setView('chat'); setFilter('rihua'); }}>
-            产品调研
+          <button type="button" className={view === 'chat' && filter === 'rihua' ? 'nav on' : 'nav'} onClick={() => { setView('chat'); setFilter('rihua'); }}>
+            <svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+              <circle cx="7" cy="7" r="4.25" />
+              <path d="m10.5 10.5 3 3" />
+            </svg>
+            <span>产品调研</span>
           </button>
           <button type="button" className={view === 'data' ? 'nav on' : 'nav'} onClick={() => setView('data')}>
-            数据中台
+            <svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+              <ellipse cx="8" cy="4" rx="5" ry="1.8" />
+              <path d="M3 4v8c0 1 2.2 1.8 5 1.8s5-.8 5-1.8V4" />
+              <path d="M3 8c0 1 2.2 1.8 5 1.8s5-.8 5-1.8" />
+            </svg>
+            <span>数据中台</span>
           </button>
           <button type="button" className={view === 'settings' ? 'nav on' : 'nav'} onClick={() => setView('settings')}>
-            工具与 Skill
+            <svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+              <path d="M2.5 5h2m3 0h6M2.5 11h6m3 0h2" />
+              <circle cx="6" cy="5" r="1.5" />
+              <circle cx="10" cy="11" r="1.5" />
+            </svg>
+            <span>扩展配置</span>
           </button>
         </nav>
 
@@ -317,22 +470,39 @@ export function App() {
               const latest = turns.at(-1) ?? first;
               const { conversationId } = first;
               const canDelete = turns.every((task) => isFinished(task.state) && persistedIds.has(task.taskId));
+              const sessionTitle = cleanUserMessage(
+                displayTaskTitle(first.input ?? undefined, first.taskId, first.pipeline),
+              );
+              const apiConversationId = tasks.find((item) => item.taskId === first.taskId)?.conversationId ?? conversationId;
               return (
                 <div key={conversationId} className={conversationId === selectedId && view === 'chat' ? 'session on' : 'session'}>
                   <button type="button" className="session-main" onClick={() => openSession(conversationId)}>
                     <StateDot state={latest.state} />
-                    <span className="session-text">{first.input ?? first.taskId}</span>
-                    <span className="session-kind">{PIPELINE_LABEL[latest.pipeline ?? ''] ?? '未标注'}</span>
-                  </button>
-                  {!canDelete ? null : pendingDelete === conversationId ? (
-                    <span className="session-confirm">
-                      <button type="button" className="danger" disabled={deletingId !== null} onClick={() => void removeConversation(conversationId)}>
-                        {deletingId === conversationId ? '删除中…' : '删除对话'}
-                      </button>
-                      <button type="button" disabled={deletingId === conversationId} onClick={() => setPendingDelete(null)}>取消</button>
+                    <span className="session-text">{sessionTitle}</span>
+                    <span className={`session-kind ${latest.pipeline ?? 'other'}`}>
+                      {latest.pipeline === 'route' && latest.state === 'DONE'
+                        ? '范围引导'
+                        : (PIPELINE_LABEL[latest.pipeline ?? ''] ?? '未标注')}
                     </span>
-                  ) : (
-                    <button type="button" className="session-remove" title="删除整段对话" aria-label="删除整段对话" onClick={() => setPendingDelete(conversationId)}>×</button>
+                  </button>
+                  {!canDelete ? null : (
+                    <button
+                      type="button"
+                      className="session-remove"
+                      title="删除对话及产物"
+                      aria-label="删除对话及产物"
+                      onClick={() => {
+                        setDeleteError(null);
+                        setPendingDelete({
+                          uiConversationId: conversationId,
+                          apiConversationId,
+                          title: sessionTitle,
+                          turnCount: turns.length,
+                        });
+                      }}
+                    >
+                      ×
+                    </button>
                   )}
                 </div>
               );
@@ -341,7 +511,6 @@ export function App() {
         </div>
 
         <p className="rail-foot">本地运行 · 数据只读</p>
-        {deleteError === null ? null : <p className="caution rail-error">{deleteError}</p>}
       </aside>
 
       <main className="main">
@@ -358,11 +527,72 @@ export function App() {
             deleting={deletingId === selectedId}
             dryRun={dryRun}
             onDryRun={setDryRun}
+            artifactsOpen={artifactsOpen}
+            hasTask={latestTaskId !== undefined}
+            onToggleArtifacts={toggleArtifacts}
+            onOpenArtifacts={openTurnArtifacts}
             onSent={onSent}
             onSettled={onSettled}
           />
         )}
       </main>
+      {view === 'chat' && artifactsOpen && targetTaskId !== undefined ? (
+        <ArtifactsPanel
+          taskId={targetTaskId}
+          wide={artifactsWide}
+          onToggleWide={() => setArtifactsWide((current) => !current)}
+          onClose={closeArtifacts}
+        />
+      ) : null}
+      {pendingDelete === null ? null : (
+        <div
+          className="modal-backdrop"
+          onClick={() => {
+            if (deletingId === null) {
+              setPendingDelete(null);
+              setDeleteError(null);
+            }
+          }}
+        >
+          <div
+            className="modal-dialog"
+            role="dialog"
+            aria-modal="true"
+            aria-labelledby="delete-dialog-title"
+            onClick={(event) => event.stopPropagation()}
+          >
+            <h2 id="delete-dialog-title" className="modal-title">确认彻底删除该对话？</h2>
+            <p className="modal-target">
+              将删除对话「{pendingDelete.title}」（共 {pendingDelete.turnCount} 轮任务）。
+            </p>
+            <p className="modal-warning">
+              此操作不可撤销：将连带永久删除该对话下的全部任务目录与产物文件（含报告、产品方案、问数结果与执行记录），并从历史列表中彻底移除。
+            </p>
+            {deleteError === null ? null : <p className="caution">{deleteError}</p>}
+            <div className="modal-actions">
+              <button
+                type="button"
+                className="modal-btn"
+                disabled={deletingId !== null}
+                onClick={() => {
+                  setPendingDelete(null);
+                  setDeleteError(null);
+                }}
+              >
+                取消
+              </button>
+              <button
+                type="button"
+                className="modal-btn danger"
+                disabled={deletingId !== null}
+                onClick={() => void removeConversation(pendingDelete)}
+              >
+                {deletingId !== null ? '删除中…' : '彻底删除（含产物）'}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 }

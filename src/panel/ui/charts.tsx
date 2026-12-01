@@ -2,11 +2,11 @@ import { linePoints, niceMax, normalizeByColumn, polyline, radarPoint, radarPoly
 import { formatAxis, formatMetric } from './labels';
 
 /**
- * 零依赖 SVG 图表（第七轮：数据中台图表化）。
+ * 零依赖 SVG 图表（数据中台概览）。
  *
  * 只做两件事：画结构对比（雷达）与画时间趋势（折线）。
  * 几何全部来自 chart-math.ts（纯函数、可单测），这里只负责把点变成 SVG 元素。
- * 颜色走 CSS 变量，主题与其它区块同源；不使用第三方图表库（R-SIM-07）。
+ * 颜色走 CSS 变量（s1 靛蓝 / s2 天青），与工作台浅色体系同源；不使用第三方图表库（R-SIM-07）。
  */
 
 export interface ChartSeries {
@@ -101,8 +101,8 @@ export function LineChart(props: {
   /** 纵轴刻度数（含 0） */
   ticks?: number;
 }) {
-  // viewBox 宽度贴近实际显示宽度（约 380px），否则 SVG 缩放会把轴标签压到 6px 以下看不清。
-  const layout = { width: 460, height: 250, padLeft: 66, padRight: 10, padTop: 12, padBottom: 28 };
+  // viewBox 宽度贴近实际显示宽度，padRight 留足末尾月份标签边距，避免卡片边缘裁切。
+  const layout = { width: 460, height: 250, padLeft: 66, padRight: 18, padTop: 12, padBottom: 28 };
   if (props.periods.length === 0 || props.series.length === 0) return null;
 
   const rawMax = Math.max(
@@ -159,7 +159,7 @@ export function LineChart(props: {
                   className={`chart-dot ${seriesClass(index)}`}
                   cx={round(point.x)}
                   cy={round(point.y)}
-                  r={2.4}
+                  r={2.8}
                 >
                   <title>{`${item.label} ${props.periods[pointIndex] ?? ''}：${formatMetric(item.values[pointIndex], props.unit)}`}</title>
                 </circle>

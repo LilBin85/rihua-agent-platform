@@ -7,6 +7,7 @@ import type { AddressInfo } from 'node:net';
 import type http from 'node:http';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { Blackboard } from '../src/core/blackboard.js';
+import { acquireTaskRunLockSync } from '../src/core/harness/task-lock.js';
 import { ROUTE_LAYOUT } from '../src/core/routing.js';
 import {
   acquireSessionLockSync,
@@ -583,7 +584,7 @@ describe('panel 后端（M5-5）', () => {
     }
   });
 
-  it('删除整段对话：只清理会话存储与任务 transcript，任务目录和业务产物保留', async () => {
+  it('删除整段对话：彻底清理会话存储以及全部任务目录与产物', async () => {
     const sessionId = 'conversation-delete';
     const ids = ['turn-1', 'turn-2'];
     for (const taskId of ids) {
@@ -615,20 +616,17 @@ describe('panel 后端（M5-5）', () => {
     expect(response.status).toBe(200);
     expect(await response.json()).toEqual({ deleted: sessionId });
 
-    // 会话目录与任务内 transcript 消失，会话读取回空
+    // 会话目录与全部任务目录（含产物与 transcript）彻底消失，列表不再出现
     expect(fs.existsSync(path.join(rootDir, '_sessions', sessionId))).toBe(false);
     expect(readSessionTurns(rootDir, sessionId)).toEqual([]);
     for (const taskId of ids) {
-      expect(fs.existsSync(path.join(rootDir, taskId, 'sessions'))).toBe(false);
-      // 任务目录与业务产物保留；store 删掉后任务回退为单任务 legacy 会话
-      expect(fs.existsSync(path.join(rootDir, taskId, 'state.json'))).toBe(true);
-      expect(fs.existsSync(path.join(rootDir, taskId, 'answer', 'result.json'))).toBe(true);
+      expect(fs.existsSync(path.join(rootDir, taskId))).toBe(false);
     }
     const listed = (await (await fetch(`${baseUrl}/api/tasks`)).json()) as {
       tasks: { taskId: string; conversationId: string }[];
     };
     for (const taskId of ids) {
-      expect(listed.tasks.find((task) => task.taskId === taskId)?.conversationId).toMatch(/^legacy-[0-9a-f]{40}$/);
+      expect(listed.tasks.some((task) => task.taskId === taskId)).toBe(false);
     }
 
     // 其他对话与无关任务不受影响
@@ -685,10 +683,34 @@ describe('panel 后端（M5-5）', () => {
     const released = await fetch(`${baseUrl}/api/conversations/${sessionId}`, { method: 'DELETE' });
     expect(released.status).toBe(200);
     expect(fs.existsSync(path.join(rootDir, '_sessions', sessionId))).toBe(false);
-    expect(fs.existsSync(path.join(rootDir, 'locked-task'))).toBe(true);
+    expect(fs.existsSync(path.join(rootDir, 'locked-task'))).toBe(false);
   });
 
-  it('store 已不存在的任务回退为 legacy 单任务会话：删除只清理 transcript', async () => {
+  it('任一任务持 .run.lock 时原子拒绝删除（409），释放后整段连带产物删除', async () => {
+    const sessionId = 'conversation-run-locked';
+    for (const taskId of ['run-free', 'run-busy']) {
+      const task = Blackboard.open(rootDir, taskId, RIHUA_LAYOUT, fakeClock());
+      task.saveState({ ...task.initState(taskId, { pipeline: 'rihua', sessionId }), state: 'DONE' });
+      appendSessionTurn(rootDir, { taskId, sessionId, pipeline: 'rihua', input: taskId, summary: '已完成' });
+    }
+    const lockHandle = acquireTaskRunLockSync(path.join(rootDir, 'run-busy'), { timeoutMs: 0 });
+    try {
+      const busy = await fetch(`${baseUrl}/api/conversations/${sessionId}`, { method: 'DELETE' });
+      expect(busy.status).toBe(409);
+      expect(fs.existsSync(path.join(rootDir, 'run-free'))).toBe(true);
+      expect(fs.existsSync(path.join(rootDir, 'run-busy'))).toBe(true);
+      expect(fs.existsSync(path.join(rootDir, '_sessions', sessionId))).toBe(true);
+    } finally {
+      lockHandle.release();
+    }
+    const ok = await fetch(`${baseUrl}/api/conversations/${sessionId}`, { method: 'DELETE' });
+    expect(ok.status).toBe(200);
+    expect(fs.existsSync(path.join(rootDir, 'run-free'))).toBe(false);
+    expect(fs.existsSync(path.join(rootDir, 'run-busy'))).toBe(false);
+    expect(fs.existsSync(path.join(rootDir, '_sessions', sessionId))).toBe(false);
+  });
+
+  it('store 已不存在的任务回退为 legacy 单任务会话：删除连带清除整个任务目录', async () => {
     const taskId = 'orphan-task';
     const task = Blackboard.open(rootDir, taskId, RIHUA_LAYOUT, fakeClock());
     task.saveState({
@@ -706,8 +728,9 @@ describe('panel 后端（M5-5）', () => {
 
     const response = await fetch(`${baseUrl}/api/conversations/${conversationId}`, { method: 'DELETE' });
     expect(response.status).toBe(200);
-    expect(fs.existsSync(path.join(rootDir, taskId, 'sessions'))).toBe(false);
-    expect(fs.existsSync(path.join(rootDir, taskId))).toBe(true);
+    expect(fs.existsSync(path.join(rootDir, taskId))).toBe(false);
+    const after = (await (await fetch(`${baseUrl}/api/tasks`)).json()) as { tasks: { taskId: string }[] };
+    expect(after.tasks.some((item) => item.taskId === taskId)).toBe(false);
   });
 
   it('删除会话：校验边界并真的删掉中文命名的任务目录', async () => {
@@ -854,8 +877,8 @@ describe('panel 后端（M5-5）', () => {
     expect(secondFrame).toContain('250');
   });
 
-  it('M7-8：DELETE /api/conversations/:id 覆盖纯 turns、双文件删除与损坏 500 原子预检', async () => {
-    // 1. 纯 turns.jsonl + 懒迁移双文件分别清理并回退 legacy-*
+  it('M7-8：DELETE /api/conversations/:id 覆盖纯 turns、双文件及任务产物彻底删除与损坏 500 原子预检', async () => {
+    // 1. 纯 turns.jsonl + 懒迁移双文件分别连带任务目录彻底删除
     for (const [sessionId, migrate] of [['pure-legacy', false], ['migrated-both', true]] as const) {
       const taskId = `t-${sessionId}`;
       const task = Blackboard.open(rootDir, taskId, RIHUA_LAYOUT, fakeClock());
@@ -879,8 +902,7 @@ describe('panel 后端（M5-5）', () => {
       const res = await fetch(`${baseUrl}/api/conversations/${sessionId}`, { method: 'DELETE' });
       expect(res.status).toBe(200);
       expect(fs.existsSync(path.join(rootDir, BUSINESS_SESSIONS_DIR, sessionId))).toBe(false);
-      expect(fs.existsSync(path.join(rootDir, taskId, 'sessions'))).toBe(false);
-      expect(fs.existsSync(path.join(rootDir, taskId, 'answer', 'result.json'))).toBe(true);
+      expect(fs.existsSync(path.join(rootDir, taskId))).toBe(false);
     }
 
     // 2. conversation.jsonl 损坏时预检拦截返 500 且零删除

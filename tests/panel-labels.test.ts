@@ -1,8 +1,11 @@
 import { describe, expect, it } from 'vitest';
 import { humanize, eventToStory, eventsToStories, stateLabel } from '../src/panel/ui/story.js';
 import {
+  artifactLabel,
+  cleanUserMessage,
   columnName,
   dimensionName,
+  displayTaskTitle,
   formatAxis,
   formatCell,
   formatMetric,
@@ -99,6 +102,7 @@ describe('叙事层：后端 reason 里的技术短语与标识符都不上屏',
     expect(humanize('作答完成（降级：校验提示见答案）')).toBe('完成（结果有注意事项）');
     expect(humanize('匹配认证指标')).toBe('确定用哪个指标');
     expect(humanize('开始解析问题')).toBe('读懂你的问题');
+    expect(humanize('命中非垂类范围关键词：天气')).toBe('识别为非日化业务问题（天气）');
   });
 
   it('校验错误码翻译成人话', () => {
@@ -165,5 +169,62 @@ describe('叙事层：后端 reason 里的技术短语与标识符都不上屏',
       { v: 1, ts: '2026-01-01T00:00:02.000Z', name: 'state.transition', taskId: 't', from: 'UNDERSTANDING', to: 'DONE', guards: { status: true, budget: true, schema: true, wallclock: true }, reason: '作答完成' },
     ]);
     expect(stories[0]?.phase).toBe('完成');
+  });
+
+  it('补充残留工程词翻译：wallclock / FINALIZING / degraded / 长期记忆写入 failed', () => {
+    expect(humanize('全局 wallclock 超限：跳过剩余节点')).toBe('总耗时达到上限：跳过剩余节点');
+    expect(humanize('单节点 wallclock 到点')).toBe('单节点 总耗时 到点');
+    expect(humanize('评审通过，进入 FINALIZING')).toBe('评审通过');
+    expect(humanize('FINALIZING 汇编完成')).toBe('报告汇编完成');
+    expect(humanize('转入 FINALIZING 阶段')).toBe('转入 报告汇编 阶段');
+    expect(humanize('状态标记为 degraded')).toBe('状态标记为 降级模式');
+    expect(humanize('长期记忆写入 failed（新增 0 条）')).toBe('长期记忆写入未完成（新增 0 条）');
+  });
+});
+
+describe('会话标题、用户消息清洗与产物名称中文化', () => {
+  it('displayTaskTitle：优先使用原始输入，否则剥离内部前后缀并按流水线兜底', () => {
+    expect(displayTaskTitle('  2025年洗衣凝珠销量是多少  ', 'ask-755d1faf', 'chatbi')).toBe('2025年洗衣凝珠销量是多少');
+    expect(displayTaskTitle(undefined, '洗衣凝珠在年轻家庭市场的产品机会-73fdab72', 'rihua')).toBe(
+      '洗衣凝珠在年轻家庭市场的产品机会',
+    );
+    expect(displayTaskTitle('', 'demo-1a2b3c-洗衣液痛点-abcdef12', 'rihua')).toBe('洗衣液痛点');
+    expect(displayTaskTitle('   ', 'ask-90ab12-今年销量-deadbeef', 'chatbi')).toBe('今年销量');
+    expect(displayTaskTitle(undefined, 'ask-755d1faf', 'chatbi')).toBe('历史数据问答');
+    expect(displayTaskTitle(undefined, 'demo-01ab-test-12345678', 'rihua')).toBe('历史产品调研');
+    expect(displayTaskTitle(undefined, 'route-1234abcd', 'route')).toBe('历史意图确认');
+    expect(displayTaskTitle(undefined, 'task-1234abcd', null)).toBe('历史对话');
+  });
+
+  it('cleanUserMessage：清除澄清回填的英文 id 尾缀但不误伤正常文本', () => {
+    expect(cleanUserMessage('2025年洗衣凝珠卖了多少钱（按成交总额口径，即gmv）')).toBe(
+      '2025年洗衣凝珠卖了多少钱（按成交总额口径）',
+    );
+    expect(cleanUserMessage('各品类表现（按销量口径,即 units_sold)')).toBe('各品类表现（按销量口径)');
+    expect(cleanUserMessage('2025年即买即用型产品销量是多少')).toBe('2025年即买即用型产品销量是多少');
+  });
+
+  it('artifactLabel：已知产物精确映射、评审轮次匹配与未知路径按扩展名回落', () => {
+    expect(artifactLabel('final-report.md')).toBe('最终调研报告');
+    expect(artifactLabel('design/prd.md')).toBe('产品需求文档');
+    expect(artifactLabel('design/features.json')).toBe('功能需求清单');
+    expect(artifactLabel('design/prototype-brief.md')).toBe('原型设计说明');
+    expect(artifactLabel('analysis/insights.md')).toBe('市场洞察报告');
+    expect(artifactLabel('analysis/clusters.json')).toBe('评论聚类结果');
+    expect(artifactLabel('analysis/market.json')).toBe('数据中台事实');
+    expect(artifactLabel('plan.json')).toBe('调研执行计划');
+    expect(artifactLabel('raw/reviews.jsonl')).toBe('原始评论样本');
+    expect(artifactLabel('answer/answer.md')).toBe('问数结论报告');
+    expect(artifactLabel('answer/result.json')).toBe('问数结构化数据');
+    expect(artifactLabel('route/decision.json')).toBe('意图路由记录');
+    expect(artifactLabel('memory/result.json')).toBe('记忆提炼结果');
+    expect(artifactLabel('design/result.json')).toBe('设计阶段数据');
+    expect(artifactLabel('analysis/result.json')).toBe('分析阶段数据');
+    expect(artifactLabel('review/review-r1.md')).toBe('专家评审报告（第 1 轮）');
+    expect(artifactLabel('review/review-r3.md')).toBe('专家评审报告（第 3 轮）');
+    expect(artifactLabel('notes/summary.md')).toBe('summary文档');
+    expect(artifactLabel('memory/memory-result.json')).toBe('memory-result数据');
+    expect(artifactLabel('raw/extra.jsonl')).toBe('extra数据');
+    expect(artifactLabel('other/readme.txt')).toBe('readme.txt');
   });
 });

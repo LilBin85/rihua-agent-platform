@@ -160,3 +160,99 @@ export function growthText(growth: unknown): { text: string; tone: 'up' | 'down'
   if (numeric < -0.001) return { text: `较上期 ${pct}%`, tone: 'down' };
   return { text: '与上期基本持平', tone: 'flat' };
 }
+
+/** 产物路径 → 中文业务名称映射（侧栏标签与报告交付物表格共用）。 */
+const ARTIFACT_LABELS: Record<string, string> = {
+  'final-report.md': '最终调研报告',
+  'design/prd.md': '产品需求文档',
+  'design/features.json': '功能需求清单',
+  'design/prototype-brief.md': '原型设计说明',
+  'analysis/insights.md': '市场洞察报告',
+  'analysis/clusters.json': '评论聚类结果',
+  'analysis/market.json': '数据中台事实',
+  'plan.json': '调研执行计划',
+  'raw/reviews.jsonl': '原始评论样本',
+  'answer/answer.md': '问数结论报告',
+  'answer/result.json': '问数结构化数据',
+  'route/decision.json': '意图路由记录',
+  'memory/result.json': '记忆提炼结果',
+};
+
+/** 节点目录前缀 → 中文阶段名（用于未命名通用产物如 design/result.json 的兜底映射）。 */
+const NODE_DIR_LABELS: Record<string, string> = {
+  design: '设计阶段',
+  analysis: '分析阶段',
+  memory: '记忆阶段',
+  review: '评审阶段',
+  raw: '采集阶段',
+  plan: '规划阶段',
+  answer: '问数阶段',
+  route: '路由阶段',
+};
+
+/**
+ * 历史会话标题清洗：
+ * 1) 优先展示用户原始提问（input）；
+ * 2) 无 input 时剥离 taskId 中的内部前缀与哈希后缀，若仍无中文则按流水线返回中文兜底。
+ */
+export function displayTaskTitle(input: string | undefined, taskId: string, pipeline?: string | null): string {
+  const trimmed = input?.trim();
+  if (trimmed !== undefined && trimmed.length > 0) return trimmed;
+
+  const cleaned = taskId
+    .trim()
+    .replace(/^demo-[0-9a-f]+-/i, '')
+    .replace(/^ask-[0-9a-f]+-?/i, '')
+    .replace(/-[0-9a-f]{6,12}$/i, '')
+    .replace(/^-+|-+$/g, '')
+    .trim();
+
+  if (/\p{Script=Han}/u.test(cleaned)) return cleaned;
+  if (pipeline === 'chatbi') return '历史数据问答';
+  if (pipeline === 'rihua') return '历史产品调研';
+  if (pipeline === 'route') return '历史意图确认';
+  return '历史对话';
+}
+
+/** 清除历史澄清回填里遗留的英文 id 尾缀（如 `（按成交总额口径，即gmv）` → `（按成交总额口径）`）。 */
+export function cleanUserMessage(text: string): string {
+  return text.replace(/[，,]即\s*[a-zA-Z0-9_]+(?=）|\))/g, '');
+}
+
+/** 将内部产物相对路径映射为易懂的中文业务名称，未命中固定表时按扩展名友好回落。 */
+export function artifactLabel(artifactPath: string): string {
+  const normalized = artifactPath.trim().replace(/\\/g, '/').replace(/^\.\//, '');
+  const exact = ARTIFACT_LABELS[normalized];
+  if (exact !== undefined) return exact;
+
+  const reviewMatch = /^review\/review-r(\d+)\.md$/.exec(normalized);
+  if (reviewMatch?.[1] !== undefined) return `专家评审报告（第 ${reviewMatch[1]} 轮）`;
+
+  const prdMatch = /^design\/prd-r(\d+)\.md$/.exec(normalized);
+  if (prdMatch?.[1] !== undefined) return `产品需求文档（第 ${prdMatch[1]} 轮）`;
+
+  const parts = normalized.split('/');
+  const base = parts.at(-1) ?? normalized;
+  const parentDir = parts.length >= 2 ? parts[0] : undefined;
+  const lower = base.toLowerCase();
+  // 针对通用名 result.json / result.md，按所在节点目录前缀转为易懂的阶段中文名
+  if (parentDir !== undefined && NODE_DIR_LABELS[parentDir] !== undefined) {
+    const dirLabel = NODE_DIR_LABELS[parentDir];
+    if (lower === 'result.json' || lower === 'result.jsonl') return `${dirLabel}数据`;
+    if (lower === 'result.md') return `${dirLabel}文档`;
+  }
+
+  if (lower.endsWith('.md')) {
+    const stem = base.slice(0, -3);
+    return stem.length > 0 ? `${stem}文档` : '文档';
+  }
+  if (lower.endsWith('.jsonl')) {
+    const stem = base.slice(0, -6);
+    return stem.length > 0 ? `${stem}数据` : '数据';
+  }
+  if (lower.endsWith('.json')) {
+    const stem = base.slice(0, -5);
+    return stem.length > 0 ? `${stem}数据` : '数据';
+  }
+  return base.length > 0 ? base : artifactPath;
+}

@@ -24,7 +24,7 @@ import {
   type RouteLexicon,
 } from '../src/core/routing.js';
 import type { LlmProvider } from '../src/core/types.js';
-import { ROUTE_LEXICON, recordRoute, routeInput, writeRouteClarification } from '../src/ask.js';
+import { ROUTE_LEXICON, buildRouteRefusal, recordRoute, routeInput, writeRouteClarification, writeRouteRefusal } from '../src/ask.js';
 import { bootstrapAsk } from '../src/index.js';
 import { fakeClock } from './helpers/clock.js';
 import { createScriptedProvider } from './helpers/fake-llm-provider.js';
@@ -71,6 +71,19 @@ describe('classifyByKeywords（零成本、确定性）', () => {
 
   it('两类都不命中 → null（交给下一级，不瞎猜）', () => {
     expect(classifyByKeywords('帮我看看这个', LEXICON)).toBeNull();
+  });
+
+  it('仅命中非垂类范围词 → out_of_scope（零模型调用）', () => {
+    const decision = classifyByKeywords('今天天气怎么样', ROUTE_LEXICON);
+    expect(decision?.intent).toBe('out_of_scope');
+    expect(decision?.method).toBe('keyword');
+    expect(decision?.matched).toContain('天气');
+  });
+
+  it('带礼貌用语的业务提问优先走业务，不被非垂类词误杀', () => {
+    const decision = classifyByKeywords('你好，2025年洗衣凝珠销量是多少', ROUTE_LEXICON);
+    expect(decision?.intent).toBe('chatbi');
+    expect(decision?.matched).toContain('销量');
   });
 
   it('真实词表：演示用的混合命题仍按研究处理', () => {
@@ -150,6 +163,27 @@ describe('routeInput（三级递进）', () => {
     const outcome = await routeInput('帮我看看这个', { provider, clock: fakeClock() });
     expect(outcome.decision.intent).toBe('uncertain');
     expect(outcome.decision.reason).toContain('按不确定处理');
+  });
+
+  it('真实模式模型高置信判定 out_of_scope → 保留，且不沿用上一轮业务类型', async () => {
+    const provider = createScriptedProvider(() =>
+      JSON.stringify({ intent: 'out_of_scope', confidence: 0.92, reason: '属于日常闲聊问题' }),
+    );
+    const outcome = await routeInput('帮我写一首中秋七言绝句', {
+      provider,
+      clock: fakeClock(),
+      sessionHint: 'chatbi',
+    });
+    expect(outcome.decision.intent).toBe('out_of_scope');
+    expect(outcome.decision.method).toBe('llm');
+  });
+
+  it('真实模式模型低置信判定 out_of_scope → 降回 uncertain，不贸然拒答', async () => {
+    const provider = createScriptedProvider(() =>
+      JSON.stringify({ intent: 'out_of_scope', confidence: 0.5, reason: '把握不够' }),
+    );
+    const outcome = await routeInput('随便聊聊', { provider, clock: fakeClock() });
+    expect(outcome.decision.intent).toBe('uncertain');
   });
 });
 
@@ -322,6 +356,35 @@ describe('不确定时的澄清任务（不跑流水线，只给两个选项）'
     expect(state?.sessionId).toBe('conversation-1');
     expect(blackboard.readJsonOf('route', ROUTE_DECISION_FILE)).toMatchObject({
       clarification: { options: [{ id: 'chatbi' }, { id: 'research' }] },
+    });
+  });
+
+  it('非垂类问题：writeRouteRefusal 落在 DONE 终态且写明推荐引导示例', () => {
+    const clock = fakeClock();
+    const refusal = writeRouteRefusal({
+      rootDir,
+      taskId: 'task-refusal',
+      sessionId: 'conversation-2',
+      input: '今天天气怎么样',
+      decision: {
+        intent: 'out_of_scope',
+        confidence: 0.95,
+        method: 'keyword',
+        reason: '命中非垂类范围关键词：天气',
+        matched: ['天气'],
+      },
+      clock,
+    });
+    expect(refusal.suggestions.length).toBeGreaterThanOrEqual(2);
+    expect(buildRouteRefusal('理由').suggestions.some((item) => item.kind === 'chatbi')).toBe(true);
+
+    const blackboard = Blackboard.open(rootDir, 'task-refusal', ROUTE_LAYOUT, clock);
+    const state = blackboard.loadState();
+    expect(state?.state).toBe('DONE');
+    expect(state?.pipeline).toBe('route');
+    expect(state?.sessionId).toBe('conversation-2');
+    expect(blackboard.readJsonOf('route', ROUTE_DECISION_FILE)).toMatchObject({
+      refusal: { title: refusal.title },
     });
   });
 });
@@ -581,6 +644,31 @@ describe('M7-5 会话锁与业务轮次（bootstrapAsk）', () => {
     expect(
       fs.existsSync(path.join(tasksRoot, SESSIONS_DIR, sessionId, SESSION_CONVERSATION_FILE)),
     ).toBe(false);
+  });
+
+  it('非垂类问题：bootstrapAsk 走 out_of_scope 拒答引导，不写业务 turn 且支持断点复跑恢复', async () => {
+    const taskId = `ask-refusal-${randomUUID()}`;
+    const sessionId = `session-refusal-${randomUUID()}`;
+    createdTaskIds.push(taskId);
+    createdSessionIds.push(sessionId);
+
+    const first = await bootstrapAsk([
+      '--input',
+      '今天天气怎么样',
+      '--session',
+      sessionId,
+      '--task-id',
+      taskId,
+      '--dry-run',
+    ]);
+
+    expect(first?.kind).toBe('out_of_scope');
+    expect(first?.refusal?.suggestions.length).toBeGreaterThanOrEqual(2);
+    expect(readSessionTurns(tasksRoot, sessionId)).toEqual([]);
+
+    // 重入同一 taskId 直接复用已有拒答结果，零模型调用
+    const resumed = await bootstrapAsk(['--input', '今天天气怎么样', '--task-id', taskId]);
+    expect(resumed).toEqual(first);
   });
 
   it('会话已被其他进程持锁：bootstrapAsk 立即 busy，不进入路由与流水线', async () => {

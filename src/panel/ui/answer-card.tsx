@@ -81,9 +81,17 @@ export function AnswerCard(props: { snapshot: TaskSnapshot; onRetryQuestion?: (q
     ? yearFallbackQuestion(props.snapshot.input ?? '', requestedTimeRange, dataThrough)
     : null;
   const hasData = rows.some((row) => row.value != null);
-  const isScalar = rows.length === 1 && dimensions.length === 0 && granularity === undefined && !('period' in (rows[0] ?? {}));
   const first = rows[0];
+  const isSingleRow = hasData && rows.length === 1 && first !== undefined;
   const periodLabel = granularity === 'month' ? '月' : granularity === 'quarter' ? '季度' : granularity === 'year' ? '年' : '日';
+  const singleRowTags = isSingleRow
+    ? [
+        ...dimensions.map((dimension) => `${dimensionName(dimension)}：${String(first[dimension] ?? '—')}`),
+        ...(first.period !== undefined && first.period !== null ? [`期间：${String(first.period)}`] : []),
+      ]
+    : [];
+  const singleRowTrend =
+    isSingleRow && comparison !== undefined && 'growth' in first ? growthText(first.growth) : null;
 
   return (
     <section className="conclusion">
@@ -93,50 +101,72 @@ export function AnswerCard(props: { snapshot: TaskSnapshot; onRetryQuestion?: (q
         {isDemo ? <span className="mode-tag" title="演示模式：确定性规则理解问题，数字来自同一数仓">演示</span> : <span className="mode-tag real" title="真实模式：模型理解问题">模型</span>}
       </p>
 
-      {hasData && isScalar && first !== undefined ? (
-        <p className="big-number">
-          {formatMetric(first.value, metric.unit)}
-          <span className="unit">{unitName(metric.unit)}</span>
-        </p>
+      {!hasData ? (
+        <p className="big-number small">暂无数据</p>
+      ) : isSingleRow ? (
+        <>
+          <p className="big-number">
+            {formatMetric(first.value, metric.unit)}
+            <span className="unit">{unitName(metric.unit)}</span>
+          </p>
+          {singleRowTags.length > 0 || (singleRowTrend !== null && singleRowTrend.text.length > 0) ? (
+            <div className="single-row-meta">
+              {singleRowTags.map((tag) => (
+                <span key={tag} className="single-row-tag">{tag}</span>
+              ))}
+              {singleRowTrend !== null && singleRowTrend.text.length > 0 ? (
+                <span className={`trend-pill ${singleRowTrend.tone}`}>{singleRowTrend.text}</span>
+              ) : null}
+            </div>
+          ) : null}
+        </>
       ) : (
-        <p className="big-number small">{hasData ? `${rows.length} 项` : '无数据'}</p>
+        <p className="result-count">共 {rows.length} 项明细</p>
       )}
 
-      {hasData && !isScalar ? (
-        <table className="data-table">
-          <thead>
-            <tr>
-              {dimensions.length === 0 && !('period' in (first ?? {})) ? <th>项目</th> : null}
-              {dimensions.map((dimension) => <th key={dimension}>{dimensionName(dimension)}</th>)}
-              {granularity !== undefined ? <th>期间</th> : null}
-              <th className="num">数值</th>
-              {comparison !== undefined ? <th className="num">变化</th> : null}
-            </tr>
-          </thead>
-          <tbody>
-            {rows.slice(0, 24).map((row, index) => {
-              const rowTrend = comparison !== undefined && 'growth' in row ? growthText(row.growth) : null;
-              return (
-                <tr key={index}>
-                  {dimensions.length === 0 && !('period' in row) ? <td>{`第 ${index + 1} 项`}</td> : null}
-                  {dimensions.map((dimension) => (
-                    <td key={dimension}>{String(row[dimension] ?? '—')}</td>
-                  ))}
-                  {granularity !== undefined ? <td className="muted-cell">{String(row.period ?? '—')}</td> : null}
-                  <td className="num">{formatMetric(row.value, metric.unit)}</td>
-                  {comparison !== undefined ? (
-                    <td className={`num ${rowTrend?.tone === 'up' ? 'up' : rowTrend?.tone === 'down' ? 'down' : ''}`}>
-                      {rowTrend?.text.replace('较上期 ', '') ?? '—'}
-                    </td>
-                  ) : null}
-                </tr>
-              );
-            })}
-          </tbody>
-        </table>
+      {hasData && !isSingleRow ? (
+        <div className="table-scroll">
+          <table className="data-table">
+            <thead>
+              <tr>
+                {dimensions.length === 0 && !('period' in (first ?? {})) ? <th>项目</th> : null}
+                {dimensions.map((dimension) => <th key={dimension}>{dimensionName(dimension)}</th>)}
+                {granularity !== undefined ? <th>期间</th> : null}
+                <th className="num">数值</th>
+                {comparison !== undefined ? <th className="num">变化</th> : null}
+              </tr>
+            </thead>
+            <tbody>
+              {rows.slice(0, 24).map((row, index) => {
+                const rowTrend = comparison !== undefined && 'growth' in row ? growthText(row.growth) : null;
+                return (
+                  <tr key={index}>
+                    {dimensions.length === 0 && !('period' in row) ? <td>{`第 ${index + 1} 项`}</td> : null}
+                    {dimensions.map((dimension) => (
+                      <td key={dimension}>{String(row[dimension] ?? '—')}</td>
+                    ))}
+                    {granularity !== undefined ? <td className="muted-cell">{String(row.period ?? '—')}</td> : null}
+                    <td className="num">{formatMetric(row.value, metric.unit)}</td>
+                    {comparison !== undefined ? (
+                      <td className={`num ${rowTrend?.tone === 'up' ? 'up' : rowTrend?.tone === 'down' ? 'down' : ''}`}>
+                        {rowTrend !== null && rowTrend.text !== '' ? (
+                          <span className={`trend-pill ${rowTrend.tone}`}>
+                            {rowTrend.text.replace('较上期 ', '')}
+                          </span>
+                        ) : (
+                          '—'
+                        )}
+                      </td>
+                    ) : null}
+                  </tr>
+                );
+              })}
+            </tbody>
+          </table>
+        </div>
       ) : null}
 
-      {rows.length > 24 ? <p className="footnote">仅显示前 24 行，完整数据见下方「查看原始数据」。</p> : null}
+      {rows.length > 24 ? <p className="footnote">仅显示前 24 行，完整数据见下方「技术溯源」或右侧「查看产物」。</p> : null}
 
       {gaps.length > 0 ? <p className="caution">{gaps.join('；')}</p> : null}
 
@@ -189,30 +219,35 @@ export function AnswerCard(props: { snapshot: TaskSnapshot; onRetryQuestion?: (q
                     )
                     .join('；')}
             </dd>
-            <dt>计算方式</dt>
-            <dd><code>{metric.expression ?? '—'}</code></dd>
-            {typeof evidence.queryId === 'string' ? (
-              <>
-                <dt>查询编号</dt>
-                <dd><code>{evidence.queryId}</code></dd>
-              </>
-            ) : null}
-            <dt>原始数据</dt>
-            <dd>
-              <button
-                type="button"
-                className="text-btn"
-                onClick={() => {
-                  void fetchFirstArtifact(props.snapshot.taskId, [CHATBI_ANSWER_MD]).then((text) => {
-                    if (text !== null) setPayload({ ...payload, _md: text });
-                  });
-                }}
-              >
-                查看完整结果文件
-              </button>
-            </dd>
           </dl>
-          {typeof payload._md === 'string' ? <pre className="step-artifact">{payload._md}</pre> : null}
+          <details className="evidence-tech">
+            <summary>技术溯源（开发核对用）</summary>
+            <dl>
+              <dt>计算方式</dt>
+              <dd><code>{metric.expression ?? '—'}</code></dd>
+              {typeof evidence.queryId === 'string' ? (
+                <>
+                  <dt>查询编号</dt>
+                  <dd><code>{evidence.queryId}</code></dd>
+                </>
+              ) : null}
+              <dt>原始数据</dt>
+              <dd>
+                <button
+                  type="button"
+                  className="text-btn"
+                  onClick={() => {
+                    void fetchFirstArtifact(props.snapshot.taskId, [CHATBI_ANSWER_MD]).then((text) => {
+                      if (text !== null) setPayload({ ...payload, _md: text });
+                    });
+                  }}
+                >
+                  查看完整结果文件
+                </button>
+              </dd>
+            </dl>
+            {typeof payload._md === 'string' ? <pre className="step-artifact">{payload._md}</pre> : null}
+          </details>
         </div>
       ) : null}
     </section>

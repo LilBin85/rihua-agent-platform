@@ -1,6 +1,12 @@
 import { describe, expect, it } from 'vitest';
 import type { PlatformEvent, TraceEntry } from '../src/core/types.js';
-import { buildRuntimeTimeline, yearFallbackQuestion } from '../src/panel/ui/story';
+import {
+  buildRuntimeTimeline,
+  cleanReportText,
+  parseMarkdown,
+  parseStructuredReport,
+  yearFallbackQuestion,
+} from '../src/panel/ui/story';
 
 const requested = { start: '2026-01-01', end: '2026-12-31' };
 const dataThrough = '2025-12-31';
@@ -194,5 +200,202 @@ describe('M7-6 双事实源时间线（buildRuntimeTimeline）', () => {
     expect(turnEnd?.durationMs).toBe(1000);
     expect(items.some((item) => item.kind === 'request.retry')).toBe(true);
     expect(items.some((item) => item.kind === 'compaction.end' && item.detail.includes('35000 → 12000'))).toBe(true);
+  });
+});
+
+describe('报告文案清洗与 Markdown 结构化解析', () => {
+  it('cleanReportText：替换 queryId、数据集路径、过滤表达式与工程词', () => {
+    expect(cleanReportText('gmv · queryId=bb149093776e')).toBe('成交总额 · 语义层认证口径');
+    expect(cleanReportText('来源 queryId=deadbeef1234')).toBe('来源 语义层认证口径');
+    expect(cleanReportText('120 条（模拟数据集，见 data/dataset-manifest.json）')).toBe('120 条（模拟演示数据集）');
+    expect(cleanReportText('详情见 data/dataset-manifest.json')).toBe('详情模拟演示数据集');
+    expect(cleanReportText('角色范围 region in [华东、华南、华北]；category in [洗衣凝珠、洗衣液]')).toBe(
+      '角色范围 区域：华东、华南、华北；品类：洗衣凝珠、洗衣液',
+    );
+    expect(cleanReportText('**PRD（r1）** 在 FINALIZING 超出 wallclock 后进入 degraded')).toBe(
+      'PRD（第 1 轮） 在 报告汇编 超出 总耗时 后进入 降级模式',
+    );
+    expect(cleanReportText('引用 `plan.json` 与 **核心指标**')).toBe('引用 plan.json 与 核心指标');
+    expect(cleanReportText('状态：ok ｜ 数据：raw/reviews.jsonl 120 条')).toBe(
+      '状态：正常 ｜ 数据：原始评论样本 120 条',
+    );
+    expect(cleanReportText('状态：degraded ｜ 数据：raw/reviews.jsonl')).toBe(
+      '状态：降级 ｜ 数据：原始评论样本',
+    );
+    expect(
+      cleanReportText(
+        '- **ins-dose-expectation**（P1） 最大聚类61条。 —— 引用：jd-2024-0015、jd-2024-0017、tmall-2024-0045',
+      ),
+    ).toBe('- [P1 洞察] 最大聚类61条。（已关联原始评论）');
+    expect(cleanReportText('- 来源洞察：ins-safety-skin；参考 jd-2024-0013 与 tmall-2024-0045')).toBe(
+      '- 来源洞察：重点洞察；参考 原始评论 与 原始评论',
+    );
+  });
+
+  it('parseMarkdown：解析多级标题、引用、无序/有序列表、多列表格与段落', () => {
+    const md = [
+      '# 一级标题',
+      '',
+      '## 二级标题',
+      '',
+      '### 三级标题',
+      '',
+      '> 第一条引用说明',
+      '',
+      '这是第一行段落，',
+      '紧接**第二行**内容。',
+      '',
+      '- 无序条目一',
+      '* 无序条目二',
+      '',
+      '1. 有序条目一',
+      '2. 有序条目二',
+      '',
+      '| 指标 | 数值 | 说明 |',
+      '| :--- | :---: | ---: |',
+      '| `成交总额` | **¥100** | 核心口径 |',
+      '| 销量 | 500 |  正常  |',
+    ].join('\n');
+
+    const blocks = parseMarkdown(md);
+    expect(blocks).toEqual([
+      { type: 'h1', text: '一级标题' },
+      { type: 'h2', text: '二级标题' },
+      { type: 'h3', text: '三级标题' },
+      { type: 'quote', text: '第一条引用说明' },
+      { type: 'paragraph', text: '这是第一行段落， 紧接第二行内容。' },
+      { type: 'list', items: ['无序条目一', '无序条目二'] },
+      { type: 'list', items: ['有序条目一', '有序条目二'] },
+      {
+        type: 'table',
+        headers: ['指标', '数值', '说明'],
+        rows: [
+          ['成交总额', '¥100', '核心口径'],
+          ['销量', '500', '正常'],
+        ],
+      },
+    ]);
+  });
+
+  it('parseStructuredReport：提取标题与元数据胶囊、隐藏 taskId 哈希并拆分附录章节', () => {
+    const isoTime = '2026-12-01T12:21:46.085Z';
+    const localDate = new Date(isoTime);
+    const expectedTimeLabel = `生成于 ${localDate.getFullYear()}-${String(localDate.getMonth() + 1).padStart(2, '0')}-${String(localDate.getDate()).padStart(2, '0')} ${String(localDate.getHours()).padStart(2, '0')}:${String(localDate.getMinutes()).padStart(2, '0')}`;
+
+    const report = [
+      '# 最终报告：洗衣凝珠在年轻家庭市场的产品机会',
+      '',
+      `> 状态：ok ｜ 任务：洗衣凝珠在年轻家庭市场的产品机会-73fdab72 ｜ 设计轮次：r1 ｜ 生成方式：FINALIZING 代码节点（不调用模型） ｜ 生成时间：${isoTime}`,
+      '',
+      '## 一、交付物清单',
+      '',
+      '| 产物 | 路径 | 状态 |',
+      '|---|---|---|',
+      '| 研究计划 | `plan.json` | 已产出 |',
+      '| PRD（r1） | `design/prd.md` | 已产出 |',
+      '| 评审报告（r1） | `review/review-r1.md` | 已产出 |',
+      '',
+      '## 二、结论摘要',
+      '',
+      '- 原始评论：120 条（模拟数据集，见 data/dataset-manifest.json）',
+      '',
+      '## 三、可溯源引用',
+      '',
+      '### 洞察 → 原始评论',
+      '',
+      '- ins-01 → jd-2024-0001',
+      '',
+      '## 数据中台事实',
+      '',
+      '| 指标 | 数值 | 口径来源 |',
+      '|---|---|---|',
+      '| 成交总额 | ¥58,244,280 | gmv · queryId=bb149093776e |',
+      '',
+      '> 统计范围：品类 洗衣凝珠；角色范围 region in [华东、华南]；category in [洗衣凝珠]。',
+      '',
+      '## 四、缺口清单',
+      '',
+      '（无）',
+      '',
+      '## 五、评审意见附录',
+      '',
+      '> 以下为最后一轮评审原文，供人工复核：',
+      '',
+      '## 一、总结',
+      '',
+      '整体质量达标（degraded）。',
+      '',
+      '## 免责声明',
+      '',
+      '本报告由 AI 生成。',
+    ].join('\n');
+
+    const parsed = parseStructuredReport(report);
+    expect(parsed.title).toBe('最终报告：洗衣凝珠在年轻家庭市场的产品机会');
+    expect(parsed.metaChips).toEqual([
+      { label: '已完成', tone: 'ok' },
+      { label: '第 1 轮设计', tone: 'dim' },
+      { label: expectedTimeLabel, tone: 'dim' },
+    ]);
+
+    const serialized = JSON.stringify(parsed);
+    expect(serialized).not.toContain('73fdab72');
+    expect(serialized).not.toContain('FINALIZING');
+    expect(serialized).not.toContain('bb149093776e');
+    expect(serialized).not.toContain('dataset-manifest.json');
+
+    expect(parsed.appendixSections.map((sec) => sec.title)).toEqual([
+      '一、交付物清单',
+      '三、可溯源引用',
+      '五、评审意见附录',
+    ]);
+
+    const deliverablesTable = parsed.appendixSections[0]?.blocks[0];
+    expect(deliverablesTable).toEqual({
+      type: 'table',
+      headers: ['产物', '路径', '状态'],
+      rows: [
+        ['研究计划', '调研执行计划', '已产出'],
+        ['PRD（第 1 轮）', '产品需求文档', '已产出'],
+        ['评审报告（第 1 轮）', '专家评审报告（第 1 轮）', '已产出'],
+      ],
+    });
+
+    // 可溯源引用附录保留原始编号链供技术核对
+    expect(parsed.appendixSections[1]?.blocks).toEqual([
+      { type: 'h3', text: '洞察 → 原始评论' },
+      { type: 'list', items: ['ins-01 → jd-2024-0001'] },
+    ]);
+
+    // 评审意见附录内嵌的 ## 一、总结 应留在附录内，免责声明应回到 mainBlocks
+    expect(parsed.appendixSections[2]?.blocks).toEqual([
+      { type: 'quote', text: '以下为最后一轮评审原文，供人工复核：' },
+      { type: 'h2', text: '一、总结' },
+      { type: 'paragraph', text: '整体质量达标（降级模式）。' },
+    ]);
+
+    expect(parsed.mainBlocks).toEqual([
+      { type: 'h2', text: '结论摘要' },
+      { type: 'list', items: ['原始评论：120 条（模拟演示数据集）'] },
+      { type: 'h2', text: '数据中台事实' },
+      {
+        type: 'table',
+        headers: ['指标', '数值', '口径来源'],
+        rows: [['成交总额', '¥58,244,280', '成交总额 · 语义层认证口径']],
+      },
+      { type: 'quote', text: '统计范围：品类 洗衣凝珠；角色范围 区域：华东、华南；品类：洗衣凝珠。' },
+      { type: 'h2', text: '缺口清单' },
+      { type: 'paragraph', text: '（无）' },
+      { type: 'h2', text: '免责声明' },
+      { type: 'paragraph', text: '本报告由 AI 生成。' },
+    ]);
+  });
+
+  it('parseStructuredReport：降级状态识别为 warn 胶囊', () => {
+    const parsed = parseStructuredReport('# 调研报告\n\n> 状态：degraded ｜ 设计轮次：r2');
+    expect(parsed.metaChips).toEqual([
+      { label: '降级生成', tone: 'warn' },
+      { label: '第 2 轮设计', tone: 'dim' },
+    ]);
   });
 });

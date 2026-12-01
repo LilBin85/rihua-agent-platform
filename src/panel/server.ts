@@ -30,15 +30,15 @@ import {
 } from '../contracts/agent-settings.js';
 import {
   assertRemovablePath,
+  assertTaskNotRunning,
   deleteConversationStore,
   deleteTask,
-  deleteTaskTranscripts,
   dispatchTask,
   readDataOverview,
   readMetricUsage,
   readSemanticDoc,
   readWarehouseStats,
-  taskTranscriptsDirOf,
+  taskDirectoryOf,
   type DispatchMode,
 } from './workbench.js';
 
@@ -400,8 +400,8 @@ export function createPanelServer(options: PanelServerOptions = {}): http.Server
       return;
     }
 
-    // 工作台：删除整段对话（M7-5）。只清理业务会话存储与该对话已终态任务的 transcript，
-    // 任务目录与业务产物保留；store 不存在时按 legacy 单任务伪会话处理（无锁）。
+    // 工作台：删除整段对话。连带彻底清理业务会话存储（_sessions/<id>）与该对话下全部
+    // 已终态任务目录及产物（tasks/<taskId>）；任一预检失败则零删除。
     const conversationRoute = /^\/api\/conversations\/([A-Za-z0-9_-]{1,64})\/?$/.exec(pathname);
     if (req.method === 'DELETE' && conversationRoute?.[1] !== undefined) {
       const conversationId = conversationRoute[1];
@@ -432,17 +432,27 @@ export function createPanelServer(options: PanelServerOptions = {}): http.Server
           return;
         }
 
-        // 预检（只读）：会话文件必须可校验、全部待删目标不得含符号链接或越界；
-        // 任一不通过就 500 且不删任何东西，绝不删一半。
+        // 预检（只读）：会话文件必须可校验、全部待删目录不得含符号链接/越界、且无存活任务锁；
+        // 任一不通过就返错且不删任何东西，绝不删一半。
         if (storeExists) {
           readSessionTurns(rootDir, conversationId);
           assertRemovablePath(rootDir, sessionDirectoryOf(rootDir, conversationId));
         }
         for (const task of tasks) {
-          assertRemovablePath(rootDir, taskTranscriptsDirOf(rootDir, task.taskId));
+          const taskDir = taskDirectoryOf(rootDir, task.taskId);
+          assertRemovablePath(rootDir, taskDir);
+          try {
+            assertTaskNotRunning(taskDir);
+          } catch (error) {
+            if (error instanceof TaskLockError) {
+              sendJson(res, 409, { error: error.message });
+              return;
+            }
+            throw error;
+          }
         }
 
-        for (const task of tasks) deleteTaskTranscripts(rootDir, task.taskId);
+        for (const task of tasks) deleteTask(rootDir, task.taskId);
         if (storeExists) deleteConversationStore(rootDir, conversationId);
         sendJson(res, 200, { deleted: conversationId });
       } catch (error) {
