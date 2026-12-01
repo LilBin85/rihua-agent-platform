@@ -1,6 +1,6 @@
 # M9 架构演进与施工计划：统一 Supervisor-Subagent 多智能体平台（纯 Web 化）
 
-> **状态**：**M9-0、M9-1、M9-2、M9-3 已签字通过（2026-12-02），待启动 M9-4**。依据用户 2026-12-01 决定（不新建 `docs/adr/`，决策理由由本文档、后续交付记录与 Git Commit 承担，见 commit `ef0de3d`）。
+> **状态**：**M9-0、M9-1、M9-2、M9-3、M9-4 已签字通过（2026-12-02），待启动 M9-5**。依据用户 2026-12-01 决定（不新建 `docs/adr/`，决策理由由本文档、后续交付记录与 Git Commit 承担，见 commit `ef0de3d`）。
 
 ---
 
@@ -68,5 +68,5 @@ src/supervisor/ （主控 Supervisor AgentSession）
 | **M9-1** | 已签字通过 | `core/harness` 进程内 Subagent 委托底座与父子 Trace | `src/core/types.ts`、`src/core/harness/{trace-recorder,subagent-runner}.ts`、`tests/harness/{subagent-runner,trace-recorder}.test.ts` | 单派/并发限流、Depth=1、共享 `Ledger` 并发预扣、父子 Trace 单测全绿；`core/` 业务词 = 0 | 不出现业务词；不动现有流水线与面板 |
 | **M9-2** | 已签字通过 | 落地三个专职子 Agent 与共享 `src/memory/` | `src/agents/**`、`src/memory/**`、`src/contracts/agent-settings.ts`、`src/pipelines/rihua/**`（过渡 re-export）、`tests/agents/**`、`tests/memory-*.test.ts`、`tests/settings-contract.test.ts` | 三个子 Agent 护栏单测全绿；`src/agents/*` 跨子 Agent import = 0；全仓回归全绿 | 不改 `src/core/`、`src/panel/`、`evals/` |
 | **M9-3** | 已签字通过 | 实现 `src/supervisor/` 主控编排与全场景确定性 Dry-Run | `src/supervisor/**`、`tests/supervisor/**` | 单测覆盖纯问数、多口径澄清、越权拒绝、空结果、纯调研、数据+评论混合调研、超纲引导、多轮记忆读写闭环 | 暂不删旧流水线，不改 `evals/` golden 集 |
-| **M9-4** | 待开工 | Web 工作台进程内直连、评测切流与 CLI/TUI/双状态机清理 | `package.json`、`src/panel/**`、`src/core/**`（清退旧路由/节点）、`evals/**`、删除 `src/{tui,index,usage,ask}.ts`、`src/memory/cli.ts`、`src/pipelines/**`、`evals/runners/tier-c.ts`、更新 `tests/**` | `typecheck`/`lint`/`panel:build`/`test` 全绿；隔离 `eval:chatbi`/`compare`/`memory`/`real-smoke --dry-run` 全绿；`src/panel/ui` 白名单 0 违规 | 不改 `evals/golden/*`、`evals/chatbi/questions.json` 与历史归档评测报告 |
+| **M9-4** | 已签字通过 | Web 工作台进程内直连、评测切流与 CLI/TUI/双状态机清理 | `package.json`、`src/panel/**`、`src/core/**`（清退旧路由/节点）、`src/supervisor/dry-run.ts`（事前扩包）、`evals/**`、删除 `src/{tui,index,usage,ask}.ts`、`src/pipelines/**`（含 `memory/cli.ts`）、`evals/runners/tier-c.ts`、更新 `tests/**` | `typecheck`/`lint`/`panel:build`/`test` 全绿；隔离 `eval:chatbi`/`compare`/`memory`/`real-smoke --dry-run` 全绿；`src/panel/ui` 白名单 0 违规 | 不改 `evals/golden/*`、`evals/chatbi/questions.json` 与历史归档评测报告 |
 | **M9-5** | 待开工 | M9 总门禁全量实测、文档同步与收口归档 | `docs/M9-gate-report.md`、`docs/demo.md`、`docs/rihua-agent-architecture.md`、`CODING-DISCIPLINE.md`、`AGENTS.md`、`README.md` | 静态检查、全量测试、红线扫描、面板 HTTP/SSE 冒烟、文档链接全绿 | 不改业务与核心代码 |
