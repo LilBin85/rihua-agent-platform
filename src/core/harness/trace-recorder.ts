@@ -63,6 +63,8 @@ export interface SessionTraceRecorderOptions {
   readonly node: NodeName;
   readonly runId: string;
   readonly round?: number;
+  readonly parentRunId?: string;
+  readonly parentToolCallId?: string;
   readonly getRequestId?: () => string | undefined;
 }
 
@@ -255,7 +257,7 @@ export function attachSessionTraceRecorder(
 ): SessionTraceRecorderHandle {
   const clock = options.clock ?? systemClock;
   const taskId = options.taskId ?? options.blackboard.taskId;
-  const { blackboard, node, runId, round, getRequestId } = options;
+  const { blackboard, node, runId, round, parentRunId, parentToolCallId, getRequestId } = options;
 
   let agentStartedMs: number | undefined;
   let turnIndex = 0;
@@ -270,6 +272,10 @@ export function attachSessionTraceRecorder(
     node,
     runId,
     ...(round !== undefined ? { round } : {}),
+    ...(parentRunId !== undefined && parentRunId.length > 0 ? { parentRunId } : {}),
+    ...(parentToolCallId !== undefined && parentToolCallId.length > 0
+      ? { parentToolCallId }
+      : {}),
   });
 
   const recordPolicyBlocked = (input: PolicyBlockedInput): void => {

@@ -52,6 +52,8 @@ export interface WrapAgentStreamBudgetDeps {
   readonly node: NodeName;
   readonly runId: string;
   readonly round?: number;
+  readonly parentRunId?: string;
+  readonly parentToolCallId?: string;
   readonly operationName?: string;
   readonly getRequestId?: () => string;
   readonly deadlineMs?: number;
@@ -204,6 +206,12 @@ export function wrapAgentStreamWithBudget(
       node: deps.node,
       runId: deps.runId,
       ...(deps.round !== undefined ? { round: deps.round } : {}),
+      ...(deps.parentRunId !== undefined && deps.parentRunId.length > 0
+        ? { parentRunId: deps.parentRunId }
+        : {}),
+      ...(deps.parentToolCallId !== undefined && deps.parentToolCallId.length > 0
+        ? { parentToolCallId: deps.parentToolCallId }
+        : {}),
     });
 
     let reservation: AttemptReservation;

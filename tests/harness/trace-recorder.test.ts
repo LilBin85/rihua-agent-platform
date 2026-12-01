@@ -345,4 +345,94 @@ describe('M7-6 Pi Trace Recorder 与 Allowlist 契约测试', () => {
       compactedCount: 4,
     });
   });
+
+  it('M9-1：透传 parentRunId 与 parentToolCallId，且嵌套工具保留自身 event.parentToolCallId', () => {
+    const clock = createStepClock();
+    const blackboard = Blackboard.open(rootDir, 'task-trace-parent', TEST_LAYOUT, clock);
+    const session = createFakeSession();
+
+    const recorder = attachSessionTraceRecorder(session, {
+      blackboard,
+      clock,
+      node: 'worker',
+      runId: 'sub-run-1',
+      round: 1,
+      parentRunId: 'parent-run-0',
+      parentToolCallId: 'delegate-call-1',
+      getRequestId: () => 'sub-run-1-turn-1',
+    });
+
+    session.emit({ type: 'agent_start' });
+    session.emit({ type: 'turn_start' });
+
+    // 子代理直属工具：无 event.parentToolCallId -> 继承选项中的 delegate-call-1
+    session.emit({
+      type: 'tool_execution_start',
+      toolCallId: 'sub-tool-1',
+      toolName: 'lookup_item',
+      args: { id: 'a1' },
+    });
+    recorder.recordPolicyBlocked({
+      target: 'tool',
+      toolName: 'lookup_item',
+      toolCallId: 'sub-tool-1',
+      code: 'rule_blocked',
+      reason: '普通工具被拦截',
+    });
+    session.emit({
+      type: 'tool_execution_end',
+      toolCallId: 'sub-tool-1',
+      toolName: 'lookup_item',
+      result: { content: [{ type: 'text', text: 'blocked' }], details: {} },
+      isError: true,
+    });
+
+    // 子代理内嵌批量工具的子调用：保留自身 event.parentToolCallId，不被外层 delegate-call-1 覆盖
+    session.emit({
+      type: 'tool_execution_start',
+      toolCallId: 'sub-cm-1/1',
+      parentToolCallId: 'sub-cm-1',
+      toolName: 'nested_read',
+      args: { key: 'k' },
+    });
+    session.emit({
+      type: 'tool_execution_end',
+      toolCallId: 'sub-cm-1/1',
+      parentToolCallId: 'sub-cm-1',
+      toolName: 'nested_read',
+      result: { content: [{ type: 'text', text: 'ok' }], details: {} },
+      isError: false,
+      durationMs: 15,
+    });
+
+    session.emit({ type: 'agent_end', messages: [], willRetry: false });
+    recorder.unsubscribe();
+
+    const entries = blackboard.readTraceEntries();
+    expect(entries.length).toBeGreaterThanOrEqual(7);
+    for (const entry of entries) {
+      expect(entry.parentRunId).toBe('parent-run-0');
+    }
+
+    expect(entries.find((e) => e.kind === 'agent.start')).toMatchObject({
+      parentRunId: 'parent-run-0',
+      parentToolCallId: 'delegate-call-1',
+    });
+    expect(entries.find((e) => e.kind === 'tool.start' && e.toolCallId === 'sub-tool-1')).toMatchObject({
+      parentRunId: 'parent-run-0',
+      parentToolCallId: 'delegate-call-1',
+    });
+    expect(entries.find((e) => e.kind === 'policy.blocked' && e.toolCallId === 'sub-tool-1')).toMatchObject({
+      parentRunId: 'parent-run-0',
+      parentToolCallId: 'delegate-call-1',
+    });
+    expect(entries.find((e) => e.kind === 'tool.start' && e.toolCallId === 'sub-cm-1/1')).toMatchObject({
+      parentRunId: 'parent-run-0',
+      parentToolCallId: 'sub-cm-1',
+    });
+    expect(entries.find((e) => e.kind === 'tool.end' && e.toolCallId === 'sub-cm-1/1')).toMatchObject({
+      parentRunId: 'parent-run-0',
+      parentToolCallId: 'sub-cm-1',
+    });
+  });
 });

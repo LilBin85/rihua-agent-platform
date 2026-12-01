@@ -93,3 +93,10 @@ export const ROUTE_NODE_BUDGET: Budget = {
   wallclockMs: MINUTE_MS,
 };
 export const ROUTE_MAX_OUTPUT_TOKENS = 512;
+
+/** M9-1：进程内 Subagent 委托通用常量（集中配置，零业务词，R-TYP-04）。 */
+export const SUBAGENT_TOOL_NAME = 'delegate_subagent';
+export const SUBAGENT_MAX_PARALLEL = 3;
+export const SUBAGENT_MAX_RESULT_CHARS = 16_000;
+export const SUBAGENT_DEFAULT_MAX_OUTPUT_TOKENS = 4_096;
+export const SUBAGENT_MAX_DEPTH = 1;

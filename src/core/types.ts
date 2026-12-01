@@ -291,6 +291,9 @@ export const EventNameSchema = z.enum([
   'route.decided',
   /** M5.5-3 新增：本轮注入了会话上文（面板可见"带上了上一轮"）。 */
   'session.context',
+  /** M9-1 新增：主控调度器派发与完成子 Agent（仅增不改，R-OBS-02）。 */
+  'subagent.dispatched',
+  'subagent.completed',
 ]);
 export const EventSchema = z.object({
   v: z.literal(1),
@@ -317,6 +320,9 @@ export const TraceBaseSchema = z.object({
   node: NodeNameSchema,
   runId: z.string().min(1),
   round: z.number().int().positive().optional(),
+  /** M9-1 新增（只增不改）：子 Agent 所属父级运行标识与父委托调用标识，串联调用树。 */
+  parentRunId: z.string().min(1).optional(),
+  parentToolCallId: z.string().min(1).optional(),
 });
 export type TraceBase = z.infer<typeof TraceBaseSchema>;
 
