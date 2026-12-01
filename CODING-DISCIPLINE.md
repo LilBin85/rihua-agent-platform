@@ -5,8 +5,8 @@
 
 | 项 | 内容 |
 |---|---|
-| 文档状态 | v3.4（M6 已通过；2026-11-25 新增 M7 阶段并完成 M7-0 签字；2026-11-26 完成 M7-1…M7-5 签字通过；2026-11-27 完成 M7-6/M7-7a/M7-7b 签字与设置文件契约层 contracts/ 验收（ADR 0013）、M7-7c TUI 签字通过（ADR 0014）、M7-8 全量回归签字通过；2026-11-28 完成 M7-9 `R-MEM-07` 纪律修订、M7-10 Pi 原生 compaction、M7-11 遗留收口（原子写/执行锁/tier-a AgentSession）签字通过，并收口 M7 总门禁（见 [docs/M7-gate-report.md](docs/M7-gate-report.md)）；M7 阶段关闭；2026-11-29 用户批准 v3.4 新增 R-TST-08（A/C 跑批触发条件，见 docs/discipline/evaluation.md）；2026-11-29 用户批准 v3.5 记忆写入闭环（M8-1/M8-2，ADR 0017；R-MEM-03 增补 update/delete 失效来源），其余规则不变） |
-| 适用范围 | 全仓库、全阶段（M1–M7）；脚手架落地后回填附录 B |
+| 文档状态 | v4.0（M1–M7 已关闭；M8 记忆重构待签字，见 [docs/MEM-refactor-delivery.md](docs/MEM-refactor-delivery.md)；2026-12-01 移除 `docs/adr/`（commit `ef0de3d`）并批准 M9 Supervisor-Subagent 与纯 Web 化，见 [docs/M9-plan.md](docs/M9-plan.md)） |
+| 适用范围 | 全仓库、全阶段（M1–M9）；脚本口径见附录 B |
 | 上位文档 | `docs/platform-blueprint.md`（平台级）、`docs/rihua-agent-architecture.md`（应用一） |
 | 规则编号 | `R-<域>-<序号>`；域：ENV/FLOW/LAY/TYP/NOD/BUD/ERR/OBS/TST/DAT/DOC/EXC/SIM/CHG |
 
@@ -71,8 +71,6 @@
 | R-ENV-05 | 包管理器统一 **pnpm**（可在 M1 开工时一次性改定，之后不许混用 npm/yarn 锁文件） | 混用会产生双 lockfile 与不一致的依赖树 | 仓库根只允许一种 lockfile |
 | R-ENV-06 | 只依赖 pi 的公开面（`createAgentSession` / 自定义 tools / 扩展工厂 / MCP 配置）；禁止 import 内部路径与非导出符号 | 内部 API 随版本变化，作品要能长期跑 | 检查 import 路径是否落在包导出映射内 |
 
----
-
 ## 3. 仓库布局红线
 
 目录权威定义见蓝图 §2，此处只定"什么不许出现"。
@@ -80,13 +78,13 @@
 | 编号 | 规则（硬约束） | 为什么 | 判定方式 |
 |---|---|---|---|
 | R-LAY-01 | `core/` 内**零业务逻辑**：不出现品类、评论、指标、PRD、广告法等业务词 | `core/` 是两条流水线的共同底座，掺业务即无法复用 | 评审 `core/` diff，出现业务名词即返工 |
-| R-LAY-02 | `pipelines/rihua` 与 `pipelines/chatbi` **互不 import**，只经 `core/` 通信 | 蓝图红线：流水线之间不共享业务代码 | `grep` 跨流水线 import 路径 |
-| R-LAY-03/09 | 规则正文见 [docs/discipline/panel.md](docs/discipline/panel.md)（面板消费限制与 import 白名单），编号不变 | — | — |
+| R-LAY-02 | `src/agents/*` 专职子 Agent 之间（及 M9-4 清理前 `pipelines/rihua` 与 `pipelines/chatbi`）**互不 import**，只经 `core/` 与 `supervisor/` 协调 | 领域子能力必须保持独立上下文与可替换性 | `grep` 跨子 Agent / 跨流水线 import 路径 |
+| R-LAY-03/09 | 规则正文见 [docs/discipline/panel.md](docs/discipline/panel.md)（前端 `panel/ui` 白名单与 Node 宿主边界），编号不变 | — | — |
 | R-LAY-04 | `mcp/*` 只读数据源，不回写任何外部平台；数据文件与 server 同目录 | 合规与可复现 | 评审 MCP server 的写操作 |
 | R-LAY-05 | `data/` 只放数据集、DuckDB 文件、指标字典 YAML；**运行期产物一律进 `tasks/`** | 数据集要被版本化，运行产物不该进库 | 检查运行后 `data/` 是否出现新文件 |
-| R-LAY-06 | 依赖方向单向：`pipelines → core`、`core → 无业务依赖`；`evals → src`（评测可调用实现，实现不得调用评测） | 反向依赖会让实现为了测试变形 | 检查 import 方向 |
+| R-LAY-06 | 依赖方向单向：`supervisor → agents / core`、`agents → core`、`core → 无业务依赖`；`evals → src` | 反向依赖会让实现为了测试变形 | 检查 import 方向 |
 | R-LAY-07 | `core/` 的抽取节奏固定：**M3 机械搬运（不改设计）、M4 修正接口**；M3 期间不许"顺便优化接口" | 接口要由第二个用例逼出来，不提前抽象 | M3 的包 diff 是否只含路径搬迁 |
-| R-LAY-08 | **`pipelines/` 下任意两条流水线之间互不 import**（R-LAY-02 的全称化）：`rihua`、`chatbi` 以及未来新增的流水线一律适用，跨流水线一律经 `core/` | 把"未来拆分时跨边界 import 数量"锁死在已知范围；也是未来前后端/多包拆分的机械性前提（裁决 #15） | `grep` 任一 `pipelines/<a>` 是否 import `pipelines/<b>`（a≠b） |
+| R-LAY-08 | **`src/agents/` 下任意两个专职子 Agent 之间互不 import**（与原 `pipelines/` 下零跨流水线 import 同源）：跨领域协调一律经 `supervisor/` 与 `core/` | 锁死各子 Agent 边界，防止业务耦合蔓延 | `grep` 任一 `agents/<a>` 是否 import `agents/<b>`（a≠b） |
 
 ---
 
@@ -101,23 +99,19 @@
 | R-TYP-05 | 模型标识只允许出现在集中表里，业务代码只引用**档位抽象**（`strong` / `cheap`） | 分层的成本策略要能整体切换 provider | `grep` 具体模型 id 的位置 |
 | R-TYP-06 | 对外契约（MCP tool 名/参数、事件名、`tasks/` 下的文件名）一旦确定即视为 API：改名必须同轮更新文档与消费方 | 契约改名是最隐蔽的破坏 | 检查 `tasks/` 目录树与工具签名 diff |
 
----
-
 ## 5. 节点实现
 
 三类节点的边界（分类依据：架构 §4.2）。
 
 | 编号 | 规则（硬约束） | 为什么 | 判定方式 |
 |---|---|---|---|
-| R-NOD-01 | **LLM 节点**（PLANNING、DESIGNING、Critic、路由分类）：单次调用 + Zod 校验 + 至多一次纠错重试；不得在节点内自建循环 | 循环该由状态机管，不在节点里藏控制流 | 评审节点函数是否有 `for/while` 驱动重试 |
-| R-NOD-02 | **Agent 节点**（仅 Scout）：死循环四道闸全部落在 extension 的 tool call 拦截点；超限时给模型"汇总收尾"信号而非硬杀 | 优雅收尾才能产出降级产物 | 检查四道闸的实现位置与触发消息 |
+| R-NOD-01 | **Supervisor 与结构化/工具契约**：M9 起 `supervisor` 与专职子 Agent 为受控 Pi `AgentSession`，强制 **`Depth = 1` 防递归委托**（仅 `supervisor` 持有 `delegate_subagent`）；M9-4 前旧流水线单轮 LLM 节点仍遵守单次调用+Zod校验 | 控制流收敛到主控调度与硬编码轮次/预算守卫，防止子 Agent 套娃失控 | 检查工具注册白名单与 `subagent-runner` 深度约束 |
+| R-NOD-02 | **死循环与轮次守卫**：`supervisor` 与各子 Agent 必须显式配置集中常量 `maxTurns` / `maxOutputTokens` 与工具白名单；`review-scout`（及旧 Scout）四道闸落在 `tool_call` 拦截点并给优雅收尾信号 | 优雅收尾才能产出可用降级产物 | 检查 `finishTurn` / `tool_call` 守卫位置与常量引用 |
 | R-NOD-03 | **代码节点**（聚类/评分/引用覆盖率/预算核算）：纯函数、无 IO、无时间依赖（时间由参数注入） | 可单测、可复现 | 函数签名是否含 `Date.now()`、`fs`、`fetch` |
 | R-NOD-04 | 节点内禁止直接读 `process.env`、禁止直接发网络请求、禁止直接写文件，一律经注入的 client/工具 | 让节点可测、让预算与权限有唯一挂载点 | `grep` 节点目录内的 `process.env`/`fetch`/`fs` |
 | R-NOD-05 | 返工指令必须结构化 `issues[]`（`severity / location / suggestion`），禁止把自然语言"再改改"当输入 | 结构化才能被代码消费与统计 | 检查 REWORK 输入 schema |
 | R-NOD-06 | 返工上限 2 轮、自纠错上限 3 轮、Scout 15 轮、全局 15 分钟：**数值由常量表提供，逻辑里不出现字面量** | 参数要能一次性调 | 见 R-TYP-04 判定 |
 | R-NOD-07 | 引用覆盖率检查、Critic 评分阈值（3.5/5，覆盖率 80%）必须由代码计算，不得由模型自报 | 模型自评会失真 | 检查这些数值的来源是计算函数还是 LLM 输出 |
-
----
 
 ## 6. 预算与降级
 
@@ -131,8 +125,6 @@
 | R-BUD-04 | 降级阶梯四步（模型降档 → 上下文截断 → 范围收缩 → 立即收尾）必须有**代码路径**，不许只写注释或文档 | 只写在文档里的降级等于没有 | 每步能指到一个函数与一条测试 |
 | R-BUD-05 | 80% 预警、100% 触发；任何降级必须落 `status: "degraded"` 并写 `gaps[]` | 降级必须对下游可见 | 检查降级分支的返回信封 |
 | R-BUD-06 | 全局上限硬编码、不可被 `plan.json` 覆盖；节点上限可被覆盖但不得超过全局 | 预算的最外层防线要不可协商 | 检查计划合并逻辑 |
-
----
 
 ## 7. 错误与容错
 
@@ -182,7 +174,7 @@
 |---|---|---|---|
 | R-DOC-01 | 提交粒度 = 一个可运行单元；提交信息 `type(scope): 说明`（`feat/fix/refactor/test/docs/chore`） | 历史可读、可回滚 | `git log --oneline` |
 | R-DOC-02 | 改了契约（接口/工具签名/事件/目录布局）必须同轮更新对应文档，否则提交不完整 | 文档与代码漂移是本项目最大隐性成本 | 检查 diff 是否同时含文档改动 |
-| R-DOC-03 | 重大取舍（换实现路线、加/砍能力、偏离设计文档）记一条 ADR 放 `docs/adr/`，格式：背景 / 选项 / 决定 / 后果（M2 起启用） | 面试答辩靠这些记录 | `docs/adr/` 是否有对应条目 |
+| R-DOC-03 | 重大取舍（换实现路线、加/砍能力、偏离设计文档）记录在 Git Commit 说明与阶段规划/交付文档（如 `docs/M9-plan.md`、`docs/M*-gate-report.md`）；自 `ef0de3d` 起不再维护 `docs/adr/` 目录 | 避免早期假设过度固化，保持决策可追溯与可演进 | 检查对应 commit 与阶段文档是否含「背景 / 取舍 / 后果」 |
 | R-DOC-04 | 新建文档一律进 `docs/`；根目录只保留 `AGENTS.md`、`CODING-DISCIPLINE.md`、README；设计文档与分册在 `docs/` | 根目录是入口不是仓库 | 检查根目录条目 |
 | R-DOC-05 | 禁止提交注释掉的代码块、调试 `console.log`、临时开关 | 作品要被逐行读 | 评审 diff |
 
@@ -190,7 +182,7 @@
 
 ## 12. 阶段门禁清单
 
-口径：**M1–M7 唯一（第 14 章裁决 #2/#22）**，应用一占 M1–M3，平台阶段为 M4–M7；**M2.5 是 M2 与 M3 之间的记忆子阶段，M5.5 是 M5 后的平台子阶段，均不改变正式阶段编号**。M7 是 M6 后独立的 Pi SDK 生态迁移阶段。全绿且验收人签字才进下一阶段；任一项红则本阶段内消化，不带入下一阶段。每项完成后在交付说明中标注证据位置。
+口径：**M1–M9**（M1–M7 已关闭；M2.5/M5.5 为子阶段；M8 为记忆维护重构；M9 为 Supervisor-Subagent 架构与纯 Web 化）。全绿且验收人签字才进下一阶段；每项完成后在交付说明中标注证据位置。
 
 > **M1 证据归档**：逐条证据与偏差登记见 `docs/M1-gate-report.md`。下列 checkbox 由验收人签字时勾选；未经签字不提前勾。
 
@@ -276,8 +268,21 @@
 ---
 
 ### M7 — Pi SDK 生态迁移（M7-0…M7-11 已签字通过，2026-11-28 收口）
-> **状态：已通过（2026-11-28，用户验收签字）**。M7-0（2026-11-25）、M7-1…M7-5（2026-11-26）、M7-6 Pi trace + 面板双事实源与 M7-7a rihua Skills→SKILL.md（均 2026-11-27）已签字通过；M7-7b Codemode + MCP Extension（codemode 曝光）已签字通过（2026-11-27）；M7-7c TUI（`pnpm tui --profile chatbi|rihua`，Pi `InteractiveMode`/`runPrintMode` 宿主）已签字通过（2026-11-27）；M7-8 全量回归与评测隔离已签字通过（2026-11-27）；M7-9 `R-MEM-07` 纪律修订（2026-11-28）、M7-10 Pi 原生 compaction（2026-11-28）、M7-11 遗留收口（原子写 / `.run.lock` 执行锁 / tier-a 迁 AgentSession / 删一次性探针，2026-11-28）均已签字通过。** M7-2…M7-6 证据见 [M7-2](docs/M7-2-delivery-record.md)、[M7-3](docs/M7-3-delivery-record.md)、[M7-4](docs/M7-4-delivery-record.md)、[M7-5](docs/M7-5-delivery-record.md) 与 [M7-6](docs/M7-6-delivery-record.md)，M7-7a…M7-11 见 [M7-7a](docs/M7-7a-delivery-record.md)、[M7-7b](docs/M7-7b-delivery-record.md)、[M7-7c](docs/M7-7c-delivery-record.md)、[M7-8](docs/M7-8-delivery-record.md)、[M7-9](docs/M7-9-delivery-record.md)、[M7-10](docs/M7-10-delivery-record.md) 与 [M7-11](docs/M7-11-delivery-record.md)；总门禁逐条证据见 [M7 门禁报告](docs/M7-gate-report.md)；治理见 [ADR 0010](docs/adr/0010-m7-phase-governance.md)、[ADR 0011](docs/adr/0011-m7-7-resequence-and-skill-injection.md)、[ADR 0012](docs/adr/0012-m7-7b-codemode-mcp.md)、[ADR 0014](docs/adr/0014-tui-profiles-and-budget.md)、[ADR 0015](docs/adr/0015-r-mem-07-native-compaction-governance.md)，分包见迁移计划 §8。
-- [x] M7-0…M7-11 全部执行包签字通过（M7-0 2026-11-25；M7-1…M7-5 2026-11-26；M7-6/M7-7a/M7-7b/M7-7c/M7-8 2026-11-27；M7-9/M7-10/M7-11 2026-11-28）；全量回归 63 文件 / 517 用例、离线 CLI 与隔离 dry-run 评测全绿，三条红线与 R-ENV-06 零违规，破例清零，M7 总门禁 2026-11-28 收口（见 [docs/M7-gate-report.md](docs/M7-gate-report.md)）。
+> **状态：已通过（2026-11-28，用户验收签字）**。M7-0…M7-11 全部执行包签字通过；总门禁逐条证据见 [M7 门禁报告](docs/M7-gate-report.md)；历史治理口径见 ADR 0010–0015（已归档于 git `682eb7b`）。
+- [x] M7-0…M7-11 全部执行包签字通过；全量回归 63 文件 / 517 用例、离线 CLI 与隔离 dry-run 评测全绿，三条红线与 R-ENV-06 零违规，破例清零，M7 总门禁 2026-11-28 收口（见 [docs/M7-gate-report.md](docs/M7-gate-report.md)）。
+
+### M8 — 记忆与上下文系统重构（维护包 MR-1…MR-4）
+> **状态：实现完成，待门禁签字（2026-11-29）**。写时合并 + 残差 BM25 + 删除 `priorFindings`，证据见 [docs/MEM-refactor-delivery.md](docs/MEM-refactor-delivery.md)。
+
+### M9 — 统一 Supervisor-Subagent 架构与纯 Web 化（规划与执行中）
+> **状态：M9-0 启动（2026-12-01）**。方案与 6 包计划见 [docs/M9-plan.md](docs/M9-plan.md)。
+- [x] M9-0 治理立项与编码纪律 v4.0 修订完成（含 `docs/M9-plan.md` 与文档零断链）
+- [x] M9-1 进程内 Subagent 委托底座与父子 Trace 完成（`core/` 零业务词）
+- [ ] M9-2 三个专职子 Agent 与共享 `src/memory/` 落地（`agents/*` 互不 import）
+- [ ] M9-3 `supervisor` 主控编排与全场景确定性 dry-run 通过
+- [ ] M9-4 Web 工作台进程内直连、评测切流（A vs S）及 CLI/TUI/双状态机清理完成
+- [ ] M9-5 M9 总门禁全量实测全绿与文档收口（`docs/M9-gate-report.md` 归档）
+
 ## 13. 破例流程
 
 | 编号 | 规则（硬约束） | 为什么 | 判定方式 |
@@ -298,7 +303,7 @@
 | # | 冲突点 | 裁决 | 依据 |
 |---|---|---|---|
 | 1 | `blackboard` 由谁托管（蓝图 §2 列 `core/blackboard.ts`；架构 §2/§8 写 "pi-durable 托管"） | **自写 `core/blackboard.ts` 承担落盘语义**（目录布局、单写者、幂等键、续跑）；pi-durable 不作强制依赖。架构 §8 的目录结构与续跑语义原样保留，pi-durable 若选用只做 checkpoint 适配层 | 蓝图红线把 blackboard 划进 `core/`；外部 durable 会与 M3"机械搬运"节奏冲突。M2 记 ADR |
-| 2 | 路线图阶段编号 | **M1–M7 唯一**：应用一=M1–M3，平台=M4–M7；M7 为 M6 后 Pi SDK 迁移阶段。M2.5/M5.5 仍是子阶段；M1–M6 历史签字不变。M7-9 包级并行与 M7-10 前置按裁决 #22 | 蓝图与架构统一；用户 2026-11-25 裁决 |
+| 2 | 路线图阶段编号 | **M1–M9**：M1–M7 已关闭；M2.5/M5.5 为子阶段；M8 为记忆维护重构（见 `docs/MEM-refactor-delivery.md`）；M9 为 Supervisor-Subagent 与纯 Web 化（见 `docs/M9-plan.md`） | 蓝图演进与用户 2026-12-01 裁决 |
 | 3 | Node 版本（蓝图 22.19+；架构 22+） | **≥ 22.19** | pi 官方要求 |
 | 4 | 面板技术栈（蓝图 React 19；架构旧稿 Vue3） | **React 19 + Vite + TS**，SSE 消费 core 事件总线；属 M5 可砍项 | 蓝图 v2.1 已定案 |
 | 5 | `core/routing.ts` 是否违反"core 零业务逻辑" | **不违反**：路由只依赖关键词表（数据）+ LLM 分类器接口；业务语义理解留在各流水线节点内 | 蓝图 §4.1 的两层划分 |
@@ -311,14 +316,15 @@
 | 12 | `PLANNING` 节点的预算档（架构 §9.2 预算表只列 Scout/Analyst/Designer/Critic + 全局，无 PLANNING 行） | **暂借 Analyst 档**（100k tokens / 10 tool calls / 3 次 LLM / 3 min），并在 `constants.ts` 的 `NODE_BUDGETS` 注释与本表同时标注"M2 预算表定稿时回填"。不自造新数字 | 该档能覆盖 R-NOD-01「单次调用 + 至多一次纠错重试」的实际上限；自造数字会在 M2 定稿时被推翻，制造一次无意义变更；不设限则守卫 2 对 plan 节点失效 |
 | 13 | `taskId` 的生成规则（架构未规定；M1-B 初版用命题截断 40 字） | **命题 slug（≤40 字）+ `-` + 命题 SHA-1 前 8 位**。同一命题恒得同一 id（续跑语义不变），不同命题即使前 40 字相同也必得不同 id | 截断会产生真实目录覆盖：`state.json` 的 checkpoint 与 `ledger.jsonl` 被另一命题污染后，幂等判断直接错路。M1-C/D 会大量重跑，此修复必须在 M1 内完成 |
 | 14 | `raw/sources.json` 是否并入 `reviews.jsonl` 的 `sourceId` | **保留为独立文件**，M1-D 随真 Scout 落地。`sourceId` 是单条评论粒度，无法表达"某数据源整体不可用"；`sources.json` 承载源粒度的可用性、条数、采集时间与过滤计数 | R-DAT-02（来源/规模/采集时间透明）、R-DAT-03（过滤需保留计数）、架构 §9.4（MCP 故障需标记源 unavailable 并记 gap）三条都要求源粒度落盘 |
-| 15 | 前后端分离的目录形态与拆分时机（根目录是否现在就分 `backend/` 与 `frontend/`） | **M1–M4 保持单包**；M5 面板真正开工时再做一次机械拆分（pnpm workspace，具体包名届时按 panel 是否需要独立进程定）。**现在靠两条纪律把未来拆分压成机械操作**：R-LAY-08（流水线之间零 import）、R-LAY-09（panel import 白名单只有 `core/` 与 `contracts/`）。拆分前若先出现"必须有 HTTP 接口"的需求，**先加接口、不先拆目录** | 拆分成本集中在 workspace 配置与附录 B 命令口径，与文件数无关（`git mv` 整目录即可）；真正的成本是跨边界 import 与历史证据口径，而跨边界箭头只有 panel→core 一根，被 R-LAY-03/09 锁死。提前拆则按猜测形状拆，且与蓝图 §6「M3 未达标砍 panel」的减法红线冲突 |
-| 16 | 数据集来源口径（架构 §12 写"手工补采 200+ 条真实评论"；实际交付为手写模拟数据） | **M1 交付 200 条手写模拟评论**：原创撰写、未复制任何平台原文，撰写前参考公开报道中的真实痛点分布（外膜溶解、单颗克重、单次成本、留香强度、包装与儿童安全、深色衣物残留等）。来源与规模在 `data/dataset-manifest.json`（`isSynthetic: true`）与 README 声明；**不写爬虫、不接真实电商 API** | 任务包明令禁止爬虫；复制 UGC 原文有版权与隐私风险；R-DAT-02 要求模拟数据显式标注。M3 评测报告须沿用本口径，不得把模拟数据描述为真实采集 |
-| 17 | 长期记忆存放位置（`data/` 还是 `tasks/`） | **放 `tasks/_memory/<pipeline>/`**（运行期、gitignore），不进 `data/`；`_memory` 为保留目录名 | 记忆是运行产物不是数据集（R-LAY-05 + 裁决 #6）；放 `data/` 会让运行期写入污染版本库 |
-| 18 | 长期记忆由谁写、怎么写（agent 自编辑 vs 代码合并） | **LLM 只产出候选，校验/合并/失效由代码执行；只写 `DONE` 任务；不接受 agent 自编辑记忆** | 与第一性原理 #1「确定性控制流归代码」一致；agent 自编辑会多花 tool 轮次且记忆质量依赖模型判断 |
-| 19 | 长期记忆检索方案（v1 是否引向量库/图库） | **v1 = BM25（CJK 二元）+ scope 过滤 + 时间衰减，不引向量库/图库**；触发条件（`recall@6 < 0.6` 或有效条目 >1000）再走 ADR 评估 embedding / FTS5 | 有效条目预计 <500，词法 + 元数据足够；新增 embedder/向量库违反 R-SIM-07，且破坏 dry-run 零成本确定性 |
+| 15 | 前后端分离与面板接入边界 | **M9-4 起纯 Web 化**：前端 `src/panel/ui/` 严格只 import `core/` 与 `contracts/` 并经 HTTP/SSE 消费；Node 宿主 `src/panel/{server,workbench}.ts` 可作为唯一入口直调 `src/supervisor/` 与常驻只读数据源（M9-4 前维持进程边界，见 `docs/discipline/panel.md`） | 保持视图层解耦并消除 Windows 下 `spawn` 冷启动延迟 |
+| 16 | 数据集来源口径（架构 §12 写"手工补采 200+ 条真实评论"；实际交付为手写模拟数据） | **M1 交付 200 条手写模拟评论**：原创撰写、未复制任何平台原文，参考公开痛点分布撰写。来源与规模在 `data/dataset-manifest.json`（`isSynthetic: true`）与 README 声明；**不写爬虫、不接真实电商 API** | 避免版权/隐私风险；R-DAT-02 要求模拟数据显式标注 |
+| 17 | 长期记忆存放位置（`data/` 还是 `tasks/`） | **放 `tasks/_memory/<pipeline>/`**（运行期、gitignore），不进 `data/`；`_memory` 为保留目录名 | 记忆是运行产物不是数据集（R-LAY-05 + 裁决 #6） |
+| 18 | 长期记忆由谁写、怎么写（agent 自编辑 vs 代码合并） | **LLM 只产出候选，校验/合并/失效由代码执行；只写 `DONE` 任务；不接受 agent 自编辑记忆** | 确定性控制流归代码；M8 升级为写时合并（add/update/delete） |
+| 19 | 长期记忆检索方案（v1 是否引向量库/图库） | **v1 = BM25（CJK 二元）+ 残差词门槛 + scope 过滤 + 时间衰减，不引向量库/图库**；触发条件（`recall@6 < 0.6` 或有效条目 >1000）再立项评估 embedding / FTS5 | 词法 + 元数据足够；新增向量库违反 R-SIM-07 且破坏 dry-run 零成本确定性 |
 | 20 | `ledger.jsonl` 的 `status` 语义（架构 §9.8 未区分「调用成功但输出校验失败」） | **`status` 只表示该次调用本身是否成功**：模型返回响应即记 `ok`（即使 JSON/schema 校验失败、随后触发重试）；只有 provider 调用抛错才记 `failed` 并回滚预扣。校验失败的重试每次独立占一行，因此「账本行数 == 调用次数」恒成立 | 若把校验失败记 `failed`，同一调用会出现「失败行 + 重试行」两行，直接破坏裁决 #10；M2-1 起实现与用例按此口径，M2-8 断网场景 4 次调用对应 4 行 failed 亦依此 |
 | 21 | 返工计数与轮次口径 | **`round` 从 1 起，`round-1` 即已返工次数**；最多 2 次返工（r1 初稿 + r2/r3 返工），第 3 轮仍不过即降级收尾 | 轮次进入幂等键与历史产物编号 |
-| 22 | Pi 生态迁移的阶段编号与包顺序 | **M1–M7 唯一**；M1–M6 历史和签字不变，M7 为 M6 后独立阶段，M2.5/M5.5 仍是子阶段。M7-9 可与不依赖 compaction 的 M7-1…M7-8 包级并行，不绕过单包验收或 M7 总门禁；M7-10 仅在 M7-9 签字通过后开工 | 用户 2026-11-25 治理裁决；ADR 0010 |
+| 22 | Pi 生态迁移的阶段编号与包顺序 | **M7 历史裁决（已收口）**：M1–M6 不变，M7 为 Pi SDK 迁移阶段；M7-9/M7-10/M7-11 均已收口见 `docs/M7-gate-report.md` | 用户 2026-11-25 裁决（原 ADR 0010 已归档） |
+| 23 | M9 架构转向与纯 Web 化 | **进程内 Pi SDK Supervisor-Subagent 替代双状态机**（不引 LangGraph.js、不 spawn CLI 子进程）；砍掉 TUI 与任务执行/统计 CLI，Web 工作台服务端直调 `supervisor`；取消 `docs/adr/`，决策理由由 commit 与 `docs/M9-plan.md` / 交付记录承担 | 消除状态机重复与冷启动，保留全部工程护栏；用户 2026-12-01 决定（含 commit `ef0de3d`） |
 ---
 
 ## 15. 变更与维护
@@ -328,10 +334,9 @@
 | R-CHG-01 | 本文件由人工批准修改；agent 只能提出"加哪一条、为什么"，不得直接改（与全局约定一致） | 纪律若可被执行者私自放宽就失效 | 修改记录是否先有提议再有批准 |
 | R-CHG-02 | 每次修改升版本号并在文首更新状态行；破坏性改动（删规则/改判据）升大版本 | 让评审知道依据哪一版 | 文首状态行与最新改动是否对应 |
 | R-CHG-03 | 每个阶段门禁时做一次"纪律 vs 仓库现状"对齐，漂移项按第 13 章登记 | 防止纪律腐化成装饰 | 门禁清单末项是否含对齐动作 |
-| R-CHG-04 | 主册超过 400 行时拆分：共性纪律留主册，评测/面板/记忆分册在 `docs/discipline/` | 单文件超过一屏半即不可读 | `(Get-Content CODING-DISCIPLINE.md).Count` ≤ 400（当前 400 行） |
+| R-CHG-04 | 主册超过 400 行时拆分：共性纪律留主册，评测/面板/记忆分册在 `docs/discipline/` | 单文件超过一屏半即不可读 | `(Get-Content CODING-DISCIPLINE.md).Count` ≤ 400 |
 
-> 变更记录：2026-11-23 / 用户批准 / v2.0 完成 M6 与纪律分册拆分；2026-11-25 / 用户治理裁决与签字 / v2.1 新增 M7 阶段（ADR 0010）并完成 M7-0 签字；2026-11-26 / 用户签字 / 完成 M7-1 Plan vertical slice 与请求预算恢复验收，当时 M7-2…M7-10 未开工；2026-11-26 / 用户确认 / v2.2 同步 M7-2 ChatBI Query AgentSession 已完成并合入 main，M7-3…M7-10 未开工；2026-11-26 / 用户签字通过 M7-3 并批准 M7-4 扩包 / v2.4 同步 M7-3 签字通过与 M7-4 Structured turns + VirtualModel + 意图路由账本统一实现完成，M7-5…M7-10 未开工；2026-11-26 / 用户签字通过 M7-4 / v2.5 同步 M7-4 签字通过与 M7-5 SessionManager 迁移实现完成（待签字），M7-6…M7-10 未开工；2026-11-26 / 用户签字通过 M7-5 / v2.6 同步 M7-5 签字通过，M7-6…M7-10 未开工；2026-11-27 / M7-6 交付 / v2.7 同步 M7-6 Pi trace 与面板双事实源实现完成（待签字），M7-7a…M7-10 未开工；2026-11-27 / 用户签字通过 M7-6 / v2.8 同步 M7-6 签字通过，M7-7a…M7-10 未开工；2026-11-27 / M7-7a 交付 / v2.9 同步 M7-7a Skills→SKILL.md 实现完成（待签字）与 ADR 0011 包序修订（MCP 顺延 7b），M7-7b…M7-10 未开工；2026-11-27 / 用户签字通过 M7-7a / v2.10 同步 M7-7a 签字通过，M7-7b…M7-10 未开工；2026-11-27 / M7-7b 交付 / v2.11 同步 M7-7b Codemode + MCP Extension（codemode 曝光）实现完成（待签字）与 ADR 0012 落地口径，M7-7c…M7-10 未开工；2026-11-27 / 维护包交付 / v2.12 新增设置文件契约层 contracts/（ADR 0013），面板/运行时/skills 共用同一份 agent-settings 契约，不占 M7 编号、不改 M7-7b 待签字状态；2026-11-27 / 用户签字通过 M7-7b 并同轮验收契约层维护包 / v2.13 同步 M7-7b 签字通过、M7-7c…M7-10 未开工，并按该验收把裁决 #15 的 R-LAY-09 白名单描述同步为「`core/` 与 `contracts/`」（与 docs/discipline/panel.md 一致）；2026-11-27 / M7-7c 交付 / v2.14 同步 TUI（`pnpm tui --profile chatbi|rihua`，Pi `InteractiveMode`/`runPrintMode` 宿主）实现完成、待门禁签字，落地口径见 ADR 0014；附录 B 把两条 MCP 启动命令合并为一行以守住 400 行上限，M7-8…M7-10 未开工；2026-11-27 / 用户签字通过 M7-7c / v2.15 同步 M7-7c TUI 签字通过（含签字前两项返修：真实模式自动加载本地 `.env`、全仓 `vitest.config.ts` 显式超时 30s/60s），M7-8…M7-10 未开工；2026-11-27 / M7-8 交付 / v2.16 同步 M7-8 全量回归与评测 `EVAL_RUN_ID` 隔离实现完成（待门禁签字，分册 `docs/discipline/evaluation.md` 同步隔离参数口径），M7-9…M7-10 未开工；2026-11-27 / 用户签字通过 M7-8 / v2.17 同步 M7-8 全量回归与评测隔离签字通过（合入 `main`），M7-9…M7-10 未开工；2026-11-28 / 用户批准 R-MEM-07 修订方案与 M7-9 任务包 / v3.0 完成 M7-9 纪律修订（docs/discipline/memory.md 修订 R-MEM-07 并新增 §17.1、新增 ADR 0015；改判据按 R-CHG-02 升大版本，待门禁签字），M7-10 未开工；2026-11-28 / 用户签字通过 M7-9 / v3.1 同步 M7-9 `R-MEM-07` 纪律修订与 ADR 0015 签字通过，M7-10 未开工；2026-11-28 / M7-10 交付 / v3.2 完成 Pi 原生 compaction 底座（compaction.ts）、Scout/TUI 启用、未启用双关、清理 compactMessages（保留估算器）、8 类离线门禁测试与架构 §8.4 同步，待门禁签字。；2026-11-28 / 用户签字通过 M7-10 与 M7-11 并收口 M7 总门禁 / v3.3 同步 M7-10 Pi 原生 compaction 与 M7-11 遗留收口（Blackboard 原子写 / `.run.lock` 执行锁 / tier-a 迁 AgentSession / 删一次性探针）签字通过，M7 门禁 7 项判据全绿（docs/M7-gate-report.md），M7 阶段关闭；2026-11-29 / 用户批准 / v3.4 新增 R-TST-08 A/C 跑批触发条件（evaluation.md），其余规则不变。
----
+> 变更记录：2026-11-23 / v2.0 完成 M6 与纪律分册拆分；2026-11-28 / v3.3 完成 M7-0…M7-11 Pi SDK 迁移并收口 M7 总门禁（`docs/M7-gate-report.md`）；2026-11-29 / v3.4–v3.5 新增 R-TST-08（`evaluation.md`）与 M8 记忆写时合并（`docs/MEM-refactor-delivery.md`）；2026-12-01 / v4.0 移除 `docs/adr/`（`ef0de3d`），立项 M9 Supervisor-Subagent 与纯 Web 化（`docs/M9-plan.md`），更新布局/节点/面板/评测规则与裁决 #2/#15/#23。
 
 ## 16. 简洁纪律（防过度设计与过度防御）
 
@@ -352,13 +357,9 @@
 | R-SIM-09 | **宽度自查（R-FLOW-06 的补充）**：交付说明增加第三栏"砍过什么"——列出本次实现中**主动放弃**的通用性/防御/抽象及放弃理由。写不出任何一栏，通常说明没认真考虑过最简方案 | 强制把"做减法"变成显式动作而非默认遗漏 | 交付说明三栏：已改 / 发现未改 / **砍过什么** |
 | R-SIM-10 | **简洁的边界**：本章不适用于架构文档明确要求的复杂度（状态机守卫、预算闸、四道闸、Zod 契约、事件 schema 版本化——这些是设计好的必要复杂度，grug 所谓"困住复杂度恶灵的水晶"）。对这些模块做"简化"同样属于偏离设计，走第 13 章破例 | 防止有人拿"简洁"当借口砍掉容错与治理设计（与 R-BUD-04/R-ERR-04 冲突时，容错优先） | 门禁时对照蓝图 §4 架构图，必要复杂度部件是否完好 |
 
----
-
 ## 17. 记忆纪律（M2.5）
 
 > 规则正文见 [docs/discipline/memory.md](docs/discipline/memory.md)（R-MEM-01..08），编号不变。
-
----
 
 ## 附录 A：命名规则
 
@@ -377,24 +378,13 @@
 
 ## 附录 B：命令速查
 
-> 状态：M1-A 起可用。`pnpm install` / `pnpm typecheck` / `pnpm test` / `pnpm lint` 四条已全绿；其余命令随对应阶段启用。
+> 状态：日常门禁维持 `install/typecheck/test/lint`、`dw:build`、`mcp:*` 与 `panel/panel:build`；下表含 `dev/chatbi/ask/usage/tui/memory:list` 为 **M9-4 清理前过渡命令**，M9-4 收口起全面收敛为 `pnpm panel` 纯 Web 唯一入口。
 
 | 用途 | 命令 | 状态 |
 |---|---|---|
-| 安装依赖 | `pnpm install` | 可用（M1-A） |
-| 类型检查 | `pnpm typecheck` | 可用（M1-A，`tsc` 为 TypeScript 7.0.2） |
-| 单元测试 | `pnpm test` | 可用（M1-A） |
-| 单文件测试 | `pnpm test <path>` | 可用（M1-A） |
-| Lint | `pnpm lint` | 可用（M1-A，R-TYP-01 已落地） |
-| 跑一轮调研 | `pnpm dev --topic "<命题>"` | 可用（M1-D：真 Scout agent loop；**需本地 `.env` 配好 `ZHIPU_API_KEY`/`ZHIPU_BASE_URL`**，空命题在 CLI 层直接拒绝） |
-| 链路自检（零成本） | `pnpm dev --dry-run --topic "<命题>"` | 可用（M1-D：确定性 provider，不联网、不耗 token，用于门禁演示与回归） |
-| 启动 MCP server | `pnpm mcp:rihua-data`（M1-C，数据集）/ `pnpm mcp:dw`（M4，语义层三工具） | 可用，stdio 只读 |
-| 查看长期记忆 | `pnpm memory:list [--store <dir>] [--all]` | 可用（M2.5） |
-| 构建问数数仓 | `pnpm dw:build` | 可用（M4，生成 `data/dw/rihua.duckdb`，固定种子可复现） |
-| 问数（真实模型） | `pnpm chatbi --ask "<问题>"` | 可用（M4，需 `.env` 的 `ZHIPU_API_KEY`/`ZHIPU_BASE_URL`） |
-| 问数（零成本自检） | `pnpm chatbi --ask "<问题>" --dry-run` | 可用（M4，确定性规则 provider） |
-| 统一入口（自动识别意图） | `pnpm ask --input "<问题或命题>" [--session <id>] [--dry-run]` | 可用（M5.5，关键词 → 模型 → 澄清） |
-| 对话级用量统计 | `pnpm usage --task <id>` / `pnpm usage --session <id>` / `pnpm usage`（全局 + Top N） | 可用（M5.5 增补） |
-| 交互式终端 | `pnpm tui --profile chatbi\|rihua [--dry-run] [--print "<文本>"]` | 可用（M7-7c：Pi `InteractiveMode`/`runPrintMode` 宿主，产物落 `tasks/_tui-<戳>/`；`--print` 供无 TTY/脚本） |
+| 安装/校验/测试 | `pnpm install` / `pnpm typecheck` / `pnpm lint` / `pnpm test [<path>]` | 长期保留（M1-A 起） |
+| 启动 MCP server | `pnpm mcp:rihua-data` / `pnpm mcp:dw` | 长期保留，stdio 只读 |
+| 构建问数数仓 | `pnpm dw:build` | 长期保留（M4，生成 `data/dw/rihua.duckdb`） |
+| 过渡 CLI（M9-4 拟删） | `pnpm dev --topic ...` / `pnpm chatbi --ask ...` / `pnpm ask --input ...` / `pnpm usage` / `pnpm memory:list` / `pnpm tui` | 过渡可用；M9-4 清理后下线 |
 
 > 评测命令详见 [docs/discipline/evaluation.md](docs/discipline/evaluation.md)；面板命令详见 [docs/discipline/panel.md](docs/discipline/panel.md)。

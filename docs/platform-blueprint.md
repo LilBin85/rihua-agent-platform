@@ -1,7 +1,9 @@
 # rihua-agent-platform 总体蓝图与技术选型 v2.2
 
 > 基于 pi 的企业智能体平台：一个编排底座、两个业务应用（产品调研 / 智能问数）
-> 本文是平台级顶层文档；应用一的详细设计见 [rihua-agent-architecture.md](rihua-agent-architecture.md)
+> 本文是平台级顶层文档；应用一的详细设计见 [rihua-agent-architecture.md](rihua-agent-architecture.md)。
+>
+> **M9 架构演进口径（2026-12-01 定案，详见 [M9-plan.md](M9-plan.md)）**：M1–M7 期间的双状态机（`pipelines/rihua` + `pipelines/chatbi`）与硬编码路由，已在 M9 演进为**基于 Pi SDK 进程内构建的统一 `supervisor` + 三个互不 import 的专职子 Agent（`data-analyst` / `review-scout` / `product-designer`）**，并全面收敛为 **`pnpm panel` 纯 Web 工作台唯一宿主**（移除 TUI 与冗余 CLI）。本文保留 M1–M7 历史选型对比与语义层/记忆层核心原则作为基线参考。
 
 | 项 | 内容 |
 |---|---|
@@ -127,12 +129,12 @@ rihua-agent-platform/
 
 **选型决定**：采纳**自写分层记忆**（详见应用一架构 §8.3/§8.4），零新增运行时依赖。生产环境建议直接采用 Mem0 OSS 或 Zep——与 §3.3 语义层同一口径：作品自建是为讲清原理并满足本地约束，不是宣称优于成熟件。
 
-**升级触发（写进文档，不提前实现）**：召回评估（30 条查询）`recall@6 < 0.6`、有效条目 >1000、或同义改写查询明显增多时，走 ADR 评估 embedding 混合检索（如智谱 embedding-3）；需要多跳/实体关系时评估图存储；需要跨进程共享时评估 memory MCP server。任何升级都必须新任务包 + ADR，不提前加配置开关（R-SIM-02）。
+**升级触发（写进文档，不提前实现）**：召回评估（30 条查询）`recall@6 < 0.6`、有效条目 >1000、或同义改写查询明显增多时，立项评估 embedding 混合检索（如智谱 embedding-3）；需要多跳/实体关系时评估图存储；需要跨进程共享时评估 memory MCP server。任何升级都必须新任务包 + 方案记录，不提前加配置开关（R-SIM-02）。
 
 **M5.5 补充：单会话短期记忆（2026-11-20 已签字通过）**：同一 `--session` 的追问由 `tasks/_sessions/<id>/turns.jsonl` 承载，
 每轮只存"一句话结论 + 结构化要点"，注入时取最近 3 轮、总字符 ≤1200 并标注"仅作参考数据、需重新验证"；
 不调模型做摘要、不引向量库（R-MEM-08），严格区分于本节长期记忆（跨任务）与 blackboard（任务内原始产物）。
-取舍见 [adr/0005-session-short-term-memory.md](adr/0005-session-short-term-memory.md)。
+取舍见 ADR 0005（历史归档于 git `682eb7b`）。
 
 ---
 
@@ -199,7 +201,7 @@ INPUT → ROUTING ─┬─ research → rihua 流水线
 仍不确定则落独立澄清任务并给两个可点选项。路由决策写 `state.route`、`route/decision.json`、`route.decided`
 事件与一行账本（node `route`），面板可见"为什么分发到这里"。**混合命题的数据事实由调研流程自行从数据中台取**
 （Analyst 固定 4 个认证指标），不再需要原计划的"二期跨流水线引用"。30 题标注集的准确率仍为缺口，
-当前由 `tests/routing.test.ts` 覆盖同一批语义；取舍见 [adr/0004-unified-intent-routing.md](adr/0004-unified-intent-routing.md)。
+当前由 `tests/routing.test.ts` 覆盖同一批语义；历史取舍见 ADR 0004（归档于 git `682eb7b`；M9 起由 `supervisor` 主控意图理解与动态调度取代）。
 
 ## 5. 应用二（chatbi）流水线状态机
 
@@ -243,5 +245,5 @@ QUERYING ↔ SELF_CORRECT（结果合理性检查不过：量纲/空值/环比�
 | 问数准确率不达标 | 已内置三重手段（语义层约束/自纠错/澄清）；评测如实报告基线 vs 语义层对比 |
 | 工期失控 | 二期清单已锁定：OTel、Codemode、A2A、多租户全量、跨流水线引用 |
 | 记忆污染/过度锚定旧结论 | 每条记忆必须有来源与置信度；只写 `DONE` 任务；prompt 标注“历史记忆、需重新验证”；冷/热评测统计“矛盾条目数” |
-| 召回噪声/成本 | topK=6 + token 预算 1200；BM25 无词重叠直接弃答；召回评估低于阈值再走 ADR 评估 embedding |
+| 召回噪声/成本 | topK=6 + token 预算 1200；BM25 无词重叠直接弃答；召回评估低于阈值再立项评估 embedding |
 | 记忆跨项目/多进程泄漏 | 按 pipeline 独立存储目录 + scope 过滤；多进程并发明确不支持（与架构 §9.6 一致） |

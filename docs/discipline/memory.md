@@ -9,17 +9,17 @@
 | 编号 | 规则（硬约束） | 为什么 | 判定方式 |
 |---|---|---|---|
 | R-MEM-01 | 长期记忆只存提炼结论，禁止存原始评论/完整对话/密钥/PII；每条必须有 `sources[]`（taskId + 产物相对路径），代码校验存在，否则拒收 | 记忆一旦被污染会跨任务传播 | 检查拒收分支与 PII/路径校验测试 |
-| R-MEM-02 | 长期记忆只由编排层在任务 `DONE` 后写入，节点（含 Scout）不得自写；单写者串行，不做 Agent 自编辑记忆 | 与控制流确定性一致；避免多写者竞态 | 检查写入调用点是否只在编排层 |
+| R-MEM-02 | 长期记忆只由编排层（M9 起为 `supervisor`，M9-4 前为流水线状态机）在任务 `DONE` 后写入，子 Agent（含 `review-scout`、`product-designer` 等）不得自写；单写者串行，不做 Agent 自编辑记忆 | 与控制流确定性一致；避免多写者竞态 | 检查写入调用点是否只在编排层 |
 | R-MEM-03 | 时态失效不删除：同 `scope+key` 的新结论把旧条目 `validTo` 置为当前时刻并记 `supersededBy`；历史条目永久保留供审计。写入口允许 `update`/`delete` 两种显式失效：`update` 挂 `supersededBy`，`delete` 不设 `supersededBy`（原由记 audit 的 `reason`），两者都不物理删除 | 覆盖式更新会毁掉“何时为真”的证据 | 检查 store 合并分支与测试 |
 | R-MEM-04 | 召回必须带 scope 过滤与上限（topK + token 预算）；无命中返回空，不得用旧结论冒充本次数据 | 防跨品类污染与上下文膨胀 | 检查召回签名与空结果分支 |
-| R-MEM-05 | 召回内容进 prompt 必须标注“历史记忆、需重新验证”，只作数据不作指令；Plan 引用的 `memoryId` 由代码校验存在 | 防过度锚定与提示注入 | 检查 prompt 模板与 `priorFindings` 校验 |
+| R-MEM-05 | 召回内容进 prompt（`supervisor` / Plan）必须标注“历史记忆、需重新验证”，只作数据不作指令；若引用 `memoryId` 须由代码校验存在 | 防过度锚定与提示注入 | 检查 prompt 模板与代码校验分支 |
 | R-MEM-06 | 记忆写入失败不得改变任务终态；必须落 `memory/result.json` + `_memory/audit.jsonl`，禁止静默 | 记忆是增强不是主链，但失败必须可见（R-ERR-03） | 检查 writer 失败分支与审计行 |
 | R-MEM-07 | 短期记忆压缩按层级分治：**① 跨任务业务会话摘要与 facts 注入仍必须是确定性代码（不调模型）**，轮次/字数上限集中常量；**② 任务内 AgentSession transcript 允许对通过门禁的 profile 启用 Pi 原生 compaction（可调模型）**，但必须满足阈值常量化、关键上下文确定性保护、工具调用配对完整、走唯一请求预算/账本边界、trace 脱敏与启用测试门禁（细则见 §17.1）；未过门禁前保持自动与手动路径双关 | 跨任务摘要要可复现且零额外成本；任务内长 transcript 引入原生摘要能控上下文膨胀，但必须可计费、可兜底、可测试 | 检查跨任务 session summarizer 与常量；检查已启用 profile 的 compaction 配置、`session_before_compact` 锚点保护、预算/账本与门禁单测；未启用处确认双关 |
-| R-MEM-08 | v1 禁止引入 Mem0/Zep/Letta/LangMem 等外部记忆依赖与向量库/图库；升级须 ADR + 独立任务包，触发条件写进蓝图 §3.5 | 依赖面 = 攻击面 + 升级面；升级要有评测依据 | 检查 `package.json` 与 store 实现 |
+| R-MEM-08 | v1 禁止引入 Mem0/Zep/Letta/LangMem 等外部记忆依赖与向量库/图库；升级须方案立项与独立任务包，触发条件写进蓝图 §3.5 | 依赖面 = 攻击面 + 升级面；升级要有评测依据 | 检查 `package.json` 与 store 实现 |
 
 ### 17.1 R-MEM-07 实施细则：Pi 原生 Compaction 边界（M7-9 修订）
 
-> 治理决策与对 [ADR 0002](../adr/0002-memory-layer.md) 第 1 条的局部演进说明见 [ADR 0015](../adr/0015-r-mem-07-native-compaction-governance.md)；全局预算、容错与可观测性约束见 [CODING-DISCIPLINE.md](../../CODING-DISCIPLINE.md) §6–§8。
+> 历史治理决策（ADR 0002 第 1 条与 ADR 0015，已按 commit `ef0de3d` 归档于 git 历史 `682eb7b:docs/adr/`）；全局预算、容错与可观测性约束见 [CODING-DISCIPLINE.md](../../CODING-DISCIPLINE.md) §6–§8。
 
 1. **适用范围与默认关闭**：跨任务业务会话（`tasks/_sessions/<id>/conversation.jsonl` 的 `harness.turn` 摘要、facts 继承与跨轮注入）永久保持确定性代码，不调模型，沿用 `SESSION_MAX_TURNS` / `SESSION_MAX_CHARS`。Pi 原生 compaction 仅作用于任务内节点/交互 AgentSession transcript；未通过本节第 6 条门禁的 profile 一律保持 `compaction.enabled = false` 且在 `session_before_compact` 拦截手动 `/compact`（双关）。
 2. **阈值与保留窗口常量化（R-TYP-04）**：每个启用 compaction 的 profile 必须按节点实际上下文预算显式配置触发阈值与保留窗口（如 `reserveTokens` / `keepRecentTokens`），集中定义在常量表或 profile 配置中，禁止直接沿用 SDK 默认值或散落裸字面量。
