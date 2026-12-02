@@ -106,10 +106,8 @@ const PHRASE_TEXT: [RegExp, string | ((...args: string[]) => string)][] = [
 export function humanize(text: string): string {
   let output = text;
   for (const [pattern, replacement] of PHRASE_TEXT) {
-    output =
-      typeof replacement === 'string'
-        ? output.replace(pattern, replacement)
-        : output.replace(pattern, replacement);
+    // replace 运行期自己分发 string / 函数；这里的断言只为绕过重载解析（两分支代码本来就相同）。
+    output = output.replace(pattern, replacement as string);
   }
   // 校验错误码：括号里整体换成一句人话
   for (const [code, label] of Object.entries(ISSUE_TEXT)) {
@@ -153,11 +151,16 @@ function guardNote(event: PlatformEvent): string | null {
   return failed.length === 0 ? null : `（${failed.join('、')}）`;
 }
 
-function toneOf(state: string): TimelineStory['tone'] {
+/** 状态 → 语义色（两处视图共用同一份映射，未命中返回 null 由调用方决定兜底色）。 */
+export function stateTone(state: string): 'ok' | 'bad' | 'warn' | null {
   if (state === 'DONE') return 'ok';
   if (state === 'FAILED' || state === 'CANCELLED') return 'bad';
   if (state === 'CLARIFYING' || state === 'DENIED' || state === 'SELF_CORRECT') return 'warn';
-  return 'dim';
+  return null;
+}
+
+function toneOf(state: string): TimelineStory['tone'] {
+  return stateTone(state) ?? 'dim';
 }
 
 /** 事件 → 一句人话。返回 null 表示这一步不值得展示。 */
@@ -646,20 +649,6 @@ export function buildRuntimeTimeline(
     .map((row) => row.item);
 }
 
-/** 极简 Markdown 渲染（标题/引用/表格行），不为一个函数引解析器（R-SIM-07）。 */
-export function renderMiniMarkdown(markdown: string): { type: 'h1' | 'h2' | 'row' | 'text' | 'quote'; text: string }[] {
-  return markdown
-    .split('\n')
-    .filter((line) => line.trim().length > 0)
-    .map((line) => {
-      if (line.startsWith('# ')) return { type: 'h1' as const, text: line.slice(2) };
-      if (line.startsWith('## ')) return { type: 'h2' as const, text: line.slice(3) };
-      if (line.startsWith('> ')) return { type: 'quote' as const, text: line.slice(2) };
-      if (line.startsWith('|')) return { type: 'row' as const, text: line };
-      return { type: 'text' as const, text: line.replace(/\*\*/g, '') };
-    });
-}
-
 /** 只对明确的整年问题提供一键改查，季度及跨年区间留给用户选择。 */
 export function yearFallbackQuestion(
   question: string,
@@ -939,15 +928,11 @@ function isAppendixTitle(title: string): boolean {
   return APPENDIX_TITLES.some((keyword) => title.includes(keyword));
 }
 
+/** 本地时间 `YYYY-MM-DD HH:MM`（sv-SE 的短日期/短时间格式恰好就是该形状）。 */
 function formatLocalDateTime(iso: string): string | null {
   const date = new Date(iso.trim());
   if (Number.isNaN(date.getTime())) return null;
-  const year = date.getFullYear();
-  const month = String(date.getMonth() + 1).padStart(2, '0');
-  const day = String(date.getDate()).padStart(2, '0');
-  const hours = String(date.getHours()).padStart(2, '0');
-  const minutes = String(date.getMinutes()).padStart(2, '0');
-  return `${year}-${month}-${day} ${hours}:${minutes}`;
+  return new Intl.DateTimeFormat('sv-SE', { dateStyle: 'short', timeStyle: 'short' }).format(date);
 }
 
 function isMetaQuoteLine(line: string): boolean {

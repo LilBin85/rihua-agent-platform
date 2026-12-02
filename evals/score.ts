@@ -13,19 +13,7 @@ export const GoldenItemSchema = z.object({
   statement: z.string().min(1),
   keywords: z.array(z.string().min(1)),
 });
-export const GoldenFileSchema = z.object({
-  version: z.literal(1),
-  topic: z.string().min(1),
-  items: z.array(GoldenItemSchema),
-});
 export type GoldenItem = z.infer<typeof GoldenItemSchema>;
-
-export const ChecklistFileSchema = z.object({
-  version: z.literal(1),
-  sections: z.array(z.object({ id: z.string(), section: z.string(), description: z.string() })),
-  featureRules: z.array(z.object({ id: z.string(), rule: z.enum(['count', 'p0Max2', 'acceptance', 'traceable']), description: z.string() })),
-});
-export type ChecklistItem = z.infer<typeof ChecklistFileSchema>['sections'][number];
 
 export interface CheckResult {
   id: string;

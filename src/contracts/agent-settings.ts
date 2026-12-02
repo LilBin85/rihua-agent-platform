@@ -15,7 +15,7 @@ import { z } from 'zod';
  */
 
 /** 配置文件里的名字标识（MCP 服务名、自定义 skill id）：只作键，不参与路径拼装。 */
-export const NameSchema = z.string().regex(/^[A-Za-z0-9_-]{1,64}$/);
+const NameSchema = z.string().regex(/^[A-Za-z0-9_-]{1,64}$/);
 
 /** 环境变量引用：只允许整段 `${VAR}`。 */
 const ENV_REFERENCE = /^\$\{([A-Za-z_][A-Za-z0-9_]*)\}$/;

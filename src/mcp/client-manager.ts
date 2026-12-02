@@ -30,7 +30,7 @@ export type { McpServerSetting };
 /** 单请求超时（秒）：沿用旧实现的 10s（ADR 0011 矩阵 #8）。 */
 export const MCP_REQUEST_TIMEOUT_SECONDS = 10;
 /** 上游 `isError` 的固定文案：上游正文可能带凭证或内部细节，一律不透传（ADR 0008 §4）。 */
-export const MCP_UPSTREAM_ERROR_TEXT = 'MCP 工具调用失败（上游错误内容已隐藏）';
+const MCP_UPSTREAM_ERROR_TEXT = 'MCP 工具调用失败（上游错误内容已隐藏）';
 /** Pi 仅在服务声明 resources 时才注册这三个只读工具；旧实现没有它们，此处显式列入允许名单。 */
 export const MCP_RESOURCE_TOOL_NAMES = ['list_mcp_resources', 'list_mcp_resource_templates', 'read_mcp_resource'] as const;
 const MCP_TOOL_PREFIX = 'mcp__';

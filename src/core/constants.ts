@@ -1,15 +1,13 @@
+import type { BudgetValue } from './types.js';
+
 /**
  * 平台常量集中一处（R-TYP-04）：逻辑里不出现裸数字。
  * M4-1：节点预算表 / 节点写区 / 任务子目录属于各编排装配层的布局，
  * 由装配层注入 core（见 core/pipeline.ts）。
  */
 
-export interface Budget {
-  tokens: number;
-  toolCalls: number;
-  llmCalls: number;
-  wallclockMs: number;
-}
+/** 预算四维度的唯一真源是 core/types.ts 的 BudgetSchema，这里只别名，避免双定义。 */
+export type Budget = BudgetValue;
 
 export const MINUTE_MS = 60_000;
 

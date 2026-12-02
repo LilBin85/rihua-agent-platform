@@ -20,7 +20,7 @@ import {
  */
 
 /** src/mcp/rihua-data/ → 仓库根 → data/ */
-export const DEFAULT_DATA_DIR = fileURLToPath(new URL('../../../data/', import.meta.url));
+const DEFAULT_DATA_DIR = fileURLToPath(new URL('../../../data/', import.meta.url));
 
 /** 与工具签名一致的默认值，集中一处（R-TYP-04）。 */
 export const DEFAULT_REVIEW_LIMIT = 50;

@@ -53,7 +53,7 @@ const TIER_A_BUDGETS: NodeBudgets = {
 /**
  * A 档（架构 §10 对照基线）：一个强模型 agent 自主完成采集到 PRD，无编排骨架。
  * 工具只有 list_reviews 与 deliver_report 两个；deliver_report 即交付动作。
- * 产物落 tasks/evals/<taskId>/（与 B/C 同一目录契约），ledger 记录每次调用（R-BUD-01）。
+ * 产物落 tasks/evals/<taskId>/（A/S 两档共用同一任务目录契约），ledger 记录每次调用（R-BUD-01）。
  *
  * M7-11：真实分支从 legacy `provider.chat` 手写 loop 迁到 Pi AgentSession，
  * 与 `nodes/scout.ts` 共用同一套 M7 通道（VirtualModel → 请求预算包装器 → 账本尝试状态机 → trace）。
@@ -75,20 +75,6 @@ const DeliverableSchema = z.object({
   prd: PrdSchema,
 });
 type ADeliverable = z.infer<typeof DeliverableSchema>;
-
-const LIST_REVIEWS_TOOL = {
-  name: 'list_reviews',
-  description: '按品类分页读取评论数据集，只读。返回 items 与 total；每条含 sourceId。',
-  parameters: {
-    type: 'object',
-    properties: {
-      category: { type: 'string', description: '品类，如「洗衣凝珠」' },
-      limit: { type: 'number', description: '每页条数，默认 50，最大 200' },
-      offset: { type: 'number', description: '分页偏移，默认 0' },
-    },
-    required: ['category'],
-  },
-} as const;
 
 const DELIVER_REPORT_TOOL = {
   name: 'deliver_report',
@@ -323,7 +309,7 @@ async function runTierAExclusive(
       defineTool({
         name: 'list_reviews',
         label: 'list_reviews',
-        description: LIST_REVIEWS_TOOL.description,
+        description: '按品类分页读取评论数据集，只读。返回 items 与 total；每条含 sourceId。',
         parameters: Type.Object(
           {
             category: Type.String({ minLength: 1 }),

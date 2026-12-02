@@ -2,8 +2,8 @@ import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } fr
 import { groupTasks, isFinished, type ConversationTask } from './conversation';
 import { deleteSession, dispatchTask, fetchJson } from './api';
 import { cleanUserMessage, displayTaskTitle } from './labels';
-import { stateLabel } from './story';
-import { TaskTurn } from './turn';
+import { stateLabel, stateTone } from './story';
+import { AssistantAvatar, TaskTurn } from './turn';
 import { DataView } from './data-view';
 import { AgentSettingsView } from './settings-view';
 import { ArtifactsPanel } from './artifacts-view';
@@ -57,14 +57,7 @@ const PIPELINE_LABEL: Record<string, string> = {
 };
 
 function StateDot(props: { state: string }) {
-  const tone =
-    props.state === 'DONE'
-      ? 'ok'
-      : props.state === 'FAILED' || props.state === 'CANCELLED'
-        ? 'bad'
-        : ['CLARIFYING', 'DENIED', 'SELF_CORRECT'].includes(props.state)
-          ? 'warn'
-          : 'run';
+  const tone = stateTone(props.state) ?? 'run';
   return <span className={`dot ${tone}`} title={stateLabel(props.state)} />;
 }
 
@@ -194,20 +187,7 @@ function Workspace(props: {
                 <div className="bubble user-bubble">{pending}</div>
               </div>
               <div className="msg-row assistant">
-                <div className="avatar assistant-avatar" aria-hidden="true">
-                  <svg
-                    width="16"
-                    height="16"
-                    viewBox="0 0 16 16"
-                    fill="none"
-                    stroke="currentColor"
-                    strokeWidth="1.5"
-                    strokeLinecap="round"
-                    strokeLinejoin="round"
-                  >
-                    <path d="M8 2.2 9.4 6.6 13.8 8 9.4 9.4 8 13.8 6.6 9.4 2.2 8 6.6 6.6Z" />
-                  </svg>
-                </div>
+                <AssistantAvatar />
                 <div className="assistant-col">
                   <div className="bubble assistant-bubble">
                     <p className="pending">

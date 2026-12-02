@@ -7,7 +7,6 @@ import { ReviewIssueSchema } from '../../core/types.js';
  */
 
 export const InsightKindSchema = z.enum(['opportunity', 'negative_attribution', 'priority']);
-export type InsightKind = z.infer<typeof InsightKindSchema>;
 
 export const InsightPrioritySchema = z.enum(['P0', 'P1', 'P2']);
 export type InsightPriority = z.infer<typeof InsightPrioritySchema>;
@@ -29,7 +28,6 @@ export const InsightsSchema = z.object({
 export type Insights = z.infer<typeof InsightsSchema>;
 
 export const FeaturePrioritySchema = z.enum(['P0', 'P1', 'P2']);
-export type FeaturePriority = z.infer<typeof FeaturePrioritySchema>;
 
 export const FeatureSchema = z.object({
   id: z.string().min(1),
@@ -121,7 +119,6 @@ export const UpstreamReviewRowSchema = z.object({
   rating: z.number().min(1).max(5).optional(),
   text: z.string().optional(),
 });
-export type UpstreamReviewRow = z.infer<typeof UpstreamReviewRowSchema>;
 
 const UpstreamMetricMetaSchema = z.object({
   name: z.string().min(1),

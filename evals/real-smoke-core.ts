@@ -3,9 +3,9 @@ import path from 'node:path';
 import type {
   DataAnalystMetricItem,
   DataQueriesFile,
-  PersistedQueryRecord,
 } from '../src/agents/data-analyst/types.js';
 import type { SupervisorRunResult } from '../src/supervisor/types.js';
+import { primaryQueryOf } from './queries.js';
 
 export interface ChatbiSmokeCase {
   id: string;
@@ -106,14 +106,6 @@ export interface SmokeOutcome {
   usage: SmokeUsage;
 }
 
-function selectPrimaryQuery(queriesFile: DataQueriesFile | undefined): PersistedQueryRecord | undefined {
-  if (queriesFile === undefined || queriesFile.queries.length === 0) return undefined;
-  return (
-    queriesFile.queries.find((query) => query.validation.ok) ??
-    queriesFile.queries[queriesFile.queries.length - 1]
-  );
-}
-
 export function assessChatbi(input: {
   sample: ChatbiSmokeCase;
   result: SupervisorRunResult;
@@ -125,7 +117,7 @@ export function assessChatbi(input: {
   const expected = sample.expect;
   const reasons: string[] = [];
 
-  const primary = selectPrimaryQuery(queriesFile);
+  const primary = primaryQueryOf(queriesFile);
   const effectiveState = queriesFile?.denied !== undefined ? 'DENIED' : result.state;
   const effectiveStatus =
     effectiveState === 'CLARIFYING'

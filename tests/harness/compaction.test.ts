@@ -7,9 +7,7 @@ import {
   type Api,
   type AssistantMessage,
   type AssistantMessageEventStream,
-  type JsonObject,
   type Model,
-  type ToolCall,
 } from '@earendil-works/pi-ai';
 import {
   DefaultResourceLoader,
@@ -42,6 +40,7 @@ import { attachSessionTraceRecorder } from '../../src/core/harness/trace-recorde
 import { Ledger } from '../../src/core/ledger.js';
 import type { PipelineLayout } from '../../src/core/pipeline.js';
 import { CLOCK_BASE, fakeClock } from '../helpers/clock.js';
+import { makeToolCall } from '../helpers/tool-call.js';
 
 const TEST_LAYOUT: PipelineLayout = {
   initialState: 'INIT',
@@ -87,10 +86,6 @@ function makeAssistantMessage(
     ...(options.errorMessage !== undefined ? { errorMessage: options.errorMessage } : {}),
     timestamp: CLOCK_BASE,
   };
-}
-
-function makeToolCall(id: string, name: string, args: JsonObject): ToolCall {
-  return { type: 'toolCall', id, name, arguments: args };
 }
 
 function streamFromMessage(

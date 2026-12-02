@@ -1,8 +1,7 @@
-import path from 'node:path';
-import { fileURLToPath } from 'node:url';
 import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { StdioServerTransport } from '@modelcontextprotocol/sdk/server/stdio.js';
 import { z } from 'zod';
+import { isDirectRun } from '../direct-run.js';
 import { DwDataSource, type DwOptions } from './data-source.js';
 import { GovernanceError, QueryDslSchema } from './semantic/schema.js';
 
@@ -93,11 +92,6 @@ async function main(): Promise<void> {
   await server.connect(new StdioServerTransport());
 }
 
-function isDirectRun(): boolean {
-  const entry = process.argv[1];
-  return entry !== undefined && path.resolve(entry) === fileURLToPath(import.meta.url);
-}
-
-if (isDirectRun()) {
+if (isDirectRun(import.meta.url)) {
   await main();
 }

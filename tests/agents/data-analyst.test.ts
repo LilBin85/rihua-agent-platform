@@ -32,6 +32,7 @@ import { Ledger } from '../../src/core/ledger.js';
 import { completionStream } from '../../src/core/llm-provider.js';
 import type { PipelineLayout } from '../../src/core/pipeline.js';
 import type { LlmProvider } from '../../src/core/types.js';
+import { makeToolCall } from '../helpers/tool-call.js';
 
 const TEST_LAYOUT: PipelineLayout = {
   initialState: 'INIT',
@@ -79,10 +80,6 @@ function createTestClock(start = Date.parse('2026-01-01T00:00:00Z')): Clock {
       now += ms;
     },
   };
-}
-
-function makeToolCall(id: string, name: string, args: ToolCall['arguments']): ToolCall {
-  return { type: 'toolCall', id, name, arguments: args };
 }
 
 function makeQueryResult(overrides: {

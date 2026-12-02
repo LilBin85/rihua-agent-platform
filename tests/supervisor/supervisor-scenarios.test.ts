@@ -37,16 +37,12 @@ import {
 import { buildAttemptJournalMap } from '../../src/core/ledger.js';
 import { completionStream } from '../../src/core/llm-provider.js';
 import {
-  EventSchema,
   LedgerLineSchema,
   RequestJournalEntrySchema,
-  TaskStateSchema,
   TraceEntrySchema,
   type LedgerLine,
   type LlmProvider,
-  type PlatformEvent,
   type RequestJournalEntry,
-  type TaskState,
   type TraceEntry,
 } from '../../src/core/types.js';
 import { DwDataSource } from '../../src/mcp/dw/data-source.js';
@@ -66,6 +62,8 @@ import {
   runSupervisorTask,
 } from '../../src/supervisor/index.js';
 import { fakeClock } from '../helpers/clock.js';
+import { readEvents, readState } from '../helpers/task-files.js';
+import { makeToolCall } from '../helpers/tool-call.js';
 
 function readJson<T>(filePath: string): T {
   return JSON.parse(fs.readFileSync(filePath, 'utf8')) as T;
@@ -92,18 +90,6 @@ function readRequests(taskDir: string): RequestJournalEntry[] {
   return readJsonl(path.join(taskDir, 'requests.jsonl'), (raw) =>
     RequestJournalEntrySchema.parse(raw),
   );
-}
-
-function readEvents(taskDir: string): PlatformEvent[] {
-  return readJsonl(path.join(taskDir, 'events.jsonl'), (raw) => EventSchema.parse(raw));
-}
-
-function readState(taskDir: string): TaskState {
-  return TaskStateSchema.parse(readJson(path.join(taskDir, 'state.json')));
-}
-
-function makeToolCall(id: string, name: string, args: ToolCall['arguments']): ToolCall {
-  return { type: 'toolCall', id, name, arguments: args };
 }
 
 function makeToolUseStream(

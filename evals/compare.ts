@@ -14,6 +14,7 @@ import {
   type TierArtifact,
   type TierRow,
 } from './runners/harness.js';
+import { loadLocalEnv } from './env.js';
 import { assertEvalTargetsAvailable, resolveEvalIsolation } from './isolation.js';
 import { isTransientFailureText, runEvalAttempts } from './runners/retry.js';
 import {
@@ -26,11 +27,6 @@ import {
  * 固定命题 + 固定数据集 + 固定种子（evals/config.json，R-TST-06）。
  * 用法：EVAL_RUN_ID=<id> pnpm eval:compare <--dry-run|--real> [--run-id <id>] [--score-only]
  */
-
-function loadLocalEnv(): void {
-  const envPath = path.resolve(process.cwd(), '.env');
-  if (fs.existsSync(envPath)) process.loadEnvFile(envPath);
-}
 
 function goldenFile(): { topic: string; items: GoldenItem[] } {
   return JSON.parse(fs.readFileSync(new URL('./golden/golden-insights.json', import.meta.url), 'utf8'));

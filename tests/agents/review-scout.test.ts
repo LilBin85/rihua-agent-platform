@@ -2,7 +2,7 @@ import { randomUUID } from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import type { AssistantMessage, JsonObject, ToolCall } from '@earendil-works/pi-ai';
+import type { AssistantMessage } from '@earendil-works/pi-ai';
 import { createMcpExtension } from '@earendil-works/pi-coding-agent';
 import { mcpNamespace } from '@earendil-works/pi-mcp';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -42,6 +42,7 @@ import { TimeoutError } from '../../src/core/retry.js';
 import type { LlmProvider } from '../../src/core/types.js';
 import { CLOCK_BASE, fakeClock } from '../helpers/clock.js';
 import { FakeMcpTransport } from '../helpers/fake-mcp-transport.js';
+import { makeToolCall } from '../helpers/tool-call.js';
 
 const SCOUT_TEST_LAYOUT: PipelineLayout = {
   initialState: 'INIT',
@@ -68,10 +69,6 @@ const DATASET: Review[] = [
   { sourceId: 'jd-2024-0017', platform: 'jd', category: '洗衣凝珠', rating: 3, text: '一颗洗不了十件衣服去渍一般' },
   { sourceId: 'jd-2024-0020', platform: 'jd', category: '洗衣凝珠', rating: 2, text: '快洗模式下外膜溶解太慢' },
 ];
-
-function makeToolCall(id: string, name: string, args: JsonObject): ToolCall {
-  return { type: 'toolCall', id, name, arguments: args };
-}
 
 function makeAssistantResponse(
   req: DeterministicStreamRequest,

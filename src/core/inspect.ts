@@ -12,6 +12,7 @@ import {
   type Budget,
 } from './constants.js';
 import { projectTaskAccounting } from './ledger.js';
+import { lstatOrNull } from './session.js';
 import type {
   LedgerLine,
   PlatformEvent,
@@ -311,13 +312,8 @@ function aggregateUsage(
 
 function artifactRefs(taskDir: string, task: TaskState): ArtifactRef[] {
   return Object.values(task.checkpoints).map((checkpoint) => {
-    const target = path.join(taskDir, checkpoint.outputPath);
-    const exists = fs.existsSync(target);
-    return {
-      path: checkpoint.outputPath,
-      exists,
-      sizeBytes: exists ? fs.statSync(target).size : 0,
-    };
+    const stat = fs.statSync(path.join(taskDir, checkpoint.outputPath), { throwIfNoEntry: false });
+    return { path: checkpoint.outputPath, exists: stat !== undefined, sizeBytes: stat?.size ?? 0 };
   });
 }
 
@@ -387,7 +383,8 @@ export function readArtifact(
   if (!target.startsWith(taskDir + path.sep)) {
     throw new ArtifactPathError(`产物路径必须位于任务目录内：${relativePath}`);
   }
-  if (!fs.existsSync(target) || !fs.statSync(target).isFile()) {
+  const targetStat = fs.statSync(target, { throwIfNoEntry: false });
+  if (targetStat === undefined || !targetStat.isFile()) {
     throw new ArtifactPathError(`产物不存在：${relativePath}`);
   }
   // 符号链接指向目录外时，字面路径仍在任务目录内：按真实路径再校验一次（与 readTaskSessions 同口径）。
@@ -396,7 +393,7 @@ export function readArtifact(
   if (!realTarget.startsWith(realTaskDir + path.sep)) {
     throw new ArtifactPathError(`产物路径必须位于任务目录内：${relativePath}`);
   }
-  const sizeBytes = fs.statSync(target).size;
+  const sizeBytes = targetStat.size;
   if (sizeBytes > INSPECT_MAX_ARTIFACT_BYTES) {
     throw new ArtifactPathError(
       `产物过大（${sizeBytes} 字节 > 上限 ${INSPECT_MAX_ARTIFACT_BYTES}）：${relativePath}`,
@@ -406,15 +403,6 @@ export function readArtifact(
 }
 
 const SESSION_FILE_PATTERN = /^r(\d+)-(.+)\.jsonl$/;
-
-function lstatOrNull(target: string): fs.Stats | null {
-  try {
-    return fs.lstatSync(target);
-  } catch (error) {
-    if ((error as NodeJS.ErrnoException).code === 'ENOENT') return null;
-    throw error;
-  }
-}
 
 function summarizeSessionFile(
   node: string,

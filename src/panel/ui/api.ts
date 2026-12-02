@@ -79,16 +79,14 @@ export async function deleteSession(conversationId: string): Promise<void> {
 }
 
 export type ManagedSkillNode = CustomSkillInjection['nodes'][number];
-/** 以下三个视图模型直接派生自设置契约（ADR 0013），前端不再维护第二套形状。 */
-export type ManagedMcpServer = McpServerSetting;
-export type ManagedSkill = CustomSkillInjection;
+/** 以下视图模型直接派生自设置契约（ADR 0013），前端不再维护第二套形状。 */
 export type AgentSettings = AgentSettingsFile;
 
 export function fetchAgentSettings(): Promise<AgentSettings> {
   return fetchJson('/api/agent-settings');
 }
 
-export function addManagedMcp(server: ManagedMcpServer): Promise<AgentSettings> {
+export function addManagedMcp(server: McpServerSetting): Promise<AgentSettings> {
   return fetchJson('/api/mcp', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(server) });
 }
 
@@ -96,7 +94,7 @@ export function deleteManagedMcp(name: string): Promise<AgentSettings> {
   return fetchJson(`/api/mcp/${encodeURIComponent(name)}`, { method: 'DELETE' });
 }
 
-export function addManagedSkill(skill: ManagedSkill): Promise<AgentSettings> {
+export function addManagedSkill(skill: CustomSkillInjection): Promise<AgentSettings> {
   return fetchJson('/api/skills', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(skill) });
 }
 

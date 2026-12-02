@@ -17,7 +17,6 @@ export const DEFAULT_DW_ROLE = 'cn_analyst';
 export interface DwOptions {
   dbPath?: string;
   role?: string;
-  modelPath?: string;
 }
 
 export interface MetricSummary {
@@ -49,7 +48,7 @@ export class DwDataSource {
   ) {}
 
   static async create(options: DwOptions = {}): Promise<DwDataSource> {
-    const model = loadSemanticModel(options.modelPath);
+    const model = loadSemanticModel();
     const roleName = options.role ?? DEFAULT_DW_ROLE;
     if (findRole(model, roleName) === undefined) {
       throw new GovernanceError('governance_scope', `未知角色：${roleName}`);

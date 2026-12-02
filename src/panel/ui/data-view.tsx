@@ -55,7 +55,7 @@ export function DataView() {
               <div className="chart-cell">
                 <p className="chart-title">品类结构对比（六维）</p>
                 <RadarChart
-                  dimensions={overview.radar.dimensions.map((item) => ({ label: item.label, unit: item.unit }))}
+                  dimensions={overview.radar.dimensions}
                   series={overview.radar.series}
                 />
                 <p className="footnote">

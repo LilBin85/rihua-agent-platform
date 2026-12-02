@@ -1,4 +1,4 @@
-import type { StreamFn, ThinkingLevel } from '@earendil-works/pi-agent-core';
+import type { ThinkingLevel } from '@earendil-works/pi-agent-core';
 import type { Api, AssistantMessage, Message, Model, Tool } from '@earendil-works/pi-ai';
 import type { ModelRuntime } from '@earendil-works/pi-coding-agent';
 import { z } from 'zod';
@@ -101,7 +101,6 @@ export const RequestJournalBaseSchema = z.object({
   requestId: z.string().min(1),
   attemptId: z.string().min(1),
 });
-export type RequestJournalBase = z.infer<typeof RequestJournalBaseSchema>;
 
 const RequestReservedSchema = RequestJournalBaseSchema.extend({ state: z.literal('reserved') });
 
@@ -161,11 +160,6 @@ export interface ScoutChatRequest {
   readonly node?: NodeName;
 }
 
-export interface AgentRuntimeBinding {
-  readonly model: Model<Api>;
-  readonly streamFn: StreamFn;
-}
-
 export interface HarnessRuntimeBinding {
   readonly modelRuntime: ModelRuntime;
   readonly getModelForTier: (tier: ModelTier) => {
@@ -177,7 +171,6 @@ export interface HarnessRuntimeBinding {
 export interface ScoutProvider {
   readonly name: string;
   chat(request: ScoutChatRequest): Promise<ScoutCompletion>;
-  agentRuntime?(tier: ModelTier): AgentRuntimeBinding;
   createHarnessRuntime?(context?: {
     readonly node?: NodeName;
     readonly isBudgetWarning?: () => boolean;
@@ -234,7 +227,6 @@ export const RouteRecordSchema = z.object({
   reason: z.string().min(1),
   matched: z.array(z.string()).optional(),
 });
-export type RouteRecord = z.infer<typeof RouteRecordSchema>;
 
 /** 架构 §8.1：state.json = 当前状态 + 各节点 checkpoint。 */
 export const TaskStateSchema = z.object({

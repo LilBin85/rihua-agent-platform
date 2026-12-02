@@ -134,7 +134,8 @@ interface ConversationData {
   pendings: SessionTurnPending[];
 }
 
-function lstatOrNull(target: string): fs.Stats | null {
+/** lstat 且仅把 ENOENT 当「不存在」；其它错误继续上抛（面板与快照读取共用）。 */
+export function lstatOrNull(target: string): fs.Stats | null {
   try {
     return fs.lstatSync(target);
   } catch (error) {
@@ -526,21 +527,10 @@ function appendConversationEntry(
   manager.appendCustomEntry(customType, data);
 }
 
-function latestTurnForTask(turns: readonly SessionTurn[], taskId: string): SessionTurn | undefined {
-  for (let index = turns.length - 1; index >= 0; index -= 1) {
-    const turn = turns[index];
-    if (turn !== undefined && turn.taskId === taskId) return turn;
-  }
-  return undefined;
-}
-
-function latestPendingForTask(
-  pendings: readonly SessionTurnPending[],
-  taskId: string,
-): SessionTurnPending | undefined {
-  for (let index = pendings.length - 1; index >= 0; index -= 1) {
-    const pending = pendings[index];
-    if (pending !== undefined && pending.taskId === taskId) return pending;
+function lastByTaskId<T extends { taskId: string }>(items: readonly T[], taskId: string): T | undefined {
+  for (let index = items.length - 1; index >= 0; index -= 1) {
+    const item = items[index];
+    if (item !== undefined && item.taskId === taskId) return item;
   }
   return undefined;
 }
@@ -563,10 +553,10 @@ export function beginSessionTurn(
   input: BeginSessionTurnInput,
 ): { turn: number } {
   const handle = ensureConversation(rootDir, sessionId);
-  const final = latestTurnForTask(handle.data.turns, input.taskId);
+  const final = lastByTaskId(handle.data.turns, input.taskId);
   if (final !== undefined) return { turn: final.turn };
 
-  const pending = latestPendingForTask(handle.data.pendings, input.taskId);
+  const pending = lastByTaskId(handle.data.pendings, input.taskId);
   if (pending !== undefined) return { turn: pending.turn };
 
   const usedTurns = [
@@ -606,10 +596,10 @@ export function commitSessionTurn(
   input: CommitSessionTurnInput,
 ): { written: boolean; turn: number } {
   const handle = ensureConversation(rootDir, sessionId);
-  const final = latestTurnForTask(handle.data.turns, input.taskId);
+  const final = lastByTaskId(handle.data.turns, input.taskId);
   if (final !== undefined) return { written: false, turn: final.turn };
 
-  const pending = latestPendingForTask(handle.data.pendings, input.taskId);
+  const pending = lastByTaskId(handle.data.pendings, input.taskId);
   if (pending === undefined) {
     throw new Error(`缺少待提交轮次（pending）：session=${sessionId} task=${input.taskId}`);
   }

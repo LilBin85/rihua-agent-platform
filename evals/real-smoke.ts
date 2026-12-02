@@ -3,18 +3,14 @@ import os from 'node:os';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { parseArgs } from 'node:util';
-import {
-  DATA_QUERIES_FILE,
-  DataQueriesFileSchema,
-  type DataAnalystToolset,
-  type DataQueriesFile,
-} from '../src/agents/data-analyst/index.js';
+import type { DataAnalystToolset } from '../src/agents/data-analyst/index.js';
 import type { ReviewScoutToolset } from '../src/agents/review-scout/types.js';
 import { createZhipuProvider, loadZhipuConfig, TIER_CONFIG } from '../src/core/llm-provider.js';
 import type { LlmProvider } from '../src/core/types.js';
 import { DB_PATH } from '../src/mcp/dw/build-db.js';
 import { DwDataSource } from '../src/mcp/dw/data-source.js';
 import { createSupervisorDryRunProvider, runSupervisorTask } from '../src/supervisor/index.js';
+import { readQueriesFile } from './queries.js';
 import {
   assessChatbi,
   assessRoute,
@@ -59,12 +55,6 @@ export function readOptions(args: string[]) {
 
 function readJson<T>(file: string): T {
   return JSON.parse(fs.readFileSync(file, 'utf8')) as T;
-}
-
-function readQueriesFile(taskDir: string): DataQueriesFile | undefined {
-  const queriesPath = path.join(taskDir, 'data', DATA_QUERIES_FILE);
-  if (!fs.existsSync(queriesPath)) return undefined;
-  return DataQueriesFileSchema.parse(JSON.parse(fs.readFileSync(queriesPath, 'utf8')) as unknown);
 }
 
 function select<T extends { id: string }>(samples: T[], ids?: string[]): T[] {

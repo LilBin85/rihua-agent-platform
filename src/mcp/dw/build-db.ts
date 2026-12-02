@@ -1,7 +1,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
-import { fileURLToPath } from 'node:url';
 import { DuckDBInstance, type DuckDBConnection, type DuckDBValue } from '@duckdb/node-api';
+import { isDirectRun } from '../direct-run.js';
 
 /**
  * DuckDB 星型模型构建（M4-2）。
@@ -267,11 +267,6 @@ async function main(): Promise<void> {
   }
 }
 
-function isDirectRun(): boolean {
-  const entry = process.argv[1];
-  return entry !== undefined && path.resolve(entry) === fileURLToPath(import.meta.url);
-}
-
-if (isDirectRun()) {
+if (isDirectRun(import.meta.url)) {
   await main();
 }

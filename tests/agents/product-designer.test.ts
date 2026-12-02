@@ -56,6 +56,7 @@ import {
   scanAdLawCompliance,
   validateResearchReport,
 } from '../../src/agents/product-designer/validator.js';
+import { makeToolCall } from '../helpers/tool-call.js';
 
 const FULL_M9_LAYOUT: PipelineLayout = {
   initialState: 'INIT',
@@ -95,10 +96,6 @@ function createTestClock(start = 1_700_000_000_000): Clock {
     },
     sleep: async () => undefined,
   };
-}
-
-function makeToolCall(id: string, name: string, args: ToolCall['arguments']): ToolCall {
-  return { type: 'toolCall', id, name, arguments: args };
 }
 
 function createScriptedProvider(

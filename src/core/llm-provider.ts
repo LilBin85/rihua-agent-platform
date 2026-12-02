@@ -7,11 +7,9 @@ import {
   type AssistantMessage,
   type Model,
 } from '@earendil-works/pi-ai';
-import type { StreamFn } from '@earendil-works/pi-agent-core';
 import { openAICompletionsApi } from '@earendil-works/pi-ai/api/openai-completions.lazy';
 import { createZhipuHarnessRuntime } from './harness/model-runtime.js';
 import type {
-  AgentRuntimeBinding,
   HarnessRuntimeBinding,
   ModelTier,
   NodeName,
@@ -141,35 +139,6 @@ export function loadZhipuConfig(env: Record<string, string | undefined>): ZhipuC
   return { apiKey, baseUrl };
 }
 
-function assistantError(error: unknown, model: Model<Api>): AssistantMessage {
-  return {
-    role: 'assistant',
-    content: [],
-    api: model.api,
-    provider: model.provider,
-    model: model.id,
-    usage: {
-      input: 0,
-      output: 0,
-      cacheRead: 0,
-      cacheWrite: 0,
-      totalTokens: 0,
-      cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 },
-    },
-    stopReason: 'error',
-    errorMessage: error instanceof Error ? error.message : String(error),
-    timestamp: Date.now(),
-  };
-}
-
-export function streamError(error: unknown, model: Model<Api>): ReturnType<typeof createAssistantMessageEventStream> {
-  const stream = createAssistantMessageEventStream();
-  const message = assistantError(error, model);
-  stream.push({ type: 'error', reason: 'error', error: message });
-  stream.end(message);
-  return stream;
-}
-
 export function completionStream(
   message: AssistantMessage,
 ): ReturnType<typeof createAssistantMessageEventStream> {
@@ -232,23 +201,8 @@ export function createZhipuProvider(config: ZhipuConfig): ScoutProvider {
     return model;
   };
 
-  const streamFor = (tier: ModelTier): StreamFn => (model, context, options) => {
-    try {
-      return models.streamSimple(model, context, {
-        ...options,
-        apiKey: config.apiKey,
-        reasoning: TIER_CONFIG[tier].reasoning,
-      });
-    } catch (error) {
-      return streamError(error, model);
-    }
-  };
-
   return {
     name: ZHIPU_PROVIDER_ID,
-    agentRuntime(tier: ModelTier): AgentRuntimeBinding {
-      return { model: modelOf(tier), streamFn: streamFor(tier) };
-    },
     createHarnessRuntime(context?: {
       readonly node?: NodeName;
       readonly isBudgetWarning?: () => boolean;

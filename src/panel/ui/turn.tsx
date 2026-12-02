@@ -18,6 +18,26 @@ import {
 import { AnswerCard } from './answer-card';
 import { RuntimeTracePanel } from './runtime-trace';
 
+/** 助手头像（星形徽标）：待启动与正式气泡共用，避免两份 SVG 漂移。 */
+export function AssistantAvatar() {
+  return (
+    <div className="avatar assistant-avatar" aria-hidden="true">
+      <svg
+        width="16"
+        height="16"
+        viewBox="0 0 16 16"
+        fill="none"
+        stroke="currentColor"
+        strokeWidth="1.5"
+        strokeLinecap="round"
+        strokeLinejoin="round"
+      >
+        <path d="M8 2.2 9.4 6.6 13.8 8 9.4 9.4 8 13.8 6.6 9.4 2.2 8 6.6 6.6Z" />
+      </svg>
+    </div>
+  );
+}
+
 /** 历史 `pipeline === 'route'` 任务的本地只读兼容契约（M9 移除 core/routing-schema 后不依赖后端路由模块）。 */
 const LegacyRouteSuggestionSchema = z.object({
   label: z.string().min(1),
@@ -306,7 +326,6 @@ function SupervisorOutcomeView(props: {
   const hasDesignerArtifact = snapshot.artifacts.some(
     (item) => item.path === 'design/final-report.md' && item.exists,
   );
-  const hasDataNode = snapshot.nodes.some((node) => node.node === 'data-analyst');
   const hasDataArtifact = snapshot.artifacts.some(
     (item) => item.path === 'data/queries.json' && item.exists,
   );
@@ -341,22 +360,14 @@ function SupervisorOutcomeView(props: {
         // 未产出设计报告，继续探测问数结果
       }
 
-      if (hasDataNode) {
-        try {
-          await fetchArtifact(snapshot.taskId, 'data/queries.json');
-          if (!cancelled) setOutcome({ kind: 'answer' });
-          return;
-        } catch {
-          // 问数节点未落 queries.json（如数据源初始化失败），继续回落 final-response.md
-        }
-      } else {
-        try {
-          await fetchArtifact(snapshot.taskId, 'data/queries.json');
-          if (!cancelled) setOutcome({ kind: 'answer' });
-          return;
-        } catch {
-          // 无问数产物，回落 final-response.md
-        }
+      // 问数结果一律探同一路径：data-analyst 节点未落 queries.json（如数据源初始化失败）时也落到这里，
+      // 拿不到再回落 final-response.md。
+      try {
+        await fetchArtifact(snapshot.taskId, 'data/queries.json');
+        if (!cancelled) setOutcome({ kind: 'answer' });
+        return;
+      } catch {
+        // 无问数产物，回落 final-response.md
       }
 
       let outOfScope = false;
@@ -387,7 +398,7 @@ function SupervisorOutcomeView(props: {
     return () => {
       cancelled = true;
     };
-  }, [snapshot.taskId, snapshot.state, hasDesignerNode, hasDesignerArtifact, hasDataNode, hasDataArtifact]);
+  }, [snapshot.taskId, snapshot.state, hasDesignerNode, hasDesignerArtifact, hasDataArtifact]);
 
   const markdownBlocks = useMemo(
     () => (outcome.kind === 'markdown' ? parseMarkdown(outcome.text) : null),
@@ -556,20 +567,7 @@ export function TaskTurn(props: {
       </div>
 
       <div className="msg-row assistant">
-        <div className="avatar assistant-avatar" aria-hidden="true">
-          <svg
-            width="16"
-            height="16"
-            viewBox="0 0 16 16"
-            fill="none"
-            stroke="currentColor"
-            strokeWidth="1.5"
-            strokeLinecap="round"
-            strokeLinejoin="round"
-          >
-            <path d="M8 2.2 9.4 6.6 13.8 8 9.4 9.4 8 13.8 6.6 9.4 2.2 8 6.6 6.6Z" />
-          </svg>
-        </div>
+        <AssistantAvatar />
 
         <div className="assistant-col">
           <div className="bubble assistant-bubble">

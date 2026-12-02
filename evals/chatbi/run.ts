@@ -1,12 +1,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { DuckDBInstance, type DuckDBConnection } from '@duckdb/node-api';
-import {
-  DATA_QUERIES_FILE,
-  DataQueriesFileSchema,
-  type DataQueriesFile,
-  type PersistedQueryRecord,
-} from '../../src/agents/data-analyst/index.js';
+import type { DataQueriesFile } from '../../src/agents/data-analyst/index.js';
 import { createZhipuProvider, loadZhipuConfig } from '../../src/core/llm-provider.js';
 import type { LlmProvider } from '../../src/core/types.js';
 import { DB_PATH } from '../../src/mcp/dw/build-db.js';
@@ -16,7 +11,9 @@ import {
   runSupervisorTask,
   type SupervisorRunResult,
 } from '../../src/supervisor/index.js';
+import { loadLocalEnv } from '../env.js';
 import { assertEvalTargetsAvailable, resolveEvalIsolation } from '../isolation.js';
+import { primaryQueryOf, readQueriesFile } from '../queries.js';
 import { isTransientFailureText, runEvalAttempts } from '../runners/retry.js';
 import { isAdditiveMetric, recomputeAggregate } from './recompute.js';
 
@@ -46,20 +43,6 @@ interface QuestionOutcome {
 }
 
 const QUESTIONS_PATH = path.resolve(process.cwd(), 'evals/chatbi/questions.json');
-
-function readQueriesFile(taskDir: string): DataQueriesFile | undefined {
-  const queriesPath = path.join(taskDir, 'data', DATA_QUERIES_FILE);
-  if (!fs.existsSync(queriesPath)) return undefined;
-  return DataQueriesFileSchema.parse(JSON.parse(fs.readFileSync(queriesPath, 'utf8')) as unknown);
-}
-
-function primaryQueryOf(queriesFile: DataQueriesFile | undefined): PersistedQueryRecord | undefined {
-  if (queriesFile === undefined || queriesFile.queries.length === 0) return undefined;
-  return (
-    queriesFile.queries.find((query) => query.validation.ok) ??
-    queriesFile.queries[queriesFile.queries.length - 1]
-  );
-}
 
 function classificationOf(
   result: SupervisorRunResult,
@@ -143,8 +126,7 @@ async function main(): Promise<void> {
 }
 
 function createRealProvider(): LlmProvider {
-  const envPath = path.resolve(process.cwd(), '.env');
-  if (fs.existsSync(envPath)) process.loadEnvFile(envPath);
+  loadLocalEnv();
   return createZhipuProvider(loadZhipuConfig(process.env));
 }
 

@@ -51,7 +51,6 @@ export const QueryEffectiveFilterSchema = z.object({
   values: z.array(z.string()),
   source: z.string().min(1),
 });
-export type QueryEffectiveFilter = z.infer<typeof QueryEffectiveFilterSchema>;
 
 export const QueryEvidenceMetricSchema = z.object({
   name: z.string().min(1),
@@ -61,7 +60,6 @@ export const QueryEvidenceMetricSchema = z.object({
   unit: z.string().min(1),
   table: z.string().min(1).optional(),
 });
-export type QueryEvidenceMetric = z.infer<typeof QueryEvidenceMetricSchema>;
 
 export const QueryEvidenceSchema = z.object({
   queryId: z.string().min(1),
@@ -109,7 +107,6 @@ export const QueryValidationIssueCodeSchema = z.enum([
   'unit_mismatch',
   'growth_jump',
 ]);
-export type QueryValidationIssueCode = z.infer<typeof QueryValidationIssueCodeSchema>;
 
 export const QueryValidationIssueSchema = z.object({
   code: QueryValidationIssueCodeSchema,

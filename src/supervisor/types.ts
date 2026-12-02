@@ -1,4 +1,3 @@
-import type { ExtensionFactory } from '@earendil-works/pi-coding-agent';
 import { z } from 'zod';
 import type { DataAnalystToolset } from '../agents/data-analyst/index.js';
 import type {
@@ -18,18 +17,12 @@ import {
 } from '../core/types.js';
 import type { DwDataSource } from '../mcp/dw/data-source.js';
 import type { MemoryStore, MemoryWriteResult } from '../memory/index.js';
-import {
-  SUPERVISOR_RESULT_VERSION,
-  SUPERVISOR_STATES,
-} from './constants.js';
+import { SUPERVISOR_RESULT_VERSION } from './constants.js';
 
 /**
  * Supervisor 主控契约与运行期类型定义（R-TYP-01 / R-TYP-02）：
  * 所有持久化与工具入参类型均由 Zod Schema 作为唯一真源派生，零 any。
  */
-
-export const SupervisorStateSchema = z.enum(SUPERVISOR_STATES);
-export type SupervisorState = z.infer<typeof SupervisorStateSchema>;
 
 export const SupervisorTerminalStateSchema = z.enum(['DONE', 'CLARIFYING', 'FAILED']);
 export type SupervisorTerminalState = z.infer<typeof SupervisorTerminalStateSchema>;
@@ -119,6 +112,3 @@ export interface SupervisorRunResult {
     readonly turn: number;
   };
 }
-
-/** 供主控运行环境装配的底层扩展类型再导出（仅用 Pi 公开类型）。 */
-export type SupervisorExtensionFactory = ExtensionFactory;

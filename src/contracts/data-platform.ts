@@ -61,7 +61,6 @@ export const RoleDocSchema = z.object({
   metrics: TextList,
   scope: z.array(z.object({ dimension: Text, values: TextList })),
 });
-export type RoleDoc = z.infer<typeof RoleDocSchema>;
 
 export const SemanticDocSchema = z.object({
   synthetic: z.boolean().default(false),

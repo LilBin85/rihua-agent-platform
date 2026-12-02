@@ -99,25 +99,11 @@ export function AgentSettingsView() {
     }
   };
 
-  const removeMcp = async (name: string): Promise<boolean> => {
+  const remove = async (kind: 'mcp' | 'skill', id: string): Promise<boolean> => {
     setBusy(true);
     setError(null);
     try {
-      setSettings(await deleteManagedMcp(name));
-      return true;
-    } catch (reason: unknown) {
-      setError(reason instanceof Error ? reason.message : String(reason));
-      return false;
-    } finally {
-      setBusy(false);
-    }
-  };
-
-  const removeSkill = async (id: string): Promise<boolean> => {
-    setBusy(true);
-    setError(null);
-    try {
-      setSettings(await deleteManagedSkill(id));
+      setSettings(kind === 'mcp' ? await deleteManagedMcp(id) : await deleteManagedSkill(id));
       return true;
     } catch (reason: unknown) {
       setError(reason instanceof Error ? reason.message : String(reason));
@@ -188,7 +174,7 @@ export function AgentSettingsView() {
                       className="danger"
                       disabled={busy}
                       onClick={() =>
-                        void removeMcp(server.name).then((ok) => {
+                        void remove('mcp', server.name).then((ok) => {
                           if (ok) setPendingDelete(null);
                         })
                       }
@@ -302,7 +288,7 @@ export function AgentSettingsView() {
                       className="danger"
                       disabled={busy}
                       onClick={() =>
-                        void removeSkill(skill.id).then((ok) => {
+                        void remove('skill', skill.id).then((ok) => {
                           if (ok) setPendingDelete(null);
                         })
                       }

@@ -11,7 +11,6 @@ export const ClarificationOptionSchema = z.object({
   label: z.string().min(1),
   description: z.string().min(1),
 });
-export type ClarificationOption = z.infer<typeof ClarificationOptionSchema>;
 
 export const ClarificationSchema = z.object({
   question: z.string().min(1),

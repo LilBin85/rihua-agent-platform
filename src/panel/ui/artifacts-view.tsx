@@ -93,13 +93,11 @@ export function ArtifactsPanel(props: {
         }
         if (cancelled) return;
         const merged = [...new Set([...refs, ...extras])];
-        const initial = merged.includes('design/final-report.md')
-          ? 'design/final-report.md'
-          : merged.includes('final-report.md')
-            ? 'final-report.md'
-            : merged.includes('final-response.md')
-              ? 'final-response.md'
-              : (merged.find(isMarkdown) ?? merged[0] ?? null);
+        const initial =
+          ['design/final-report.md', 'final-report.md', 'final-response.md'].find((path) => merged.includes(path)) ??
+          merged.find(isMarkdown) ??
+          merged[0] ??
+          null;
         setFiles(merged);
         setSelected(initial);
         if (merged.length === 0) setError('这个任务还没有产物。');

@@ -46,7 +46,6 @@ export type ListReviewsArgs = z.infer<typeof ListReviewsArgsSchema>;
 export const SaveBatchArgsSchema = z.object({
   sourceIds: z.array(z.string().min(1)).min(1),
 });
-export type SaveBatchArgs = z.infer<typeof SaveBatchArgsSchema>;
 
 export interface ReviewScoutToolset {
   listReviews(input: {

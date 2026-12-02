@@ -38,6 +38,7 @@ import {
   ListReviewsArgsSchema,
   ReviewSchema,
   SaveBatchArgsSchema,
+  type ListReviewsArgs,
   type Review,
   type ReviewScoutSpecOptions,
   type ReviewScoutToolset,
@@ -259,30 +260,20 @@ function wrapMcpExtension(
 
 async function executeListReviews(
   toolset: ReviewScoutToolset,
-  args: unknown,
+  args: ListReviewsArgs,
   seen: Map<string, Review>,
   gaps: string[],
   firstReservation: AttemptReservation,
   reserveRetry: (retryNo: number) => Promise<AttemptReservation>,
   settleAttempt: (reservation: AttemptReservation, status: 'ok' | 'failed') => Promise<void>,
 ): Promise<ToolOutcome> {
-  const parsed = ListReviewsArgsSchema.safeParse(args);
-  if (!parsed.success) {
-    return {
-      text: `参数不合法：${parsed.error.message}`,
-      isError: true,
-      newSaved: 0,
-      summary: 'list_reviews 参数不合法',
-    };
-  }
-
   let page: { items: Review[]; total: number } | undefined;
   let lastError: unknown;
   for (let attempt = 0; attempt <= TOOL_RETRY_LIMIT; attempt += 1) {
     // 每次真实尝试（含超时重试）各自预扣与结算，确保账本行数与调用次数严格对齐。
     const reservation = attempt === 0 ? firstReservation : await reserveRetry(attempt);
     try {
-      page = await withTimeout(async () => await toolset.listReviews(parsed.data), TOOL_TIMEOUT_MS);
+      page = await withTimeout(async () => await toolset.listReviews(args), TOOL_TIMEOUT_MS);
     } catch (error) {
       lastError = error;
       await settleAttempt(reservation, 'failed');
@@ -320,7 +311,7 @@ async function executeListReviews(
 
   if (items.length === 0) {
     return {
-      text: `无匹配评论（category=${parsed.data.category}）。可尝试换平台或减小 offset。total=${page.total}`,
+      text: `无匹配评论（category=${args.category}）。可尝试换平台或减小 offset。total=${page.total}`,
       isError: false,
       newSaved: 0,
       summary: `list_reviews 无匹配评论（total=${page.total}）`,

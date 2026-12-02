@@ -7,7 +7,6 @@ import { MEMORY_WRITER_MAX_CANDIDATES } from './constants.js';
  */
 
 export const MemoryKindSchema = z.enum(['episode', 'insight', 'failure']);
-export type MemoryKind = z.infer<typeof MemoryKindSchema>;
 
 export const MemoryScopeSchema = z.object({
   category: z.string().min(1),
@@ -22,7 +21,6 @@ export const MemorySourceSchema = z.object({
   path: z.string().min(1),
   sourceIds: z.array(z.string().min(1)).optional(),
 });
-export type MemorySource = z.infer<typeof MemorySourceSchema>;
 
 /** 架构 §8.3 条目契约：时态失效不删除（R-MEM-03），历史条目 validTo 非空仍保留。 */
 export const MemoryEntrySchema = z.object({
@@ -51,7 +49,6 @@ export type MemoryEntry = z.infer<typeof MemoryEntrySchema>;
  * anyOf 拖累 glm 的 JSON 稳定性。
  */
 export const MemoryOpSchema = z.enum(['add', 'update', 'delete']);
-export type MemoryOp = z.infer<typeof MemoryOpSchema>;
 
 /** LLM（MemoryWriter）产出的候选：模型不自证，校验归代码（裁决 #18）。 */
 export const MemoryCandidateSchema = z.object({
@@ -68,12 +65,10 @@ export const MemoryCandidateSchema = z.object({
   sourcePath: z.string().min(1).optional(),
   sourceIds: z.array(z.string()).optional(),
 });
-export type MemoryCandidate = z.infer<typeof MemoryCandidateSchema>;
 
 export const MemoryCandidateListSchema = z.object({
   candidates: z.array(MemoryCandidateSchema).max(MEMORY_WRITER_MAX_CANDIDATES),
 });
-export type MemoryCandidateList = z.infer<typeof MemoryCandidateListSchema>;
 
 /**
  * audit.jsonl 行（R-OBS-04：不写正文/PII）。

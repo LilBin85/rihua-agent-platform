@@ -624,9 +624,7 @@ export class Ledger {
 
   private readDiskProjection(): TaskAccountingProjection {
     const ledgerLines = this.blackboard.readLedgerLines();
-    const journalEntries = fs.existsSync(this.blackboard.requestsPath)
-      ? this.blackboard.readRequestJournalEntries()
-      : [];
+    const journalEntries = this.blackboard.readRequestJournalEntries();
     return projectTaskAccounting(ledgerLines, journalEntries);
   }
 
@@ -922,9 +920,7 @@ export class Ledger {
     await withTaskLock(
       this.blackboard.taskDir,
       () => {
-        const entries = fs.existsSync(this.blackboard.requestsPath)
-          ? this.blackboard.readRequestJournalEntries()
-          : [];
+        const entries = this.blackboard.readRequestJournalEntries();
         const records = buildAttemptJournalMap(entries);
         const record = records.get(reservation.attemptId);
         if (record === undefined) {
@@ -983,9 +979,7 @@ export class Ledger {
           return existing;
         }
 
-        const entries = fs.existsSync(this.blackboard.requestsPath)
-          ? this.blackboard.readRequestJournalEntries()
-          : [];
+        const entries = this.blackboard.readRequestJournalEntries();
         const records = buildAttemptJournalMap(entries);
         const record = records.get(reservation.attemptId);
         if (record === undefined || !record.hasDispatching) {
@@ -1071,9 +1065,7 @@ export class Ledger {
     await withTaskLock(
       this.blackboard.taskDir,
       () => {
-        const entries = fs.existsSync(this.blackboard.requestsPath)
-          ? this.blackboard.readRequestJournalEntries()
-          : [];
+        const entries = this.blackboard.readRequestJournalEntries();
         const records = buildAttemptJournalMap(entries);
         const record = records.get(reservation.attemptId);
         if (record !== undefined && record.settledStatus === undefined) {

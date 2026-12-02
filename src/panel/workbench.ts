@@ -5,7 +5,6 @@ import { parse } from 'yaml';
 import { z } from 'zod';
 import { AgentSettingsFileSchema, type AgentSettingsFile } from '../contracts/agent-settings.js';
 import { DEFAULT_SETTINGS_FILE, readJsonDocument } from '../core/agent-settings.js';
-import { SESSIONS_DIR } from '../core/constants.js';
 import { acquireTaskRunLockSync, TaskLockError } from '../core/harness/task-lock.js';
 import { RESERVED_DIRS } from '../core/inspect.js';
 import { createZhipuProvider, loadZhipuConfig } from '../core/llm-provider.js';
@@ -113,7 +112,8 @@ function loadLocalEnv(): void {
   }
 }
 
-function readRuntimeAgentSettings(settingsFile: string): AgentSettingsFile {
+/** 读取设置文件：不存在/空对象给空壳，其余按契约解析（面板与 HTTP 服务共用同一份口径）。 */
+export function readAgentSettings(settingsFile: string): AgentSettingsFile {
   const raw = readJsonDocument(settingsFile);
   if (
     raw !== null &&
@@ -151,7 +151,7 @@ export function dispatchTask(
     ? createSupervisorDryRunProvider()
     : createZhipuProvider(loadZhipuConfig(process.env));
 
-  const settings = readRuntimeAgentSettings(settingsFile);
+  const settings = readAgentSettings(settingsFile);
   const customSkills = settings.skills;
   const mcp =
     !request.dryRun && settings.mcpServers.some((server) => server.enabled)
@@ -210,11 +210,6 @@ function resolveTaskDirectory(rootDir: string, taskId: string): { root: string; 
 /** 获取已通过边界校验的任务目录绝对路径。 */
 export function taskDirectoryOf(rootDir: string, taskId: string): string {
   return resolveTaskDirectory(rootDir, taskId).taskDir;
-}
-
-/** 任务内节点 transcript 目录（tasks/<taskId>/sessions，core/constants.ts 的 SESSIONS_DIR）。 */
-export function taskTranscriptsDirOf(rootDir: string, taskId: string): string {
-  return path.join(resolveTaskDirectory(rootDir, taskId).taskDir, SESSIONS_DIR);
 }
 
 /**
@@ -292,15 +287,6 @@ export function deleteTask(rootDir: string, taskId: string): void {
   assertTaskNotRunning(taskDir);
   removePathWithin(root, taskDir);
   if (fs.existsSync(taskDir)) throw new Error(`删除未生效（目录仍存在）：${taskId}`);
-}
-
-/** 只删除任务的节点 transcript 子树（tasks/<taskId>/sessions）；不存在/不是目录返回 false。 */
-export function deleteTaskTranscripts(rootDir: string, taskId: string): boolean {
-  const { root, taskDir } = resolveTaskDirectory(rootDir, taskId);
-  const target = path.join(taskDir, SESSIONS_DIR);
-  if (!fs.existsSync(target) || !fs.statSync(target).isDirectory()) return false;
-  removePathWithin(root, target);
-  return true;
 }
 
 /**

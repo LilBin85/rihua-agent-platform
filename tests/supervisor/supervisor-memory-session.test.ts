@@ -18,12 +18,8 @@ import {
   readSessionTurns,
 } from '../../src/core/session.js';
 import {
-  EventSchema,
-  TaskStateSchema,
   type LlmProvider,
   type NodeName,
-  type PlatformEvent,
-  type TaskState,
 } from '../../src/core/types.js';
 import {
   MEMORY_AUDIT_FILE,
@@ -48,6 +44,7 @@ import {
   runSupervisorTask,
 } from '../../src/supervisor/index.js';
 import { fakeClock } from '../helpers/clock.js';
+import { readEvents, readState } from '../helpers/task-files.js';
 
 function readJson<T>(filePath: string): T {
   return JSON.parse(fs.readFileSync(filePath, 'utf8')) as T;
@@ -60,14 +57,6 @@ function readJsonl<T>(filePath: string, parse: (raw: unknown) => T): T[] {
     .split('\n')
     .filter((line) => line.trim().length > 0)
     .map((line) => parse(JSON.parse(line) as unknown));
-}
-
-function readEvents(taskDir: string): PlatformEvent[] {
-  return readJsonl(path.join(taskDir, 'events.jsonl'), (raw) => EventSchema.parse(raw));
-}
-
-function readState(taskDir: string): TaskState {
-  return TaskStateSchema.parse(readJson(path.join(taskDir, 'state.json')));
 }
 
 function readAuditLines(storeDir: string): MemoryAuditLine[] {

@@ -21,7 +21,7 @@ import {
 } from '../core/session.js';
 import { TaskLockError, type TaskLockHandle } from '../core/harness/task-lock.js';
 import { ProviderNotConfiguredError } from '../core/llm-provider.js';
-import { DEFAULT_SETTINGS_FILE, readJsonDocument, writeJsonDocument } from '../core/agent-settings.js';
+import { DEFAULT_SETTINGS_FILE, writeJsonDocument } from '../core/agent-settings.js';
 import {
   AgentSettingsFileSchema,
   BUILTIN_SKILL_NAMES,
@@ -36,6 +36,7 @@ import {
   deleteConversationStore,
   deleteTask,
   dispatchTask,
+  readAgentSettings,
   readDataOverview,
   readMetricUsage,
   readSemanticDoc,
@@ -256,13 +257,7 @@ export function createPanelServer(options: PanelServerOptions = {}): http.Server
       return;
     }
 
-    const readSettings = (): AgentSettingsFile => {
-      const raw = readJsonDocument(settingsFile);
-      if (raw !== null && typeof raw === 'object' && !Array.isArray(raw) && Object.keys(raw).length === 0) {
-        return { mcpServers: [], skills: [] };
-      }
-      return AgentSettingsFileSchema.parse(raw);
-    };
+    const readSettings = (): AgentSettingsFile => readAgentSettings(settingsFile);
     const saveSettings = (settings: AgentSettingsFile): void =>
       writeJsonDocument(settingsFile, AgentSettingsFileSchema.parse(settings));
 

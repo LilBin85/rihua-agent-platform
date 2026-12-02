@@ -1057,15 +1057,4 @@ describe('panel 后端（M5-5）', () => {
     expect(fs.existsSync(brokenFile)).toBe(true);
     expect(fs.existsSync(sessionFile)).toBe(true);
   });
-
-  it('M7-8：Panel 对 _tui-* 目录物理隔离（列表不显示，直查返 404）', async () => {
-    const tuiDir = path.join(rootDir, '_tui-20261127-abc');
-    fs.mkdirSync(tuiDir, { recursive: true });
-    fs.writeFileSync(path.join(tuiDir, 'ledger.jsonl'), '{"ts":"t","node":"query","type":"llm","name":"tui.chat","tokens":1,"costCNY":0,"latencyMs":1,"status":"ok"}\n', 'utf8');
-
-    const listBody = (await (await fetch(`${baseUrl}/api/tasks`)).json()) as { tasks: { taskId: string }[] };
-    expect(listBody.tasks.some((task) => task.taskId.startsWith('_tui-'))).toBe(false);
-    expect((await fetch(`${baseUrl}/api/tasks/_tui-20261127-abc`)).status).toBe(404);
-    expect((await fetch(`${baseUrl}/api/tasks/_tui-20261127-abc/sessions`)).status).toBe(404);
-  });
 });

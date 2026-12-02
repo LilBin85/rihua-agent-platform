@@ -22,13 +22,6 @@ export const EVAL_CONFIG = z
   })
   .parse(JSON.parse(fs.readFileSync(new URL('../config.json', import.meta.url), 'utf8')));
 
-export const GOLDEN = JSON.parse(
-  fs.readFileSync(new URL('../golden/golden-insights.json', import.meta.url), 'utf8'),
-);
-export const CHECKLIST = JSON.parse(
-  fs.readFileSync(new URL('../golden/prd-checklist.json', import.meta.url), 'utf8'),
-);
-
 /** 评测档位：M9-4 起升级为 A 单 agent 基线 vs S Supervisor-Subagent（原 B/C 档已退出，见 docs/M9-plan.md）。 */
 export type TierName = 'A' | 'S';
 

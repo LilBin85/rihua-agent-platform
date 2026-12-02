@@ -52,14 +52,6 @@ export const SUPERVISOR_CLARIFICATION_JSON_FILE = 'clarification.json' as const;
 export const SUPERVISOR_CLARIFICATION_MD_FILE = 'clarification.md' as const;
 export const SUPERVISOR_RESULT_FILE = 'result.json' as const;
 
-export const SUPERVISOR_STATES = [
-  'INIT',
-  'RUNNING',
-  'CLARIFYING',
-  'DONE',
-  'FAILED',
-] as const;
-
 export const SUPERVISOR_CLARIFICATION_TITLE = '需要补充分析口径或品类';
 export const SUPERVISOR_FALLBACK_DELIVERY_TITLE = '分析任务收尾说明（降级兜底）';
 export const SUPERVISOR_FAILED_DELIVERY_TITLE = '分析任务执行失败（降级兜底）';

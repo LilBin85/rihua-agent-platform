@@ -17,6 +17,7 @@ import {
   type SupervisorRunResult,
 } from '../src/supervisor/index.js';
 import { EVAL_CONFIG } from './runners/harness.js';
+import { loadLocalEnv } from './env.js';
 import { assertEvalTargetsAvailable, resolveEvalIsolation, type EvalIsolationPaths } from './isolation.js';
 import { summarizeLedger } from './score.js';
 
@@ -117,10 +118,7 @@ async function main(): Promise<void> {
     reportFiles: [reportPath],
   });
 
-  if (!dryRun) {
-    const envPath = path.join(process.cwd(), '.env');
-    if (fs.existsSync(envPath)) process.loadEnvFile(envPath);
-  }
+  if (!dryRun) loadLocalEnv();
   const provider = dryRun
     ? createSupervisorDryRunProvider()
     : createZhipuProvider(loadZhipuConfig(process.env));

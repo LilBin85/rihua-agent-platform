@@ -27,7 +27,7 @@ function seriesClass(index: number): string {
  * 正方形画布下会被裁掉（实测："平均评分""评论数"只剩半个字）。
  */
 export function RadarChart(props: {
-  dimensions: { label: string; unit: string }[];
+  dimensions: { label: string }[];
   series: ChartSeries[];
 }) {
   const width = 380;
@@ -98,8 +98,6 @@ export function LineChart(props: {
   periods: string[];
   series: ChartSeries[];
   unit: string;
-  /** 纵轴刻度数（含 0） */
-  ticks?: number;
 }) {
   // viewBox 宽度贴近实际显示宽度，padRight 留足末尾月份标签边距，避免卡片边缘裁切。
   const layout = { width: 460, height: 250, padLeft: 66, padRight: 18, padTop: 12, padBottom: 28 };
@@ -110,8 +108,7 @@ export function LineChart(props: {
     ...props.series.flatMap((item) => item.values.filter((value) => Number.isFinite(value))),
   );
   const max = niceMax(rawMax);
-  const tickCount = props.ticks ?? 4;
-  const tickValues = Array.from({ length: tickCount + 1 }, (_, index) => (max * index) / tickCount);
+  const tickValues = Array.from({ length: 5 }, (_, index) => (max * index) / 4);
   const innerWidth = layout.width - layout.padLeft - layout.padRight;
   // 期间标签最多显示 6 个，避免 12 个月挤成一团
   const labelStride = Math.max(1, Math.ceil(props.periods.length / 6));
