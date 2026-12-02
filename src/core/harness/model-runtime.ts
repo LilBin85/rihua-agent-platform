@@ -135,6 +135,48 @@ function buildZeroCost(): Usage['cost'] {
   return { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 };
 }
 
+/** 零用量 usage：错误/中止事件流与缺失 usage 兜底的唯一来源（M7-1）。 */
+export function createZeroUsage(): Usage {
+  return {
+    input: 0,
+    output: 0,
+    cacheRead: 0,
+    cacheWrite: 0,
+    totalTokens: 0,
+    cost: buildZeroCost(),
+  };
+}
+
+/**
+ * 构造单条终态 assistant 消息的错误/中止事件流（`error` 事件 + 立即 `end`）。
+ * `reason` 同时作为事件的 `reason` 与消息的 `stopReason`，三条错误流共用。
+ */
+export function createErrorAssistantStream(
+  model: Model<Api>,
+  errorMessage: string,
+  reason: 'error' | 'aborted',
+): AssistantMessageEventStream {
+  const stream = createAssistantMessageEventStream();
+  const message: AssistantMessage = {
+    role: 'assistant',
+    content: [],
+    api: model.api,
+    provider: model.provider,
+    model: model.id,
+    usage: createZeroUsage(),
+    stopReason: reason,
+    errorMessage,
+    timestamp: Date.now(),
+  };
+
+  queueMicrotask(() => {
+    stream.push({ type: 'error', reason, error: message });
+    stream.end(message);
+  });
+
+  return stream;
+}
+
 function buildUsage(partial?: PartialUsageCounts): Usage {
   const input = partial?.input ?? DEFAULT_DETERMINISTIC_INPUT_TOKENS;
   const output = partial?.output ?? DEFAULT_DETERMINISTIC_OUTPUT_TOKENS;
@@ -207,35 +249,10 @@ export function createNonRetryableBudgetErrorStream(
   model: Model<Api>,
   reason: string,
 ): AssistantMessageEventStream {
-  const stream = createAssistantMessageEventStream();
   const normalizedReason = reason.toLowerCase().includes('out of budget')
     ? reason
     : `Request rejected (out of budget): ${reason}`;
-  const errorMessage: AssistantMessage = {
-    role: 'assistant',
-    content: [],
-    api: model.api,
-    provider: model.provider,
-    model: model.id,
-    usage: {
-      input: 0,
-      output: 0,
-      cacheRead: 0,
-      cacheWrite: 0,
-      totalTokens: 0,
-      cost: buildZeroCost(),
-    },
-    stopReason: 'error',
-    errorMessage: normalizedReason,
-    timestamp: Date.now(),
-  };
-
-  queueMicrotask(() => {
-    stream.push({ type: 'error', reason: 'error', error: errorMessage });
-    stream.end(errorMessage);
-  });
-
-  return stream;
+  return createErrorAssistantStream(model, normalizedReason, 'error');
 }
 
 const NON_RETRYABLE_LIMIT_PATTERN =
@@ -251,33 +268,8 @@ function normalizeTransientErrorMessage(text: string): string {
 }
 
 function createTransientErrorStream(model: Model<Api>, error: unknown): AssistantMessageEventStream {
-  const stream = createAssistantMessageEventStream();
   const text = error instanceof Error ? error.message : String(error);
-  const errorMessage: AssistantMessage = {
-    role: 'assistant',
-    content: [],
-    api: model.api,
-    provider: model.provider,
-    model: model.id,
-    usage: {
-      input: 0,
-      output: 0,
-      cacheRead: 0,
-      cacheWrite: 0,
-      totalTokens: 0,
-      cost: buildZeroCost(),
-    },
-    stopReason: 'error',
-    errorMessage: normalizeTransientErrorMessage(text),
-    timestamp: Date.now(),
-  };
-
-  queueMicrotask(() => {
-    stream.push({ type: 'error', reason: 'error', error: errorMessage });
-    stream.end(errorMessage);
-  });
-
-  return stream;
+  return createErrorAssistantStream(model, normalizeTransientErrorMessage(text), 'error');
 }
 
 function buildPhysicalChatModels(
@@ -313,14 +305,24 @@ function buildPhysicalChatModels(
   });
 }
 
-function attachVirtualTierModels(params: {
+/** 隔离的物理模型运行时：内存凭据、禁远端目录、创建时不刷新（M7-1）。 */
+function createIsolatedModelRuntime(): Promise<ModelRuntime> {
+  return ModelRuntime.create({
+    credentials: new InMemoryCredentialStore(),
+    modelsPath: null,
+    allowModelNetwork: false,
+    refreshOnCreate: false,
+  });
+}
+
+async function attachVirtualTierModels(params: {
   readonly modelRuntime: ModelRuntime;
   readonly physicalProviderId: string;
   readonly tierConfig: Readonly<Record<ModelTier, TierConfig>>;
   readonly isBudgetWarning?: () => boolean;
   readonly onRoute?: VirtualRouteHook;
   readonly onResolvedTier?: (tier: ModelTier) => void;
-}): HarnessRuntimeBinding {
+}): Promise<HarnessRuntimeBinding> {
   const { modelRuntime, physicalProviderId, tierConfig, isBudgetWarning, onRoute, onResolvedTier } =
     params;
 
@@ -376,6 +378,7 @@ function attachVirtualTierModels(params: {
   }
 
   // 确保虚拟模型目录快照同步刷新完毕
+  await modelRuntime.refresh({ allowNetwork: false, providers: [HARNESS_VIRTUAL_PROVIDER_ID] });
   return {
     modelRuntime,
     getModelForTier(tier: ModelTier): {
@@ -400,12 +403,7 @@ function attachVirtualTierModels(params: {
 export async function createZhipuHarnessRuntime(
   options: ZhipuHarnessRuntimeOptions,
 ): Promise<HarnessRuntimeBinding> {
-  const modelRuntime = await ModelRuntime.create({
-    credentials: new InMemoryCredentialStore(),
-    modelsPath: null,
-    allowModelNetwork: false,
-    refreshOnCreate: false,
-  });
+  const modelRuntime = await createIsolatedModelRuntime();
 
   const baseApi = openAICompletionsApi();
   const api: ProviderStreams =
@@ -445,15 +443,13 @@ export async function createZhipuHarnessRuntime(
   modelRuntime.registerNativeProvider(provider);
   await modelRuntime.refresh({ allowNetwork: false, providers: [ZHIPU_PROVIDER_ID] });
 
-  const binding = attachVirtualTierModels({
+  return attachVirtualTierModels({
     modelRuntime,
     physicalProviderId: ZHIPU_PROVIDER_ID,
     tierConfig: options.tierConfig ?? TIER_CONFIG,
     isBudgetWarning: options.isBudgetWarning,
     onRoute: options.onRoute,
   });
-  await modelRuntime.refresh({ allowNetwork: false, providers: [HARNESS_VIRTUAL_PROVIDER_ID] });
-  return binding;
 }
 
 /**
@@ -468,12 +464,7 @@ export async function createDeterministicHarnessRuntime(
   const pendingRoutedTiers: ModelTier[] = [];
   let callIndex = 0;
 
-  const modelRuntime = await ModelRuntime.create({
-    credentials: new InMemoryCredentialStore(),
-    modelsPath: null,
-    allowModelNetwork: false,
-    refreshOnCreate: false,
-  });
+  const modelRuntime = await createIsolatedModelRuntime();
 
   const inferTierFromModel = (modelId: string): ModelTier => {
     if (tierConfig.strong.modelId !== tierConfig.cheap.modelId) {
@@ -559,7 +550,7 @@ export async function createDeterministicHarnessRuntime(
   modelRuntime.registerNativeProvider(provider);
   await modelRuntime.refresh({ allowNetwork: false, providers: [providerId] });
 
-  const binding = attachVirtualTierModels({
+  return attachVirtualTierModels({
     modelRuntime,
     physicalProviderId: providerId,
     tierConfig,
@@ -569,8 +560,6 @@ export async function createDeterministicHarnessRuntime(
       pendingRoutedTiers.push(resolvedTier);
     },
   });
-  await modelRuntime.refresh({ allowNetwork: false, providers: [HARNESS_VIRTUAL_PROVIDER_ID] });
-  return binding;
 }
 
 /**

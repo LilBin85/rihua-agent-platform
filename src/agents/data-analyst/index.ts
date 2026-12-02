@@ -1,5 +1,6 @@
 import { defineTool, type ExtensionFactory } from '@earendil-works/pi-coding-agent';
 import { Type } from 'typebox';
+import { pushUniqueGap } from '../../core/diagnostics.js';
 import type {
   SubagentExecutionContext,
   SubagentSessionOutcome,
@@ -159,22 +160,14 @@ function buildDataAnalystResources(
 
   const buildQueriesFile = (extraGaps: readonly string[] = []): DataQueriesFile => {
     const mergedGaps: string[] = [];
-    const seen = new Set<string>();
-    const pushUnique = (gap: string): void => {
-      const normalized = gap.trim();
-      if (normalized.length > 0 && !seen.has(normalized)) {
-        seen.add(normalized);
-        mergedGaps.push(normalized);
-      }
-    };
-    for (const gap of runtimeGaps) pushUnique(gap);
-    for (const gap of pendingRecoverableErrors) pushUnique(gap);
+    for (const gap of runtimeGaps) pushUniqueGap(mergedGaps, gap);
+    for (const gap of pendingRecoverableErrors) pushUniqueGap(mergedGaps, gap);
     for (const record of queries) {
       if (!record.validation.ok) {
-        for (const gap of record.validation.gaps) pushUnique(gap);
+        for (const gap of record.validation.gaps) pushUniqueGap(mergedGaps, gap);
       }
     }
-    for (const gap of extraGaps) pushUnique(gap);
+    for (const gap of extraGaps) pushUniqueGap(mergedGaps, gap);
 
     return DataQueriesFileSchema.parse({
       v: 1,

@@ -102,6 +102,18 @@ function findActiveBranchStart(branchEntries: readonly SessionEntry[]): number {
   return 0;
 }
 
+/** 活跃分支起点与保留起点（两处「首个保留条目是否落在活跃分支之前」判据共用）。 */
+function resolveCompactionBounds(
+  preparation: CompactionPreparation,
+  branchEntries: readonly SessionEntry[],
+): { readonly activeStart: number; readonly firstKeptIndex: number } {
+  const activeStart = findActiveBranchStart(branchEntries);
+  const firstKeptIndex = branchEntries.findIndex(
+    (entry) => entry.id === preparation.firstKeptEntryId,
+  );
+  return { activeStart, firstKeptIndex };
+}
+
 function extractTextFromUserMessage(message: AgentMessage): string {
   if (message.role !== 'user') return '';
   if (typeof message.content === 'string') return message.content.trim();
@@ -119,10 +131,7 @@ export function findToolPairingViolation(
   preparation: CompactionPreparation,
   branchEntries: readonly SessionEntry[],
 ): string | undefined {
-  const activeStart = findActiveBranchStart(branchEntries);
-  const firstKeptIndex = branchEntries.findIndex(
-    (entry) => entry.id === preparation.firstKeptEntryId,
-  );
+  const { activeStart, firstKeptIndex } = resolveCompactionBounds(preparation, branchEntries);
   if (firstKeptIndex < activeStart) {
     return '未找到有效的 compaction 保留起点，取消压缩以防上下文损坏';
   }
@@ -173,10 +182,7 @@ export function isLatestUserInputInDiscardZone(
   preparation: CompactionPreparation,
   branchEntries: readonly SessionEntry[],
 ): boolean {
-  const activeStart = findActiveBranchStart(branchEntries);
-  const firstKeptIndex = branchEntries.findIndex(
-    (entry) => entry.id === preparation.firstKeptEntryId,
-  );
+  const { activeStart, firstKeptIndex } = resolveCompactionBounds(preparation, branchEntries);
   if (firstKeptIndex < activeStart) return true;
 
   for (let index = branchEntries.length - 1; index >= activeStart; index -= 1) {

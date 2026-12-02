@@ -1,7 +1,5 @@
 import { randomUUID } from 'node:crypto';
 import path from 'node:path';
-import type { AgentMessage } from '@earendil-works/pi-agent-core';
-import type { AssistantMessage } from '@earendil-works/pi-ai';
 import {
   DefaultResourceLoader,
   SessionManager,
@@ -34,20 +32,23 @@ import { renderClarificationMarkdown } from '../core/clarify.js';
 import {
   FIRST_ROUND,
   GLOBAL_BUDGET,
-  LLM_RETRY_DELAYS_MS,
 } from '../core/constants.js';
+import { pushUniqueGap } from '../core/diagnostics.js';
 import { createCompactionDisabledExtension } from '../core/harness/compaction.js';
 import { resolveHarnessRuntimeBinding } from '../core/harness/model-runtime.js';
 import { wrapAgentStreamWithBudget } from '../core/harness/request-budget.js';
 import {
+  assistantTextOf,
   createHarnessSettingsManager,
-  type HarnessRetrySettingsOverride,
+  createRetryBackoffBridge,
+  findLatestAssistantMessage,
 } from '../core/harness/structured-turn.js';
 import { withTaskRunLock } from '../core/harness/task-lock.js';
 import {
   attachSessionTraceRecorder,
   type PolicyBlockedInput,
 } from '../core/harness/trace-recorder.js';
+import { parseJsonl } from '../core/jsonl.js';
 import { Ledger } from '../core/ledger.js';
 import {
   beginSessionTurn,
@@ -131,35 +132,12 @@ function allPassGuards(): Guards {
   return { status: true, budget: true, schema: true, wallclock: true };
 }
 
-function pushUniqueGap(target: string[], gap: string): void {
-  const trimmed = gap.trim();
-  if (trimmed.length > 0 && !target.includes(trimmed)) {
-    target.push(trimmed);
-  }
-}
-
 function mergeUniqueGaps(...lists: readonly (readonly string[])[]): string[] {
   const merged: string[] = [];
   for (const list of lists) {
     for (const item of list) pushUniqueGap(merged, item);
   }
   return merged;
-}
-
-function findLatestAssistantMessage(messages: readonly AgentMessage[]): AssistantMessage | undefined {
-  for (let index = messages.length - 1; index >= 0; index -= 1) {
-    const message = messages[index];
-    if (message?.role === 'assistant') return message;
-  }
-  return undefined;
-}
-
-function assistantTextOf(message: AssistantMessage | undefined): string {
-  if (message === undefined) return '';
-  return message.content
-    .flatMap((block) => (block.type === 'text' ? [block.text] : []))
-    .join('')
-    .trim();
 }
 
 function buildSupervisorSystemPrompt(supervisorSkills: readonly CustomSkillInjection[]): string {
@@ -261,21 +239,8 @@ function collectReviewSourceIds(blackboard: Blackboard, gaps: string[]): Readonl
   const raw = blackboard.readFile(REVIEW_SCOUT_AGENT_ID, REVIEWS_FILE);
   if (raw === null) return new Set<string>();
 
-  const ids = new Set<string>();
-  let invalidRows = 0;
-  for (const line of raw.split('\n')) {
-    if (line.trim().length === 0) continue;
-    try {
-      const parsed = ReviewSchema.safeParse(JSON.parse(line) as unknown);
-      if (parsed.success) {
-        ids.add(parsed.data.sourceId);
-      } else {
-        invalidRows += 1;
-      }
-    } catch {
-      invalidRows += 1;
-    }
-  }
+  const { rows, invalidRows } = parseJsonl(raw, ReviewSchema);
+  const ids = new Set(rows.map((row) => row.sourceId));
   if (invalidRows > 0) {
     pushUniqueGap(gaps, `提取 raw/${REVIEWS_FILE} sourceIds 时跳过 ${invalidRows} 行不合法记录`);
   }
@@ -314,6 +279,38 @@ function finalMarkdownFileForState(
   return state === 'CLARIFYING'
     ? SUPERVISOR_CLARIFICATION_MD_FILE
     : SUPERVISOR_FINAL_RESPONSE_FILE;
+}
+
+/** 终态早退与正常结束共用同一份运行结果装配，避免 14 个字段两处手抄。 */
+function toRunResult(
+  blackboard: Blackboard,
+  taskId: string,
+  resultFile: SupervisorResultFile,
+  extras: {
+    readonly gaps: string[];
+    readonly memoryResult?: NodeOutput<MemoryWriteResult>;
+    readonly sessionTurn?: { readonly written: boolean; readonly turn: number };
+  },
+): SupervisorRunResult {
+  return {
+    taskId,
+    taskDir: blackboard.taskDir,
+    state: resultFile.state,
+    degraded: resultFile.degraded,
+    title: resultFile.title,
+    answer: resultFile.answer,
+    finalResponsePath: blackboard.pathFor(
+      SUPERVISOR_NODE_ID,
+      finalMarkdownFileForState(resultFile.state),
+    ),
+    ...(resultFile.clarification !== undefined ? { clarification: resultFile.clarification } : {}),
+    ...(resultFile.category !== undefined ? { category: resultFile.category } : {}),
+    outOfScope: resultFile.outOfScope,
+    subagents: resultFile.subagents,
+    gaps: extras.gaps,
+    ...(extras.memoryResult !== undefined ? { memoryResult: extras.memoryResult } : {}),
+    ...(extras.sessionTurn !== undefined ? { sessionTurn: extras.sessionTurn } : {}),
+  };
 }
 
 function persistMemoryResultFallback(blackboard: Blackboard, reason: string): MemoryWriteResult {
@@ -422,26 +419,10 @@ export async function runSupervisorTask(
                 draft: summarizeSupervisorTurn(blackboard, existingResult),
               })
             : undefined;
-        return {
-          taskId,
-          taskDir: blackboard.taskDir,
-          state: existingResult.state,
-          degraded: existingResult.degraded,
-          title: existingResult.title,
-          answer: existingResult.answer,
-          finalResponsePath: blackboard.pathFor(
-            SUPERVISOR_NODE_ID,
-            finalMarkdownFileForState(existingResult.state),
-          ),
-          ...(existingResult.clarification !== undefined
-            ? { clarification: existingResult.clarification }
-            : {}),
-          ...(existingResult.category !== undefined ? { category: existingResult.category } : {}),
-          outOfScope: existingResult.outOfScope,
-          subagents: existingResult.subagents,
+        return toRunResult(blackboard, taskId, existingResult, {
           gaps: existingResult.gaps,
           ...(sessionTurn !== undefined ? { sessionTurn } : {}),
-        };
+        });
       }
 
       if (state === null) {
@@ -580,7 +561,6 @@ export async function runSupervisorTask(
       let lastAssistantText = '';
       let executionErrorMessage: string | undefined;
       let unhandledSessionError: unknown;
-      let pendingClockSleepMs = 0;
       let traceUnsubscribe: (() => void) | undefined;
       let retryUnsubscribe: (() => void) | undefined;
       let abortCleanup: (() => void) | undefined;
@@ -617,13 +597,13 @@ export async function runSupervisorTask(
               .level === 'warning',
         });
 
-        const delegateBackoffToClock =
-          clock !== systemClock && options.retrySettings?.baseDelayMs === undefined;
-        const effectiveRetrySettings: HarnessRetrySettingsOverride | undefined =
-          delegateBackoffToClock
-            ? { ...options.retrySettings, baseDelayMs: 0 }
-            : options.retrySettings;
-        const settingsManager = createHarnessSettingsManager(effectiveRetrySettings, false);
+        const retryBridge = createRetryBackoffBridge({
+          clock,
+          retrySettings: options.retrySettings,
+          gapPrefix: '主控模型调用失败',
+          pushGap: (gap) => pushUniqueGap(startupGaps, gap),
+        });
+        const settingsManager = createHarnessSettingsManager(retryBridge.effectiveRetrySettings, false);
 
         const resourceLoader = new DefaultResourceLoader({
           cwd,
@@ -678,21 +658,7 @@ export async function runSupervisorTask(
 
         retryUnsubscribe = session.subscribe((event) => {
           if (event.type !== 'auto_retry_start') return;
-          if (delegateBackoffToClock) {
-            const plannedDelayMs =
-              LLM_RETRY_DELAYS_MS[event.attempt - 1] ??
-              LLM_RETRY_DELAYS_MS[0] * 2 ** Math.max(0, event.attempt - 1);
-            pendingClockSleepMs = plannedDelayMs;
-            pushUniqueGap(
-              startupGaps,
-              `主控模型调用失败（${event.errorMessage}）：${plannedDelayMs}ms 后第 ${event.attempt} 次重试`,
-            );
-            return;
-          }
-          pushUniqueGap(
-            startupGaps,
-            `主控模型调用失败（${event.errorMessage}）：${event.delayMs}ms 后第 ${event.attempt} 次重试`,
-          );
+          retryBridge.handleAutoRetryStart(event);
         });
 
         if (options.signal !== undefined) {
@@ -717,15 +683,7 @@ export async function runSupervisorTask(
           deadlineMs,
           requestedMaxOutputTokens: SUPERVISOR_MAX_OUTPUT_TOKENS,
           getRequestId: () => `${runId}-turn-${turns + 1}`,
-          beforeAttempt: delegateBackoffToClock
-            ? async () => {
-                if (pendingClockSleepMs > 0) {
-                  const delayMs = pendingClockSleepMs;
-                  pendingClockSleepMs = 0;
-                  await clock.sleep(delayMs);
-                }
-              }
-            : undefined,
+          beforeAttempt: retryBridge.beforeAttempt,
           onBudgetRejected: (error) => {
             budgetExhausted = true;
             pushUniqueGap(startupGaps, `主控模型预算耗尽（${error.dimension}）`);
@@ -951,6 +909,9 @@ export async function runSupervisorTask(
         resolvedCategory !== undefined
       ) {
         const memStartedMs = clock.now();
+        let memoryStatus: NodeStatus;
+        let memoryUsage: NodeOutput<MemoryWriteResult>['usage'];
+        let memoryReason: string;
         try {
           const effectiveStore =
             memoryStore ?? new MemoryStore(tasksDir, SUPERVISOR_PIPELINE_ID);
@@ -972,39 +933,9 @@ export async function runSupervisorTask(
               pushUniqueGap(mergedGaps, gap);
             }
           }
-          const memIso = new Date(clock.now()).toISOString();
-          const currentState = blackboard.loadState() ?? state!;
-          blackboard.saveState({
-            ...currentState,
-            updatedAt: memIso,
-            ...(mergedGaps.length > 0 ? { gaps: mergedGaps } : {}),
-            checkpoints: {
-              ...currentState.checkpoints,
-              [SUPERVISOR_MEMORY_NODE_ID]: {
-                node: SUPERVISOR_MEMORY_NODE_ID,
-                round: FIRST_ROUND,
-                status: memoryResult.status,
-                outputPath: blackboard.relativePathFor(
-                  SUPERVISOR_MEMORY_NODE_ID,
-                  MEMORY_RESULT_FILE,
-                ),
-                usage: memoryResult.usage,
-                updatedAt: memIso,
-              },
-            },
-          });
-          blackboard.appendEvent({
-            v: 1,
-            ts: memIso,
-            name: 'state.transition',
-            taskId,
-            node: SUPERVISOR_MEMORY_NODE_ID,
-            round: FIRST_ROUND,
-            from: 'DONE',
-            to: 'DONE',
-            guards: allPassGuards(),
-            reason: `长期记忆写入 ${memoryResult.status}（新增 ${memoryResult.data?.added ?? 0} / 更新 ${memoryResult.data?.updated ?? 0} / 删除 ${memoryResult.data?.deleted ?? 0} 条）`,
-          });
+          memoryStatus = memoryResult.status;
+          memoryUsage = memoryResult.usage;
+          memoryReason = `长期记忆写入 ${memoryResult.status}（新增 ${memoryResult.data?.added ?? 0} / 更新 ${memoryResult.data?.updated ?? 0} / 删除 ${memoryResult.data?.deleted ?? 0} 条）`;
         } catch (error) {
           const message = error instanceof Error ? error.message : String(error);
           const failureReason = `长期记忆写入失败（不影响任务 DONE 终态）：${message}`;
@@ -1021,40 +952,44 @@ export async function runSupervisorTask(
             usage: memUsage,
             gaps: [failureReason],
           };
-          const memIso = new Date(clock.now()).toISOString();
-          const currentState = blackboard.loadState() ?? state!;
-          blackboard.saveState({
-            ...currentState,
-            updatedAt: memIso,
-            gaps: mergedGaps,
-            checkpoints: {
-              ...currentState.checkpoints,
-              [SUPERVISOR_MEMORY_NODE_ID]: {
-                node: SUPERVISOR_MEMORY_NODE_ID,
-                round: FIRST_ROUND,
-                status: 'failed',
-                outputPath: blackboard.relativePathFor(
-                  SUPERVISOR_MEMORY_NODE_ID,
-                  MEMORY_RESULT_FILE,
-                ),
-                usage: memUsage,
-                updatedAt: memIso,
-              },
-            },
-          });
-          blackboard.appendEvent({
-            v: 1,
-            ts: memIso,
-            name: 'state.transition',
-            taskId,
-            node: SUPERVISOR_MEMORY_NODE_ID,
-            round: FIRST_ROUND,
-            from: 'DONE',
-            to: 'DONE',
-            guards: allPassGuards(),
-            reason: failureReason,
-          });
+          memoryStatus = 'failed';
+          memoryUsage = memUsage;
+          memoryReason = failureReason;
         }
+
+        const memIso = new Date(clock.now()).toISOString();
+        const currentState = blackboard.loadState() ?? state!;
+        blackboard.saveState({
+          ...currentState,
+          updatedAt: memIso,
+          ...(mergedGaps.length > 0 ? { gaps: mergedGaps } : {}),
+          checkpoints: {
+            ...currentState.checkpoints,
+            [SUPERVISOR_MEMORY_NODE_ID]: {
+              node: SUPERVISOR_MEMORY_NODE_ID,
+              round: FIRST_ROUND,
+              status: memoryStatus,
+              outputPath: blackboard.relativePathFor(
+                SUPERVISOR_MEMORY_NODE_ID,
+                MEMORY_RESULT_FILE,
+              ),
+              usage: memoryUsage,
+              updatedAt: memIso,
+            },
+          },
+        });
+        blackboard.appendEvent({
+          v: 1,
+          ts: memIso,
+          name: 'state.transition',
+          taskId,
+          node: SUPERVISOR_MEMORY_NODE_ID,
+          round: FIRST_ROUND,
+          from: 'DONE',
+          to: 'DONE',
+          guards: allPassGuards(),
+          reason: memoryReason,
+        });
         resultFile = persistExtraGapsOnDisk(blackboard, resultFile, mergedGaps, clock);
       }
 
@@ -1074,27 +1009,11 @@ export async function runSupervisorTask(
         }
       }
 
-      return {
-        taskId,
-        taskDir: blackboard.taskDir,
-        state: resultFile.state,
-        degraded: resultFile.degraded,
-        title: resultFile.title,
-        answer: resultFile.answer,
-        finalResponsePath: blackboard.pathFor(
-          SUPERVISOR_NODE_ID,
-          finalMarkdownFileForState(resultFile.state),
-        ),
-        ...(resultFile.clarification !== undefined
-          ? { clarification: resultFile.clarification }
-          : {}),
-        ...(resultFile.category !== undefined ? { category: resultFile.category } : {}),
-        outOfScope: resultFile.outOfScope,
-        subagents: resultFile.subagents,
+      return toRunResult(blackboard, taskId, resultFile, {
         gaps: [...mergedGaps],
         ...(memoryResult !== undefined ? { memoryResult } : {}),
         ...(sessionTurn !== undefined ? { sessionTurn } : {}),
-      };
+      });
     });
   } finally {
     if (resolvedSession !== undefined) {

@@ -333,6 +333,27 @@ export function attachSessionTraceRecorder(
     });
   };
 
+  const recordRequestRetry = (
+    source: 'agent' | 'summarization',
+    event: {
+      readonly attempt: number;
+      readonly maxAttempts: number;
+      readonly delayMs: number;
+      readonly errorMessage: string;
+    },
+  ): void => {
+    const cleaned = sanitizeTraceReason(event.errorMessage);
+    blackboard.appendTrace({
+      ...makeBase(),
+      kind: 'request.retry',
+      source,
+      attempt: Math.max(1, Math.floor(event.attempt)),
+      maxAttempts: Math.max(0, Math.floor(event.maxAttempts)),
+      delayMs: Math.max(0, Math.floor(event.delayMs)),
+      ...(cleaned.length > 0 ? { reason: cleaned } : {}),
+    });
+  };
+
   const handleEvent = (event: AgentSessionEvent): void => {
     switch (event.type) {
       case 'agent_start': {
@@ -452,29 +473,11 @@ export function attachSessionTraceRecorder(
         return;
       }
       case 'auto_retry_start': {
-        const cleaned = sanitizeTraceReason(event.errorMessage);
-        blackboard.appendTrace({
-          ...makeBase(),
-          kind: 'request.retry',
-          source: 'agent',
-          attempt: Math.max(1, Math.floor(event.attempt)),
-          maxAttempts: Math.max(0, Math.floor(event.maxAttempts)),
-          delayMs: Math.max(0, Math.floor(event.delayMs)),
-          ...(cleaned.length > 0 ? { reason: cleaned } : {}),
-        });
+        recordRequestRetry('agent', event);
         return;
       }
       case 'summarization_retry_scheduled': {
-        const cleaned = sanitizeTraceReason(event.errorMessage);
-        blackboard.appendTrace({
-          ...makeBase(),
-          kind: 'request.retry',
-          source: 'summarization',
-          attempt: Math.max(1, Math.floor(event.attempt)),
-          maxAttempts: Math.max(0, Math.floor(event.maxAttempts)),
-          delayMs: Math.max(0, Math.floor(event.delayMs)),
-          ...(cleaned.length > 0 ? { reason: cleaned } : {}),
-        });
+        recordRequestRetry('summarization', event);
         return;
       }
       case 'compaction_start': {

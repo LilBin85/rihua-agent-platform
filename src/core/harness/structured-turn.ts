@@ -52,7 +52,6 @@ export interface HarnessRetrySettingsOverride {
   readonly enabled?: boolean;
   readonly maxRetries?: number;
   readonly baseDelayMs?: number;
-  readonly maxAgentDelayMs?: number;
   readonly provider?: {
     readonly timeoutMs?: number;
     readonly maxRetries?: number;
@@ -73,7 +72,6 @@ export interface HarnessStructuredTurnOptions<T> {
   readonly round?: number;
   readonly runId?: string;
   readonly cwd?: string;
-  readonly scopeSize?: number;
   readonly deadlineMs?: number;
   readonly minOutputTokens?: number;
   readonly requestedMaxOutputTokens?: number;
@@ -147,9 +145,6 @@ export function createHarnessSettingsManager(
         enabled: retrySettings?.enabled ?? true,
         maxRetries: retrySettings?.maxRetries ?? LLM_RETRY_DELAYS_MS.length,
         baseDelayMs: retrySettings?.baseDelayMs ?? LLM_RETRY_DELAYS_MS[0],
-        ...(retrySettings?.maxAgentDelayMs !== undefined
-          ? { maxAgentDelayMs: retrySettings.maxAgentDelayMs }
-          : {}),
         provider: {
           ...(retrySettings?.provider?.timeoutMs !== undefined
             ? { timeoutMs: retrySettings.provider.timeoutMs }
@@ -186,7 +181,9 @@ function parseJsonObjectText(text: string): JsonParseResult {
   return tryParseJson(text.slice(start, end + 1));
 }
 
-function assistantTextOf(message: AssistantMessage): string {
+/** 提取 assistant 消息的可见文本（无消息时为空串）。 */
+export function assistantTextOf(message: AssistantMessage | undefined): string {
+  if (message === undefined) return '';
   return message.content
     .flatMap((block) => (block.type === 'text' ? [block.text] : []))
     .join('')
@@ -212,7 +209,7 @@ function validateStructuredMessage<T>(
   return { ok: true, data: validated.data };
 }
 
-function findLatestAssistantMessage(
+export function findLatestAssistantMessage(
   messages: readonly { role: string }[],
 ): AssistantMessage | undefined {
   for (let index = messages.length - 1; index >= 0; index -= 1) {
@@ -222,6 +219,64 @@ function findLatestAssistantMessage(
     }
   }
   return undefined;
+}
+
+export interface RetryBackoffBridge {
+  /** 调用方未显式指定 `baseDelayMs` 且时钟非系统时钟时，退避需要由 `clock.sleep` 推进。 */
+  readonly effectiveRetrySettings: HarnessRetrySettingsOverride | undefined;
+  /** 传给 `wrapAgentStreamWithBudget` 的重试等待（不桥接时钟时为 `undefined`）。 */
+  readonly beforeAttempt: (() => Promise<void>) | undefined;
+  /** 订阅 `auto_retry_start` 时调用：按桥接模式记录 gap 或只暂存待睡眠时长。 */
+  handleAutoRetryStart(event: {
+    readonly attempt: number;
+    readonly delayMs: number;
+    readonly errorMessage: string;
+  }): void;
+}
+
+/**
+ * Agent-level 重试退避桥（M7-1）：自定义时钟（测试假时钟）下退避必须经 `clock.sleep`，
+ * 否则真实 `setTimeout` 会让假时钟断言失效；生产路径保持 Pi 自己的退避。
+ */
+export function createRetryBackoffBridge(options: {
+  readonly clock: Clock;
+  readonly retrySettings?: HarnessRetrySettingsOverride;
+  readonly gapPrefix: string;
+  readonly pushGap: (gap: string) => void;
+}): RetryBackoffBridge {
+  const delegateBackoffToClock =
+    options.clock !== systemClock && options.retrySettings?.baseDelayMs === undefined;
+  let pendingClockSleepMs = 0;
+
+  return {
+    effectiveRetrySettings: delegateBackoffToClock
+      ? { ...options.retrySettings, baseDelayMs: 0 }
+      : options.retrySettings,
+    beforeAttempt: delegateBackoffToClock
+      ? async () => {
+          if (pendingClockSleepMs > 0) {
+            const delayMs = pendingClockSleepMs;
+            pendingClockSleepMs = 0;
+            await options.clock.sleep(delayMs);
+          }
+        }
+      : undefined,
+    handleAutoRetryStart(event): void {
+      if (delegateBackoffToClock) {
+        const plannedDelayMs =
+          LLM_RETRY_DELAYS_MS[event.attempt - 1] ??
+          LLM_RETRY_DELAYS_MS[0] * 2 ** Math.max(0, event.attempt - 1);
+        pendingClockSleepMs = plannedDelayMs;
+        options.pushGap(
+          `${options.gapPrefix}（${event.errorMessage}）：${plannedDelayMs}ms 后第 ${event.attempt} 次重试`,
+        );
+        return;
+      }
+      options.pushGap(
+        `${options.gapPrefix}（${event.errorMessage}）：${event.delayMs}ms 后第 ${event.attempt} 次重试`,
+      );
+    },
+  };
 }
 
 /**
@@ -239,7 +294,8 @@ export async function runHarnessStructuredTurn<T>(
   const usage = (): NodeOutput<T>['usage'] => ledger.usageOf(node, clock.now() - startedMs);
   const failureStatus = options.onCallOrBudgetFailure ?? 'failed';
 
-  if (ledger.hasNodeOverrun(node)) {
+  /** 节点预算闸门 trace（两处仅 reason 文案不同，字段集完全一致）。 */
+  const appendBudgetGateTrace = (reason: string): void => {
     blackboard.appendTrace({
       schemaVersion: 1,
       ts: new Date(clock.now()).toISOString(),
@@ -250,8 +306,12 @@ export async function runHarnessStructuredTurn<T>(
       kind: 'policy.blocked',
       target: 'llm',
       code: 'node_budget_gate',
-      reason: '节点已发生预算超支（overrun），拒绝发起新的模型请求',
+      reason,
     });
+  };
+
+  if (ledger.hasNodeOverrun(node)) {
+    appendBudgetGateTrace('节点已发生预算超支（overrun），拒绝发起新的模型请求');
     return {
       node,
       status: failureStatus,
@@ -265,7 +325,6 @@ export async function runHarnessStructuredTurn<T>(
     status: initialBudgetStatus,
     tier: options.tier,
     prompt: options.prompt,
-    scopeSize: options.scopeSize,
   });
 
   const degradationGaps: string[] =
@@ -293,18 +352,7 @@ export async function runHarnessStructuredTurn<T>(
   };
 
   if (ladder.finish) {
-    blackboard.appendTrace({
-      schemaVersion: 1,
-      ts: new Date(clock.now()).toISOString(),
-      taskId: blackboard.taskId,
-      node,
-      runId,
-      round,
-      kind: 'policy.blocked',
-      target: 'llm',
-      code: 'node_budget_gate',
-      reason: '节点预算已耗尽，前置拦截模型请求',
-    });
+    appendBudgetGateTrace('节点预算已耗尽，前置拦截模型请求');
     return envelope(failureStatus, undefined, [
       failureStatus === 'degraded'
         ? '预算已耗尽：本次未发起模型调用，直接以部分结果收尾'
@@ -321,14 +369,15 @@ export async function runHarnessStructuredTurn<T>(
     }));
 
   const fullSystemPrompt = buildStructuredSystemPrompt(options.system, schema);
-  const delegateBackoffToClock =
-    clock !== systemClock && options.retrySettings?.baseDelayMs === undefined;
-  const effectiveRetrySettings: HarnessRetrySettingsOverride | undefined =
-    delegateBackoffToClock
-      ? { ...options.retrySettings, baseDelayMs: 0 }
-      : options.retrySettings;
+  const retryGaps: string[] = [];
+  const retryBridge = createRetryBackoffBridge({
+    clock,
+    retrySettings: options.retrySettings,
+    gapPrefix: '模型调用失败',
+    pushGap: (gap) => retryGaps.push(gap),
+  });
   const settingsManager = createHarnessSettingsManager(
-    effectiveRetrySettings,
+    retryBridge.effectiveRetrySettings,
     options.allowProviderRetryForTest ?? false,
   );
 
@@ -368,10 +417,8 @@ export async function runHarnessStructuredTurn<T>(
     sessionManager,
   });
 
-  const retryGaps: string[] = [];
   let budgetRejection: BudgetExceededError | undefined;
   let currentRequestId = `${runId}-turn-1`;
-  let pendingClockSleepMs = 0;
 
   const trace = attachSessionTraceRecorder(session, {
     blackboard,
@@ -384,19 +431,7 @@ export async function runHarnessStructuredTurn<T>(
 
   const unsubscribe = session.subscribe((event) => {
     if (event.type === 'auto_retry_start') {
-      if (delegateBackoffToClock) {
-        const plannedDelayMs =
-          LLM_RETRY_DELAYS_MS[event.attempt - 1] ??
-          LLM_RETRY_DELAYS_MS[0] * 2 ** Math.max(0, event.attempt - 1);
-        pendingClockSleepMs = plannedDelayMs;
-        retryGaps.push(
-          `模型调用失败（${event.errorMessage}）：${plannedDelayMs}ms 后第 ${event.attempt} 次重试`,
-        );
-        return;
-      }
-      retryGaps.push(
-        `模型调用失败（${event.errorMessage}）：${event.delayMs}ms 后第 ${event.attempt} 次重试`,
-      );
+      retryBridge.handleAutoRetryStart(event);
     }
   });
 
@@ -411,15 +446,7 @@ export async function runHarnessStructuredTurn<T>(
     minOutputTokens: options.minOutputTokens,
     requestedMaxOutputTokens:
       options.requestedMaxOutputTokens ?? DEFAULT_STRUCTURED_MAX_OUTPUT_TOKENS,
-    beforeAttempt: delegateBackoffToClock
-      ? async () => {
-          if (pendingClockSleepMs > 0) {
-            const delayMs = pendingClockSleepMs;
-            pendingClockSleepMs = 0;
-            await clock.sleep(delayMs);
-          }
-        }
-      : undefined,
+    beforeAttempt: retryBridge.beforeAttempt,
     onBudgetRejected: (err) => {
       budgetRejection = err;
     },

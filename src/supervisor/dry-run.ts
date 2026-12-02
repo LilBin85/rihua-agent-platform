@@ -17,6 +17,7 @@ import {
   REVIEW_SCOUT_AGENT_ID,
   REVIEW_SCOUT_DEFAULT_PAGE_SIZE,
 } from '../agents/review-scout/constants.js';
+import { scrubPii } from '../core/diagnostics.js';
 import { createDeterministicHarnessRuntime } from '../core/harness/model-runtime.js';
 import { completionStream } from '../core/llm-provider.js';
 import {
@@ -129,12 +130,6 @@ const RESEARCH_KEYWORDS = [
 
 const DATA_TREND_KEYWORDS = ['飙升', '同比', '环比'] as const;
 
-const PII_SCRUB_PATTERNS: readonly RegExp[] = [
-  /(?<!\d)1[3-9]\d{9}(?!\d)/g,
-  /[\w.+-]+@[\w-]+\.[\w.-]+/g,
-  /(?<!\d)\d{17}[\dXx](?!\d)/g,
-];
-
 interface ParsedToolResult {
   readonly toolName: string;
   readonly text: string;
@@ -156,10 +151,6 @@ interface DataQueryIntent {
 }
 
 type SupervisorRouteIntent = 'clarify' | 'hybrid' | 'research' | 'data' | 'out_of_scope';
-
-function scrubPii(text: string): string {
-  return PII_SCRUB_PATTERNS.reduce((cleaned, pattern) => cleaned.replace(pattern, '[已脱敏]'), text);
-}
 
 function contentToText(content: unknown): string {
   if (typeof content === 'string') return content;
@@ -520,6 +511,18 @@ function hasEmptyOrOutsideCoverageSignal(results: readonly ParsedToolResult[]): 
   );
 }
 
+/** 未在问题里显式点名品类时，把会话上文继承的品类补进子代理任务文本。 */
+function scopedTaskText(
+  question: string,
+  directCategory: string | null,
+  resolvedCategory: string | null,
+  verb = '',
+): string {
+  return directCategory === null && resolvedCategory !== null
+    ? `围绕品类「${resolvedCategory}」${verb}${question}`
+    : question;
+}
+
 function buildSubagentContextSummary(results: readonly ParsedToolResult[]): string {
   return results
     .map((result) => result.text.trim())
@@ -565,10 +568,7 @@ function handleSupervisorTurn(request: {
     const ranProductDesigner = combinedText.includes(`[agent=${PRODUCT_DESIGNER_AGENT_ID}`);
 
     if (intent === 'hybrid' && ranDataAnalyst && ranReviewScout && !ranProductDesigner) {
-      const taskText =
-        directCategory === null && resolvedCategory !== null
-          ? `围绕品类「${resolvedCategory}」${question}`
-          : question;
+      const taskText = scopedTaskText(question, directCategory, resolvedCategory);
       return toolCallStream(request.model, [
         makeToolCall('sup-delegate-designer-hybrid', DELEGATE_SUBAGENT_TOOL_NAME, {
           agent: PRODUCT_DESIGNER_AGENT_ID,
@@ -579,10 +579,7 @@ function handleSupervisorTurn(request: {
     }
 
     if (intent === 'research' && ranReviewScout && !ranProductDesigner) {
-      const taskText =
-        directCategory === null && resolvedCategory !== null
-          ? `围绕品类「${resolvedCategory}」${question}`
-          : question;
+      const taskText = scopedTaskText(question, directCategory, resolvedCategory);
       return toolCallStream(request.model, [
         makeToolCall('sup-delegate-designer-research', DELEGATE_SUBAGENT_TOOL_NAME, {
           agent: PRODUCT_DESIGNER_AGENT_ID,
@@ -655,10 +652,7 @@ function handleSupervisorTurn(request: {
     Object.keys(facts).length > 0 ? `${SESSION_FACTS_MARKER}${JSON.stringify(facts)}` : undefined;
 
   if (intent === 'hybrid') {
-    const scopedTask =
-      directCategory === null && resolvedCategory !== null
-        ? `围绕品类「${resolvedCategory}」${question}`
-        : question;
+    const scopedTask = scopedTaskText(question, directCategory, resolvedCategory);
     return toolCallStream(request.model, [
       makeToolCall('sup-delegate-hybrid', DELEGATE_SUBAGENT_TOOL_NAME, {
         parallel: [
@@ -678,10 +672,12 @@ function handleSupervisorTurn(request: {
   }
 
   if (intent === 'research') {
-    const researchTask =
-      directCategory === null && resolvedCategory !== null
-        ? `围绕品类「${resolvedCategory}」执行产品调研：${question}`
-        : question;
+    const researchTask = scopedTaskText(
+      question,
+      directCategory,
+      resolvedCategory,
+      '执行产品调研：',
+    );
     return toolCallStream(request.model, [
       makeToolCall('sup-delegate-research', DELEGATE_SUBAGENT_TOOL_NAME, {
         agent: REVIEW_SCOUT_AGENT_ID,

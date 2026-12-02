@@ -1,5 +1,6 @@
 import fs from 'node:fs';
 import path from 'node:path';
+import { writeFileAtomicSync } from './atomic.js';
 
 /** Generic JSON document storage for local application configuration. */
 export const DEFAULT_SETTINGS_FILE = path.resolve(process.cwd(), '.panel-data', 'agent-settings.json');
@@ -17,7 +18,5 @@ export function readJsonDocument(filePath = DEFAULT_SETTINGS_FILE): unknown {
 export function writeJsonDocument(filePath: string, document: unknown): void {
   const file = path.resolve(filePath);
   fs.mkdirSync(path.dirname(file), { recursive: true });
-  const temporary = `${file}.tmp-${process.pid}`;
-  fs.writeFileSync(temporary, `${JSON.stringify(document, null, 2)}\n`, 'utf8');
-  fs.renameSync(temporary, file);
+  writeFileAtomicSync(file, `${JSON.stringify(document, null, 2)}\n`);
 }

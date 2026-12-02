@@ -1,5 +1,6 @@
 import { defineTool, type ExtensionFactory } from '@earendil-works/pi-coding-agent';
-import { Type } from 'typebox';
+import type { TSchema } from 'typebox';
+import { z } from 'zod';
 import {
   DATA_ANALYST_AGENT_ID,
   DATA_QUERIES_FILE,
@@ -27,6 +28,7 @@ import {
 import type { CustomSkillInjection } from '../contracts/agent-settings.js';
 import type { Blackboard, Clock } from '../core/blackboard.js';
 import { renderClarificationMarkdown } from '../core/clarify.js';
+import { pushUniqueGap } from '../core/diagnostics.js';
 import {
   createDelegateSubagentTool,
   type SubagentRunResult,
@@ -67,42 +69,38 @@ import {
 
 const SUPERVISOR_TOOL_SET = new Set<string>(SUPERVISOR_TOOL_NAMES);
 
-const CLARIFICATION_PARAMETERS = Type.Object(
-  {
-    question: Type.String({ minLength: 1, description: '向用户提出的明确澄清问题' }),
-    options: Type.Array(
-      Type.Object(
-        {
-          id: Type.String({ minLength: 1 }),
-          label: Type.String({ minLength: 1 }),
-          description: Type.String({ minLength: 1 }),
-        },
-        { additionalProperties: false },
-      ),
-      { minItems: 2, maxItems: 4, description: '2–4 个供用户确认的候选项' },
-    ),
-    reason: Type.String({ minLength: 1, description: '触发澄清的原因说明' }),
-  },
-  { additionalProperties: false },
-);
+/**
+ * Zod 是工具参数契约唯一真源（R-TYP-02）；这里只把 Zod 派生的 JSON Schema 交给 Pi（同
+ * `evals/runners/tier-a.ts` 的 `asToolParameters`），并按字段回填原描述文案（纯元数据，不改校验规则）。
+ */
+function derivedParameters(
+  schema: z.ZodType,
+  descriptions: Readonly<Record<string, string>>,
+): TSchema {
+  return z.toJSONSchema(schema, {
+    override: (ctx) => {
+      const field =
+        ctx.path.length === 2 && ctx.path[0] === 'properties' ? String(ctx.path[1]) : '';
+      const description = descriptions[field];
+      if (description !== undefined) ctx.jsonSchema.description = description;
+    },
+  }) as unknown as TSchema;
+}
 
-const DELIVER_FINAL_RESPONSE_PARAMETERS = Type.Object(
-  {
-    title: Type.String({ minLength: 1, description: '最终答复标题' }),
-    answer: Type.String({ minLength: 1, description: '面向用户的完整回答正文' }),
-    category: Type.Optional(Type.String({ minLength: 1, description: '识别或沿用的日化品类' })),
-    highlights: Type.Optional(
-      Type.Array(Type.String({ minLength: 1 }), { description: '核心要点列表' }),
-    ),
-    gaps: Type.Optional(
-      Type.Array(Type.String({ minLength: 1 }), { description: '数据缺口、权限拒绝或降级提示' }),
-    ),
-    outOfScope: Type.Optional(
-      Type.Boolean({ description: '是否为超出日化问数与调研能力范围的礼貌引导' }),
-    ),
-  },
-  { additionalProperties: false },
-);
+const CLARIFICATION_PARAMETERS = derivedParameters(RequestClarificationInputSchema, {
+  question: '向用户提出的明确澄清问题',
+  options: '2–4 个供用户确认的候选项',
+  reason: '触发澄清的原因说明',
+});
+
+const DELIVER_FINAL_RESPONSE_PARAMETERS = derivedParameters(DeliverFinalResponseInputSchema, {
+  title: '最终答复标题',
+  answer: '面向用户的完整回答正文',
+  category: '识别或沿用的日化品类',
+  highlights: '核心要点列表',
+  gaps: '数据缺口、权限拒绝或降级提示',
+  outOfScope: '是否为超出日化问数与调研能力范围的礼貌引导',
+});
 
 /** 将只读 `DwDataSource` 适配为 `data-analyst` 工具集，无损透传 `GovernanceError`。 */
 export function adaptDwDataSourceToToolset(dw: DwDataSource): DataAnalystToolset {
@@ -181,13 +179,6 @@ export interface SupervisorToolsBundle {
     readonly forceDegraded?: boolean;
   }) => SupervisorDeliveryOutcome;
   readonly cleanup: () => Promise<void>;
-}
-
-function pushUniqueGap(target: string[], gap: string): void {
-  const trimmed = gap.trim();
-  if (trimmed.length > 0 && !target.includes(trimmed)) {
-    target.push(trimmed);
-  }
 }
 
 function collectExistingArtifacts(blackboard: Blackboard): readonly {

@@ -55,8 +55,8 @@ export const PrdSchema = z.object({
 export type Prd = z.infer<typeof PrdSchema>;
 
 export const SubmitResearchReportInputSchema = z.object({
-  summary: z.string().min(1),
-  insights: z.array(InsightSchema),
+  summary: z.string().min(1).describe('全局洞察摘要（3-5 句话）'),
+  insights: z.array(InsightSchema).describe('基于上游评论提炼的洞察列表'),
   prd: PrdSchema,
 });
 export type SubmitResearchReportInput = z.infer<typeof SubmitResearchReportInputSchema>;

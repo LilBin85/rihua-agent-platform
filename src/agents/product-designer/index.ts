@@ -1,14 +1,17 @@
 import type { ExtensionFactory } from '@earendil-works/pi-coding-agent';
 import { defineTool } from '@earendil-works/pi-coding-agent';
-import { Type } from 'typebox';
+import type { TSchema } from 'typebox';
+import { z } from 'zod';
 import type { CustomSkillInjection } from '../../contracts/agent-settings.js';
 import type { Blackboard } from '../../core/blackboard.js';
+import { pushUniqueGap } from '../../core/diagnostics.js';
 import type {
   SubagentExecutionContext,
   SubagentSessionOutcome,
   SubagentSessionResources,
   SubagentSpec,
 } from '../../core/harness/subagent-runner.js';
+import { parseJsonl } from '../../core/jsonl.js';
 import { BudgetExceededError, type AttemptReservation } from '../../core/ledger.js';
 import {
   CITATION_COVERAGE_THRESHOLD,
@@ -66,60 +69,16 @@ export interface ProductDesignerSpecOptions {
   readonly customSkills?: readonly CustomSkillInjection[];
 }
 
-const SUBMIT_REPORT_PARAMETERS = Type.Object(
-  {
-    summary: Type.String({ minLength: 1, description: '全局洞察摘要（3-5 句话）' }),
-    insights: Type.Array(
-      Type.Object(
-        {
-          id: Type.String({ minLength: 1 }),
-          kind: Type.Union([
-            Type.Literal('opportunity'),
-            Type.Literal('negative_attribution'),
-            Type.Literal('priority'),
-          ]),
-          statement: Type.String({ minLength: 1 }),
-          sourceIds: Type.Array(Type.String({ minLength: 1 })),
-          priority: Type.Optional(
-            Type.Union([Type.Literal('P0'), Type.Literal('P1'), Type.Literal('P2')]),
-          ),
-        },
-        { additionalProperties: false },
-      ),
-      { description: '基于上游评论提炼的洞察列表' },
-    ),
-    prd: Type.Object(
-      {
-        title: Type.String({ minLength: 1 }),
-        background: Type.String(),
-        goals: Type.Array(Type.String()),
-        nonGoals: Type.Array(Type.String()),
-        features: Type.Array(
-          Type.Object(
-            {
-              id: Type.String({ minLength: 1 }),
-              name: Type.String({ minLength: 1 }),
-              description: Type.String({ minLength: 1 }),
-              priority: Type.Union([
-                Type.Literal('P0'),
-                Type.Literal('P1'),
-                Type.Literal('P2'),
-              ]),
-              userStory: Type.String({ minLength: 1 }),
-              acceptanceCriteria: Type.Array(Type.String({ minLength: 1 })),
-              insightIds: Type.Array(Type.String({ minLength: 1 })),
-            },
-            { additionalProperties: false },
-          ),
-        ),
-        risks: Type.Array(Type.String()),
-        metrics: Type.Array(Type.String()),
-        prototypeBrief: Type.Array(Type.String()),
-      },
-      { additionalProperties: false },
-    ),
-  },
-  { additionalProperties: false },
+/**
+ * Zod 是工具参数契约唯一真源（R-TYP-02）：这里只把 Zod 派生的 JSON Schema 交给 Pi（同 `evals/runners/tier-a.ts`
+ * 的 `asToolParameters`），避免同一份契约在 TypeBox 与 Zod 里各写一遍导致漂移。
+ */
+function asToolParameters(schema: object): TSchema {
+  return schema as unknown as TSchema;
+}
+
+const SUBMIT_REPORT_PARAMETERS = asToolParameters(
+  z.toJSONSchema(SubmitResearchReportInputSchema),
 );
 
 function safeReadBlackboardFile(
@@ -164,26 +123,12 @@ function loadUpstreamReviews(
   }
 
   const sourceIds = new Set<string>();
-  let reviewCount = 0;
-  let invalidCount = 0;
-
-  for (const line of raw.split('\n')) {
-    if (line.trim().length === 0) continue;
-    let parsedJson: unknown;
-    try {
-      parsedJson = JSON.parse(line);
-    } catch {
-      invalidCount += 1;
-      continue;
-    }
-    const row = UpstreamReviewRowSchema.safeParse(parsedJson);
-    if (!row.success) {
-      invalidCount += 1;
-      continue;
-    }
-    reviewCount += 1;
-    sourceIds.add(row.data.sourceId);
+  const { rows, invalidRows } = parseJsonl(raw, UpstreamReviewRowSchema);
+  for (const row of rows) {
+    sourceIds.add(row.sourceId);
   }
+  const reviewCount = rows.length;
+  const invalidCount = invalidRows;
 
   if (invalidCount > 0) {
     gaps.push(`raw/${UPSTREAM_REVIEWS_FILE} 有 ${invalidCount} 行损坏或不符合契约，已跳过`);
@@ -314,13 +259,7 @@ function formatReworkFeedback(
 }
 
 function pushUniqueGaps(target: string[], additions: readonly string[]): void {
-  const seen = new Set(target);
-  for (const gap of additions) {
-    if (gap.trim().length > 0 && !seen.has(gap)) {
-      seen.add(gap);
-      target.push(gap);
-    }
-  }
+  for (const gap of additions) pushUniqueGap(target, gap);
 }
 
 function buildDesignerResources(

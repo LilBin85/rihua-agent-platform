@@ -86,6 +86,8 @@ type AcquireAttempt =
   | { readonly kind: 'retry_now' }
   | { readonly kind: 'wait' };
 
+type ResolvedTaskLockOptions = ReturnType<typeof normalizeOptions>;
+
 function releaseLockFile(lockPath: string, token: string): void {
   try {
     if (!fs.existsSync(lockPath)) return;
@@ -131,14 +133,7 @@ function tryEvictDeadOwnerLock(lockPath: string, expectedToken: string, currentP
 
 function tryAcquireOnce(
   taskDir: string,
-  resolved: {
-    readonly writeGraceMs: number;
-    readonly hostname: string;
-    readonly pid: number;
-    readonly now: () => number;
-    readonly isProcessAlive: (pid: number) => ProcessLiveness;
-    readonly lockFileName: string;
-  },
+  resolved: ResolvedTaskLockOptions,
 ): AcquireAttempt {
   fs.mkdirSync(taskDir, { recursive: true });
   const lockPath = path.join(taskDir, resolved.lockFileName);
@@ -266,6 +261,27 @@ function sleepSync(ms: number): void {
   Atomics.wait(new Int32Array(buffer), 0, 0, ms);
 }
 
+/**
+ * 计算竞争等待的下一轮步长；已超时则按既有 fail-closed 语义抛 `LOCK_TIMEOUT`。
+ * 同步/异步取锁共用（M7-1 短锁）。
+ */
+function nextLockWaitStepMs(
+  resolved: ResolvedTaskLockOptions,
+  taskDir: string,
+  startedAt: number,
+  waitedMs: number,
+): number {
+  const elapsedByClock = Math.max(0, resolved.now() - startedAt);
+  const elapsed = Math.max(elapsedByClock, waitedMs);
+  if (elapsed >= resolved.timeoutMs) {
+    throw new TaskLockError(
+      'LOCK_TIMEOUT',
+      `获取任务锁超时（>${resolved.timeoutMs}ms）：${path.join(taskDir, resolved.lockFileName)}`,
+    );
+  }
+  return Math.min(resolved.retryMs, resolved.timeoutMs - elapsed);
+}
+
 /** 同步获取任务排他短锁；竞争等待超 `timeoutMs` 抛 `TaskLockError('LOCK_TIMEOUT')`。 */
 export function acquireTaskLockSync(taskDir: string, options: TaskLockOptions = {}): TaskLockHandle {
   const resolved = normalizeOptions(options);
@@ -277,15 +293,7 @@ export function acquireTaskLockSync(taskDir: string, options: TaskLockOptions = 
     if (attempt.kind === 'acquired') return attempt.handle;
     if (attempt.kind === 'retry_now') continue;
 
-    const elapsedByClock = Math.max(0, resolved.now() - startedAt);
-    const elapsed = Math.max(elapsedByClock, waitedMs);
-    if (elapsed >= resolved.timeoutMs) {
-      throw new TaskLockError(
-        'LOCK_TIMEOUT',
-        `获取任务锁超时（>${resolved.timeoutMs}ms）：${path.join(taskDir, resolved.lockFileName)}`,
-      );
-    }
-    const stepMs = Math.min(resolved.retryMs, resolved.timeoutMs - elapsed);
+    const stepMs = nextLockWaitStepMs(resolved, taskDir, startedAt, waitedMs);
     sleepSync(stepMs);
     waitedMs += stepMs;
   }
@@ -323,15 +331,7 @@ export async function acquireTaskLock(
     if (attempt.kind === 'acquired') return attempt.handle;
     if (attempt.kind === 'retry_now') continue;
 
-    const elapsedByClock = Math.max(0, resolved.now() - startedAt);
-    const elapsed = Math.max(elapsedByClock, waitedMs);
-    if (elapsed >= resolved.timeoutMs) {
-      throw new TaskLockError(
-        'LOCK_TIMEOUT',
-        `获取任务锁超时（>${resolved.timeoutMs}ms）：${path.join(taskDir, resolved.lockFileName)}`,
-      );
-    }
-    const stepMs = Math.min(resolved.retryMs, resolved.timeoutMs - elapsed);
+    const stepMs = nextLockWaitStepMs(resolved, taskDir, startedAt, waitedMs);
     await sleepFn(stepMs);
     waitedMs += stepMs;
   }

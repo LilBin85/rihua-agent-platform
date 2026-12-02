@@ -20,7 +20,11 @@ import {
 } from '../ledger.js';
 import { calculateCnyCost, estimateMaxCnyCost } from '../llm-provider.js';
 import type { NodeName } from '../types.js';
-import { createNonRetryableBudgetErrorStream } from './model-runtime.js';
+import {
+  createErrorAssistantStream,
+  createNonRetryableBudgetErrorStream,
+  createZeroUsage,
+} from './model-runtime.js';
 
 /**
  * 唯一 Provider-Dispatch 请求预算包装器（M7-1 §8.3）：
@@ -54,7 +58,6 @@ export interface WrapAgentStreamBudgetDeps {
   readonly round?: number;
   readonly parentRunId?: string;
   readonly parentToolCallId?: string;
-  readonly operationName?: string;
   readonly getRequestId?: () => string;
   readonly deadlineMs?: number;
   readonly minOutputTokens?: number;
@@ -101,35 +104,8 @@ export function estimateTranscriptInputTokens(context: TranscriptContext): numbe
   return Math.max(1, sum);
 }
 
-function createZeroUsage(): Usage {
-  return {
-    input: 0,
-    output: 0,
-    cacheRead: 0,
-    cacheWrite: 0,
-    totalTokens: 0,
-    cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 },
-  };
-}
-
 function createAbortedStream(model: Model<Api>, messageText: string): AssistantMessageEventStream {
-  const stream = createAssistantMessageEventStream();
-  const abortedMessage: AssistantMessage = {
-    role: 'assistant',
-    content: [],
-    api: model.api,
-    provider: model.provider,
-    model: model.id,
-    usage: createZeroUsage(),
-    stopReason: 'aborted',
-    errorMessage: messageText,
-    timestamp: Date.now(),
-  };
-  queueMicrotask(() => {
-    stream.push({ type: 'error', reason: 'aborted', error: abortedMessage });
-    stream.end(abortedMessage);
-  });
-  return stream;
+  return createErrorAssistantStream(model, messageText, 'aborted');
 }
 
 function isFiniteNonNegative(value: unknown): value is number {
@@ -307,6 +283,38 @@ export function wrapAgentStreamWithBudget(
     let settlementStarted = false;
     let settledPromise: Promise<void> | undefined;
 
+    /** 结算后的 trace + attempt 记录载荷（两分支仅 status/usageEstimated 取值不同）。 */
+    const emitSettled = (params: {
+      readonly traceStatus: 'ok' | 'failed' | 'aborted';
+      readonly attemptStatus: 'settled_ok' | 'settled_failed';
+      readonly usageEstimated: boolean;
+      readonly overrun: boolean;
+    }): void => {
+      deps.ledger.blackboard.appendTrace({
+        ...traceBase(),
+        kind: 'request.end',
+        requestId,
+        attemptId,
+        modelId: model.id,
+        status: params.traceStatus,
+        durationMs: Math.max(0, deps.clock.now() - dispatchedAtMs),
+        usageEstimated: params.usageEstimated,
+        ...(params.overrun ? { overrun: true } : {}),
+      });
+      deps.onAttemptComplete?.({
+        attemptId,
+        requestId,
+        modelId: model.id,
+        estimatedInputTokens,
+        maxOutputTokens: reservation.maxOutputTokens,
+        budgetTokens: reservation.budgetTokens,
+        estimatedCostCNY: reservation.estimatedCostCNY,
+        status: params.attemptStatus,
+        usageEstimated: params.usageEstimated,
+        overrun: params.overrun,
+      });
+    };
+
     const settleOnce = (
       terminalKind: 'done' | 'error',
       finalMessage: AssistantMessage | undefined,
@@ -325,7 +333,7 @@ export function wrapAgentStreamWithBudget(
           const costCNY = calculateCnyCost(model.id, usage);
           const line = await deps.ledger.settleAttempt(reservation, {
             status: 'ok',
-            name: deps.operationName ?? `${deps.node}.complete`,
+            name: `${deps.node}.complete`,
             actualUsage: {
               tokens: Math.floor(usage.totalTokens),
               costCNY,
@@ -339,26 +347,9 @@ export function wrapAgentStreamWithBudget(
                 ? () => deps.afterLedgerAppend!(reservation)
                 : undefined,
           });
-          deps.ledger.blackboard.appendTrace({
-            ...traceBase(),
-            kind: 'request.end',
-            requestId,
-            attemptId,
-            modelId: model.id,
-            status: 'ok',
-            durationMs: Math.max(0, deps.clock.now() - dispatchedAtMs),
-            usageEstimated: false,
-            ...(line.overrun === true ? { overrun: true } : {}),
-          });
-          deps.onAttemptComplete?.({
-            attemptId,
-            requestId,
-            modelId: model.id,
-            estimatedInputTokens,
-            maxOutputTokens: reservation.maxOutputTokens,
-            budgetTokens: reservation.budgetTokens,
-            estimatedCostCNY: reservation.estimatedCostCNY,
-            status: 'settled_ok',
+          emitSettled({
+            traceStatus: 'ok',
+            attemptStatus: 'settled_ok',
             usageEstimated: false,
             overrun: line.overrun === true,
           });
@@ -369,7 +360,7 @@ export function wrapAgentStreamWithBudget(
         const ledgerStatus: 'ok' | 'failed' = isCleanDone ? 'ok' : 'failed';
         const line = await deps.ledger.settleAttempt(reservation, {
           status: ledgerStatus,
-          name: deps.operationName ?? `${deps.node}.complete`,
+          name: `${deps.node}.complete`,
           tokens: partial.tokens,
           costCNY: partial.costCNY,
           ...(partial.inputTokens !== undefined ? { inputTokens: partial.inputTokens } : {}),
@@ -383,26 +374,9 @@ export function wrapAgentStreamWithBudget(
         });
         const traceStatus: 'ok' | 'failed' | 'aborted' =
           finalMessage?.stopReason === 'aborted' ? 'aborted' : ledgerStatus;
-        deps.ledger.blackboard.appendTrace({
-          ...traceBase(),
-          kind: 'request.end',
-          requestId,
-          attemptId,
-          modelId: model.id,
-          status: traceStatus,
-          durationMs: Math.max(0, deps.clock.now() - dispatchedAtMs),
-          usageEstimated: true,
-          ...(line.overrun === true ? { overrun: true } : {}),
-        });
-        deps.onAttemptComplete?.({
-          attemptId,
-          requestId,
-          modelId: model.id,
-          estimatedInputTokens,
-          maxOutputTokens: reservation.maxOutputTokens,
-          budgetTokens: reservation.budgetTokens,
-          estimatedCostCNY: reservation.estimatedCostCNY,
-          status: ledgerStatus === 'ok' ? 'settled_ok' : 'settled_failed',
+        emitSettled({
+          traceStatus,
+          attemptStatus: ledgerStatus === 'ok' ? 'settled_ok' : 'settled_failed',
           usageEstimated: true,
           overrun: line.overrun === true,
         });

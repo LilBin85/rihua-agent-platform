@@ -1,6 +1,5 @@
 import { randomUUID } from 'node:crypto';
-import type { AgentMessage, AgentToolResult } from '@earendil-works/pi-agent-core';
-import type { AssistantMessage } from '@earendil-works/pi-ai';
+import type { AgentToolResult } from '@earendil-works/pi-agent-core';
 import {
   DefaultResourceLoader,
   SessionManager,
@@ -14,7 +13,6 @@ import { systemClock, type Blackboard, type Clock } from '../blackboard.js';
 import { evaluateBudget } from '../budget-guard.js';
 import {
   FIRST_ROUND,
-  LLM_RETRY_DELAYS_MS,
   SUBAGENT_DEFAULT_MAX_OUTPUT_TOKENS,
   SUBAGENT_MAX_DEPTH,
   SUBAGENT_MAX_PARALLEL,
@@ -32,7 +30,10 @@ import {
 import { resolveHarnessRuntimeBinding } from './model-runtime.js';
 import { wrapAgentStreamWithBudget } from './request-budget.js';
 import {
+  assistantTextOf,
   createHarnessSettingsManager,
+  createRetryBackoffBridge,
+  findLatestAssistantMessage,
   type HarnessRetrySettingsOverride,
 } from './structured-turn.js';
 import {
@@ -197,22 +198,6 @@ const DELEGATE_PARAMETERS = Type.Object(
   { additionalProperties: false },
 );
 
-function findLatestAssistantMessage(messages: readonly AgentMessage[]): AssistantMessage | undefined {
-  for (let index = messages.length - 1; index >= 0; index -= 1) {
-    const message = messages[index];
-    if (message?.role === 'assistant') return message;
-  }
-  return undefined;
-}
-
-function assistantTextOf(message: AssistantMessage | undefined): string {
-  if (message === undefined) return '';
-  return message.content
-    .flatMap((block) => (block.type === 'text' ? [block.text] : []))
-    .join('')
-    .trim();
-}
-
 function buildSubagentPrompt(task: string, context: string | undefined): string {
   if (context === undefined || context.trim().length === 0) return task;
   return `任务：\n${task}\n\n已知上下文：\n${context}`;
@@ -325,7 +310,6 @@ export async function runSubagent(
   let turns = 0;
   let budgetExhausted = false;
   let executionErrorMessage: string | undefined;
-  let pendingClockSleepMs = 0;
   let traceUnsubscribe: (() => void) | undefined;
   let retryUnsubscribe: (() => void) | undefined;
   let abortCleanup: (() => void) | undefined;
@@ -338,16 +322,16 @@ export async function runSubagent(
         evaluateBudget(ledger.usedOf(spec.id), ledger.limitOf(spec.id)).level === 'warning',
     });
 
-    const delegateBackoffToClock =
-      clock !== systemClock && spec.retrySettings?.baseDelayMs === undefined;
-    const effectiveRetrySettings: HarnessRetrySettingsOverride | undefined =
-      delegateBackoffToClock
-        ? { ...spec.retrySettings, baseDelayMs: 0 }
-        : spec.retrySettings;
+    const retryBridge = createRetryBackoffBridge({
+      clock,
+      retrySettings: spec.retrySettings,
+      gapPrefix: '子代理模型调用失败',
+      pushGap: (gap) => gaps.push(gap),
+    });
     const compactionSettings =
       spec.compaction !== undefined ? resolveCompactionSettings(spec.compaction) : undefined;
     const settingsManager = createHarnessSettingsManager(
-      effectiveRetrySettings,
+      retryBridge.effectiveRetrySettings,
       false,
       compactionSettings,
     );
@@ -420,19 +404,7 @@ export async function runSubagent(
 
     retryUnsubscribe = session.subscribe((event) => {
       if (event.type !== 'auto_retry_start') return;
-      if (delegateBackoffToClock) {
-        const plannedDelayMs =
-          LLM_RETRY_DELAYS_MS[event.attempt - 1] ??
-          LLM_RETRY_DELAYS_MS[0] * 2 ** Math.max(0, event.attempt - 1);
-        pendingClockSleepMs = plannedDelayMs;
-        gaps.push(
-          `子代理模型调用失败（${event.errorMessage}）：${plannedDelayMs}ms 后第 ${event.attempt} 次重试`,
-        );
-        return;
-      }
-      gaps.push(
-        `子代理模型调用失败（${event.errorMessage}）：${event.delayMs}ms 后第 ${event.attempt} 次重试`,
-      );
+      retryBridge.handleAutoRetryStart(event);
     });
 
     if (options.signal !== undefined) {
@@ -467,15 +439,7 @@ export async function runSubagent(
       deadlineMs,
       requestedMaxOutputTokens: spec.maxOutputTokens ?? SUBAGENT_DEFAULT_MAX_OUTPUT_TOKENS,
       getRequestId: () => `${subRunId}-turn-${turns + 1}`,
-      beforeAttempt: delegateBackoffToClock
-        ? async () => {
-            if (pendingClockSleepMs > 0) {
-              const delayMs = pendingClockSleepMs;
-              pendingClockSleepMs = 0;
-              await clock.sleep(delayMs);
-            }
-          }
-        : undefined,
+      beforeAttempt: retryBridge.beforeAttempt,
       onBudgetRejected: (error) => {
         budgetExhausted = true;
         gaps.push(`子代理模型预算耗尽（${error.dimension}）`);

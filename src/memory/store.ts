@@ -1,6 +1,7 @@
 import { createHash } from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
+import { writeFileAtomicSync } from '../core/atomic.js';
 import {
   MEMORY_AUDIT_FILE,
   MEMORY_DIR,
@@ -78,10 +79,8 @@ export class MemoryStore {
 
   /** 原子写（临时文件 + rename，架构 §8.3 写入路径第 5 步）。 */
   saveEntries(entries: readonly MemoryEntry[]): void {
-    const tmp = `${this.entriesPath}.tmp`;
     const body = entries.map((entry) => JSON.stringify(entry)).join('\n');
-    fs.writeFileSync(tmp, entries.length > 0 ? `${body}\n` : '', 'utf8');
-    fs.renameSync(tmp, this.entriesPath);
+    writeFileAtomicSync(this.entriesPath, entries.length > 0 ? `${body}\n` : '');
   }
 
   appendAudit(line: Omit<MemoryAuditLine, 'v'>): void {

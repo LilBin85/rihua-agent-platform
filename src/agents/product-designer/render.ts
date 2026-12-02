@@ -446,34 +446,19 @@ export function buildDeliverablesTable(
   reviewScoutId: string | null,
   dataAnalystId: string | null,
 ): DeliverableRow[] {
-  const rows: DeliverableRow[] = [
-    {
-      label: '洞察报告',
-      relativePath: resolvePath(designAgentId, INSIGHTS_FILE) ?? `design/${INSIGHTS_FILE}`,
-      exists: true,
-    },
-    {
-      label: 'PRD 文档',
-      relativePath: resolvePath(designAgentId, PRD_FILE) ?? `design/${PRD_FILE}`,
-      exists: true,
-    },
-    {
-      label: '需求清单',
-      relativePath: resolvePath(designAgentId, FEATURES_FILE) ?? `design/${FEATURES_FILE}`,
-      exists: true,
-    },
-    {
-      label: '原型说明',
-      relativePath:
-        resolvePath(designAgentId, PROTOTYPE_BRIEF_FILE) ?? `design/${PROTOTYPE_BRIEF_FILE}`,
-      exists: true,
-    },
-    {
-      label: '最终报告',
-      relativePath: resolvePath(designAgentId, FINAL_REPORT_FILE) ?? `design/${FINAL_REPORT_FILE}`,
-      exists: true,
-    },
-  ];
+  const rows: DeliverableRow[] = (
+    [
+      ['洞察报告', INSIGHTS_FILE],
+      ['PRD 文档', PRD_FILE],
+      ['需求清单', FEATURES_FILE],
+      ['原型说明', PROTOTYPE_BRIEF_FILE],
+      ['最终报告', FINAL_REPORT_FILE],
+    ] as const
+  ).map(([label, file]) => ({
+    label,
+    relativePath: resolvePath(designAgentId, file) ?? `design/${file}`,
+    exists: true,
+  }));
   if (reviewScoutId !== null) {
     const rawPath = resolvePath(reviewScoutId, UPSTREAM_REVIEWS_FILE);
     if (rawPath !== null) {

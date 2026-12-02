@@ -7,13 +7,16 @@ import {
   type ExtensionHandler,
   type SessionShutdownEvent,
 } from '@earendil-works/pi-coding-agent';
-import { Type } from 'typebox';
+import { Type, type TSchema } from 'typebox';
+import { z } from 'zod';
 import {
   LLM_RETRY_DELAYS_MS,
   TOOL_RETRY_LIMIT,
   TOOL_TIMEOUT_MS,
 } from '../../core/constants.js';
+import { scrubPii } from '../../core/diagnostics.js';
 import type { SubagentExecutionContext, SubagentSpec, SubagentTool } from '../../core/harness/subagent-runner.js';
+import { parseJsonl } from '../../core/jsonl.js';
 import { BudgetExceededError, type AttemptReservation } from '../../core/ledger.js';
 import { TimeoutError, withTimeout } from '../../core/retry.js';
 import { clusterReviews, renderCompactClusterSummary } from './cluster.js';
@@ -48,12 +51,6 @@ export * from './constants.js';
 export * from './types.js';
 export { clusterReviews, renderCompactClusterSummary } from './cluster.js';
 
-const PII_PATTERNS: readonly RegExp[] = [
-  /(?<!\d)1[3-9]\d{9}(?!\d)/g,
-  /[\w.+-]+@[\w-]+\.[\w.-]+/g,
-  /(?<!\d)\d{17}[\dXx](?!\d)/g,
-];
-
 interface ToolOutcome {
   readonly text: string;
   readonly isError: boolean;
@@ -62,10 +59,6 @@ interface ToolOutcome {
 }
 
 type ShutdownHandler = ExtensionHandler<SessionShutdownEvent>;
-
-function scrubPii(text: string): string {
-  return PII_PATTERNS.reduce((cleaned, pattern) => cleaned.replace(pattern, '[已脱敏]'), text);
-}
 
 function scrubReview(review: Review): Review {
   return { ...review, text: scrubPii(review.text) };
@@ -88,6 +81,28 @@ function buildSystemPrompt(withMcp: boolean, targetReviewCount: number): string 
   ].join('\n');
 }
 
+/**
+ * Zod 是工具参数契约唯一真源（R-TYP-02）；这里只把 Zod 派生的 JSON Schema 交给 Pi（同
+ * `evals/runners/tier-a.ts` 的 `asToolParameters`），并按字段回填原描述文案（纯元数据，不改校验规则）。
+ */
+function derivedParameters(
+  schema: z.ZodType,
+  descriptions: Readonly<Record<string, string>>,
+): TSchema {
+  return z.toJSONSchema(schema, {
+    override: (ctx) => {
+      const field =
+        ctx.path.length === 2 && ctx.path[0] === 'properties' ? String(ctx.path[1]) : '';
+      const description = descriptions[field];
+      if (description !== undefined) ctx.jsonSchema.description = description;
+    },
+  }) as unknown as TSchema;
+}
+
+const SAVE_BATCH_PARAMETERS = derivedParameters(SaveBatchArgsSchema, {
+  sourceIds: '评论 sourceId 列表',
+});
+
 function createScoutTools(
   execute: (
     name: string,
@@ -101,6 +116,9 @@ function createScoutTools(
       name: 'list_reviews',
       label: 'list_reviews',
       description: '按品类（可选平台）分页读取评论数据集，只读。返回 items 与 total；每条含 sourceId。',
+      // list_reviews 暂留 TypeBox：`ListReviewsArgsSchema` 的 `limit`/`offset` 带 `.default()`，
+      // 由它派生的 JSON Schema 会把两者升级为 required（output 模式）或丢掉 `additionalProperties:false`（input 模式），
+      // 与现有契约不等价，按「以原 TypeBox 行为为准」保留。
       parameters: Type.Object(
         {
           category: Type.String({ minLength: 1, description: '品类' }),
@@ -130,15 +148,7 @@ function createScoutTools(
       name: 'save_batch',
       label: 'save_batch',
       description: '按 sourceId 去重并保存本批新增评论到 raw/reviews.jsonl。',
-      parameters: Type.Object(
-        {
-          sourceIds: Type.Array(Type.String({ minLength: 1 }), {
-            minItems: 1,
-            description: '评论 sourceId 列表',
-          }),
-        },
-        { additionalProperties: false },
-      ),
+      parameters: SAVE_BATCH_PARAMETERS,
       execute: async (id, args, signal) => {
         const result = await execute('save_batch', id, args, signal);
         return {
@@ -160,22 +170,9 @@ function loadPersistedReviews(
   const raw = ctx.blackboard.readFile(REVIEW_SCOUT_AGENT_ID, REVIEWS_FILE);
   if (raw === null) return { seen, collected };
 
-  let invalidRows = 0;
-  for (const line of raw.split('\n')) {
-    if (line.trim().length === 0) continue;
-    let parsedJson: unknown;
-    try {
-      parsedJson = JSON.parse(line) as unknown;
-    } catch {
-      invalidRows += 1;
-      continue;
-    }
-    const parsed = ReviewSchema.safeParse(parsedJson);
-    if (!parsed.success) {
-      invalidRows += 1;
-      continue;
-    }
-    const review = scrubReview(parsed.data);
+  const { rows, invalidRows } = parseJsonl(raw, ReviewSchema);
+  for (const parsed of rows) {
+    const review = scrubReview(parsed);
     collected.set(review.sourceId, review);
     seen.set(review.sourceId, review);
   }
