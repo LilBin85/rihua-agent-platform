@@ -95,6 +95,8 @@ pnpm eval:real-smoke -- --dry-run
 - [M7 门禁报告](docs/M7-gate-report.md)：Pi SDK 生态迁移（M7-0…M7-11）签字状态与全量回归。
 - [M7 真实模型跑批报告](docs/M7-real-model-eval-report.md)：A/C 档与 ChatBI 50 题真实模型结果与成本。
 - [M8 记忆重构交付](docs/MEM-refactor-delivery.md)：写时合并、残差召回与删除 `priorFindings`。
+- [代码精简交付记录](docs/code-slim-delivery.md)：等价精简 -1411 行（用例 419→394），门禁与 dry-run 评测复现 M9 基线（2026-12-02）。
+- [设置文件契约层交付](docs/panel-settings-contract-delivery.md)：`agent-settings.json` 字段形状单一真源与面板侧契约派生。
 - [真实模型 PRD 样例](docs/examples/prd-real-glm53flash-20261123.md)：基于模拟评论与模拟数仓产出的非降级 PRD。
 
 ### 评测口径与限制
