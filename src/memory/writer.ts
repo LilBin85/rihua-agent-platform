@@ -1,10 +1,8 @@
-import { z } from 'zod';
 import type { Blackboard, Clock } from '../core/blackboard.js';
 import { truncateContext } from '../core/budget-guard.js';
-import { FIRST_ROUND } from '../core/constants.js';
 import { TOKEN_INFLATION, estimateTokens } from '../core/context-budget.js';
+import { runHarnessStructuredTurn } from '../core/harness/structured-turn.js';
 import type { Ledger } from '../core/ledger.js';
-import { runLlmNode } from '../core/llm-node.js';
 import type { LlmProvider, ModelTier, NodeOutput } from '../core/types.js';
 import {
   MEMORY_RESULT_FILE,
@@ -16,7 +14,6 @@ import { listConsolidationCandidates } from './recall.js';
 import { memoryIdOf, type MemoryStore } from './store.js';
 import {
   MemoryCandidateListSchema,
-  MemoryScopeSchema,
   MemoryWriteResultSchema,
   type MemoryEntry,
   type MemoryScope,
@@ -38,16 +35,6 @@ import { findPii, validateCandidates, type CandidateFields } from './validate.js
 
 const WRITER_TIER: ModelTier = 'cheap';
 
-const PLAN_ARTIFACT_FILE = 'plan.json';
-const REVIEWS_ARTIFACT_FILE = 'reviews.jsonl';
-const FINAL_REPORT_ARTIFACT_FILE = 'final-report.md';
-
-/** 本地窄 schema：只解析旧 plan.json 所需的 topic 与 scope，避免耦合 pipelines/rihua/types.ts。 */
-const PlanScopeAndTopicSchema = z.object({
-  topic: z.string().min(1),
-  scope: MemoryScopeSchema,
-});
-
 const WRITER_SYSTEM_PROMPT = [
   '你是产品调研流水线的记忆写入器（MemoryWriter）。',
   `职责：从「本次任务产物摘录」中提炼不超过 ${MEMORY_WRITER_MAX_CANDIDATES} 条可复用结论（insight）、任务摘要（episode）或失败教训（failure），并决定每条与已有记忆的关系。`,
@@ -65,63 +52,6 @@ const WRITER_SYSTEM_PROMPT = [
   '8. 禁止写入任何手机号、邮箱、身份证号等个人信息。',
 ].join('\n');
 
-/** 可作为来源的旧流水线任务产物（相对路径 → 读取入口）。 */
-const SOURCE_ARTIFACTS: { node: 'analyst' | 'designer' | 'critic' | 'finalize'; file: string; roundVaries?: boolean }[] = [
-  { node: 'analyst', file: 'insights.md' },
-  // features.json 每轮覆盖写、不带轮次后缀：按自身文件名取，不能拼成 prd-r{n}.md
-  { node: 'designer', file: 'features.json' },
-  { node: 'designer', file: 'prd.md', roundVaries: true },
-  { node: 'critic', file: 'review.md', roundVaries: true },
-  { node: 'finalize', file: FINAL_REPORT_ARTIFACT_FILE },
-];
-
-/** 带轮次产物文件名逻辑（内联兼容旧 rihua 布局，不依赖 pipelines/rihua/constants.ts）。 */
-function artifactFileForRound(
-  artifact: { readonly node: 'analyst' | 'designer' | 'critic' | 'finalize'; readonly file: string; readonly roundVaries?: boolean },
-  round: number,
-): string {
-  if (artifact.roundVaries !== true) return artifact.file;
-  if (artifact.node === 'designer') return round > FIRST_ROUND ? `prd-r${round}.md` : artifact.file;
-  if (artifact.node === 'critic') return `review-r${round}.md`;
-  return artifact.file;
-}
-
-function isUndeclaredWriteDirError(error: unknown): boolean {
-  return error instanceof Error && error.message.includes('未在流水线布局中声明写区');
-}
-
-function readOptionalBlackboardFile(blackboard: Blackboard, node: string, file: string): string | null {
-  try {
-    return blackboard.readFile(node, file);
-  } catch (error) {
-    if (isUndeclaredWriteDirError(error)) return null;
-    throw error;
-  }
-}
-
-function readOptionalBlackboardJson(blackboard: Blackboard, node: string, file: string): unknown {
-  try {
-    return blackboard.readJsonOf(node, file);
-  } catch (error) {
-    if (isUndeclaredWriteDirError(error)) return null;
-    throw error;
-  }
-}
-
-function readBlackboardReviewSourceIds(blackboard: Blackboard): ReadonlySet<string> {
-  try {
-    return new Set(
-      blackboard
-        .readJsonl<{ sourceId: string }>('scout', REVIEWS_ARTIFACT_FILE)
-        .map((row) => row.sourceId),
-    );
-  } catch (error) {
-    // M9 新布局未声明旧 scout 写区时不抛错，退化为空集
-    if (isUndeclaredWriteDirError(error)) return new Set();
-    throw error;
-  }
-}
-
 export interface MemoryArtifactInput {
   readonly path: string;
   readonly content: string;
@@ -129,17 +59,16 @@ export interface MemoryArtifactInput {
 
 export interface MemoryWriterContext {
   taskId: string;
-  round: number;
   blackboard: Blackboard;
   ledger: Ledger;
   clock: Clock;
-  /** M9-3 supervisor 可选直传：与 topic 同时传入时无需读取 plan.json。 */
-  scope?: MemoryScope;
-  /** M9-3 supervisor 可选直传：与 scope 同时传入时无需读取 plan.json。 */
-  topic?: string;
-  /** M9-3 supervisor 可选直传：直接按均分 token 预算装配的产物片段。 */
-  artifacts?: readonly MemoryArtifactInput[];
-  /** M9-3 supervisor 可选直传：用于校验 sourceIds 真实性。 */
+  /** M9-3 supervisor 直传：任务品类范围。 */
+  scope: MemoryScope;
+  /** M9-3 supervisor 直传：任务命题。 */
+  topic: string;
+  /** M9-3 supervisor 直传：已按均分 token 预算装配的产物片段。 */
+  artifacts: readonly MemoryArtifactInput[];
+  /** M9-3 supervisor 直传：用于校验 sourceIds 真实性（缺省为空集）。 */
   reviewSourceIds?: ReadonlySet<string>;
 }
 
@@ -216,36 +145,11 @@ export function createMemoryWriter(options: { provider: LlmProvider; store: Memo
       };
     };
 
-    // 1. 解析 scope 与 topic：M9 直传优先，缺省回退读 plan.json（兼容旧流水线）
-    let scope = ctx.scope;
-    let topic = ctx.topic;
-    if (scope === undefined || topic === undefined) {
-      const planRaw = readOptionalBlackboardJson(ctx.blackboard, 'plan', PLAN_ARTIFACT_FILE);
-      if (planRaw === null) return fail('plan.json 缺失：无法确定 scope，不写记忆');
-      const plan = PlanScopeAndTopicSchema.parse(planRaw);
-      scope = scope ?? plan.scope;
-      topic = topic ?? plan.topic;
-    }
-
-    // 2. 读取或接收产物，再按「每段均分 token 预算」装配（M8-3）：
+    // 1. 按「每段均分 token 预算」装配直传产物（M8-3）：
     //    旧实现先到先得，insights 一大就把 review / final-report 静默丢掉。
-    const present: { relative: string; content: string }[] =
-      ctx.artifacts !== undefined
-        ? ctx.artifacts
-            .filter((item) => item.path.trim().length > 0 && item.content.trim().length > 0)
-            .map((item) => ({ relative: item.path, content: item.content }))
-        : SOURCE_ARTIFACTS.map((artifact) => {
-            // 只有确实带轮次后缀的产物（prd/review）按轮次拼名，其余一律用 artifact 自身的文件名
-            const rel = artifactFileForRound(artifact, ctx.round);
-            const content = readOptionalBlackboardFile(ctx.blackboard, artifact.node, rel);
-            return {
-              relative: content === null ? '' : ctx.blackboard.relativePathFor(artifact.node, rel),
-              content,
-            };
-          }).filter(
-            (item): item is { relative: string; content: string } =>
-              item.content !== null && item.content.trim().length > 0,
-          );
+    const present: { relative: string; content: string }[] = ctx.artifacts
+      .filter((item) => item.path.trim().length > 0 && item.content.trim().length > 0)
+      .map((item) => ({ relative: item.path, content: item.content }));
     if (present.length === 0) {
       return fail('无可抽取产物（insights/prd/review 均缺失）：reason=no-artifacts，不调用模型');
     }
@@ -272,18 +176,14 @@ export function createMemoryWriter(options: { provider: LlmProvider; store: Memo
       sections.push({ path: relative, text: clipped });
     }
 
-    const hasExtractable =
-      ctx.artifacts !== undefined
-        ? sections.length > 0
-        : sections.some((section) => section.path !== FINAL_REPORT_ARTIFACT_FILE);
-    if (!hasExtractable) {
+    if (sections.length === 0) {
       return fail('无可抽取产物（insights/prd/review 均缺失）：reason=no-artifacts，不调用模型');
     }
 
-    const reviewIds = ctx.reviewSourceIds ?? readBlackboardReviewSourceIds(ctx.blackboard);
+    const reviewIds = ctx.reviewSourceIds ?? new Set<string>();
 
-    // 3. 写时合并（M8-2）：把同品类已有记忆交给模型做 add/update/delete 决策
-    const existing = listConsolidationCandidates(store, { category: scope.category });
+    // 2. 写时合并（M8-2）：把同品类已有记忆交给模型做 add/update/delete 决策
+    const existing = listConsolidationCandidates(store, { category: ctx.scope.category });
     const existingBlock =
       existing.length === 0
         ? []
@@ -296,25 +196,27 @@ export function createMemoryWriter(options: { provider: LlmProvider; store: Memo
             '',
           ];
 
-    // 4. 一次 cheap 档调用产出候选（预算耗尽 / 校验失败由 runLlmNode 的信封承载）
+    // 3. 一次 cheap 档调用产出候选（预算耗尽 / 校验失败由结构化回合的信封承载）
     const prompt = [
       '本次任务命题：',
-      topic,
+      ctx.topic,
       '',
       ...existingBlock,
       '产物摘录（每段开头标注 sourcePath，候选必须引用这些路径之一）：',
       ...sections.map((section) => `[sourcePath=${section.path}]\n${section.text}`),
     ].join('\n');
 
-    const output = await runLlmNode({
+    const output = await runHarnessStructuredTurn({
       node: 'memory',
       provider,
+      blackboard: ctx.blackboard,
       ledger: ctx.ledger,
       clock: ctx.clock,
       tier: WRITER_TIER,
       system: WRITER_SYSTEM_PROMPT,
       prompt,
       schema: MemoryCandidateListSchema,
+      onCallOrBudgetFailure: 'degraded',
     });
 
     if (output.data === undefined) {
@@ -325,7 +227,7 @@ export function createMemoryWriter(options: { provider: LlmProvider; store: Memo
       return fail(reason);
     }
 
-    // 5. 代码校验（模型不自证，R-MEM-01）：op 必填项 + 字段级校验全部在代码里
+    // 4. 代码校验（模型不自证，R-MEM-01）：op 必填项 + 字段级校验全部在代码里
     const existingById = new Map(existing.map((entry) => [entry.id, entry]));
     const validationContext = {
       taskDir: ctx.blackboard.taskDir,
@@ -416,7 +318,7 @@ export function createMemoryWriter(options: { provider: LlmProvider; store: Memo
         continue;
       }
 
-      const entry = buildEntry(fields, scope, ctx.taskId, nowIso);
+      const entry = buildEntry(fields, ctx.scope, ctx.taskId, nowIso);
       if (candidate.op === 'update') {
         usedTargets.add(candidate.memoryId!);
         ops.push({ op: 'update', targetId: candidate.memoryId!, entry });
@@ -435,7 +337,7 @@ export function createMemoryWriter(options: { provider: LlmProvider; store: Memo
       });
     }
 
-    // 6. 合并与时态失效（store 内一次原子写）
+    // 5. 合并与时态失效（store 内一次原子写）
     const outcome = store.applyConsolidation(
       {
         adds: ops.flatMap((op) => (op.op === 'add' ? [op.entry] : [])),
@@ -477,7 +379,7 @@ export function createMemoryWriter(options: { provider: LlmProvider; store: Memo
       });
     }
 
-    // 7. result.json（MemoryWriter 专属写区）
+    // 6. result.json（MemoryWriter 专属写区）
     const result: MemoryWriteResult = MemoryWriteResultSchema.parse({
       status: 'ok',
       writtenIds: [...outcome.added.map((entry) => entry.id), ...outcome.updatedIds],

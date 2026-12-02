@@ -28,10 +28,10 @@ import {
 import { Blackboard } from '../src/core/blackboard.js';
 import { MINUTE_MS } from '../src/core/constants.js';
 import { createDeterministicHarnessRuntime } from '../src/core/harness/model-runtime.js';
+import { runHarnessStructuredTurn } from '../src/core/harness/structured-turn.js';
 import { runSubagent } from '../src/core/harness/subagent-runner.js';
 import { Ledger } from '../src/core/ledger.js';
 import { completionStream } from '../src/core/llm-provider.js';
-import { runLlmNode } from '../src/core/llm-node.js';
 import type { NodeBudgets, PipelineLayout } from '../src/core/pipeline.js';
 import type { LlmProvider } from '../src/core/types.js';
 import { CLOCK_BASE, fakeClock } from './helpers/clock.js';
@@ -57,7 +57,7 @@ const TEST_BUDGETS = {
 } satisfies NodeBudgets;
 
 describe('故障注入 1/3：断网（provider 请求失败）', () => {
-  it('按 2s/4s/8s 退避重试 3 次后 runLlmNode 返回 degraded + 缺口，不抛裸异常', async () => {
+  it('按 2s/4s/8s 退避重试 3 次后结构化回合返回 degraded + 缺口，不抛裸异常（真实 AgentSession）', async () => {
     const rootDir = fs.mkdtempSync(path.join(os.tmpdir(), 'm7-3-net-llm-'));
     const sleepLog: number[] = [];
     const clock = fakeClock(CLOCK_BASE, sleepLog);
@@ -66,15 +66,17 @@ describe('故障注入 1/3：断网（provider 请求失败）', () => {
     const ledger = new Ledger(blackboard, clock, TEST_BUDGETS);
     const provider = createScriptedProvider(() => new Error('网络不可达'));
 
-    const output = await runLlmNode({
+    const output = await runHarnessStructuredTurn({
       node: 'plan',
       provider,
+      blackboard,
       ledger,
       clock,
       tier: 'strong',
       system: '测试',
       prompt: '调研命题：x',
       schema: z.object({ topic: z.string() }),
+      onCallOrBudgetFailure: 'degraded',
     });
 
     // 1 次初始调用 + 3 次退避重试

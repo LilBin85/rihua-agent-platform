@@ -9,12 +9,12 @@ import {
   inferRouteIntent,
   ledgerUsage,
   newRunId,
-  safeCostCny,
   type ChatbiSmokeCase,
   type RouteSmokeCase,
 } from '../evals/real-smoke-core.js';
 import { exerciseRoute } from '../evals/real-smoke.js';
 import type { DataAnalystMetricItem, DataQueriesFile } from '../src/agents/data-analyst/types.js';
+import { calculateCnyCost } from '../src/core/llm-provider.js';
 import { createSupervisorDryRunProvider } from '../src/supervisor/dry-run.js';
 import type { SupervisorRunResult } from '../src/supervisor/types.js';
 
@@ -344,8 +344,13 @@ describe('real smoke evaluation helpers', () => {
   });
 
   it('calculates listed GLM prices', () => {
-    expect(safeCostCny({ inputTokens: 1_000_000, outputTokens: 1_000_000, cacheRead: 0 })).toBeCloseTo(3.6);
-    expect(safeCostCny({ inputTokens: 1_000_000, outputTokens: 0, cacheRead: 1_000_000 })).toBeCloseTo(0.23);
+    // ledger 口径：input 已扣除 cacheRead，成本由价目表唯一真源 calculateCnyCost 计算。
+    expect(
+      calculateCnyCost('glm-5.3-flash', { input: 1_000_000, output: 1_000_000, cacheRead: 0 }),
+    ).toBeCloseTo(3.6);
+    expect(
+      calculateCnyCost('glm-5.3-flash', { input: 0, output: 0, cacheRead: 1_000_000 }),
+    ).toBeCloseTo(0.23);
   });
 
   it('creates isolated ASCII run ids', () => {

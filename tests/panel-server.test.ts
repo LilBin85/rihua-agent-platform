@@ -10,8 +10,8 @@ import { acquireTaskRunLockSync } from '../src/core/harness/task-lock.js';
 import type { PipelineLayout } from '../src/core/pipeline.js';
 import {
   acquireSessionLockSync,
-  appendSessionTurn,
   beginSessionTurn,
+  commitSessionTurn,
   readSessionTurns,
   SESSION_TURNS_FILE,
 } from '../src/core/session.js';
@@ -60,7 +60,7 @@ describe('panel 后端（M5-5）', () => {
     settingsFile = path.join(rootDir, 'settings', 'agent-settings.json');
     blackboard = Blackboard.open(rootDir, 'task-1', SUPERVISOR_LAYOUT, fakeClock());
     blackboard.initState('task-1', { pipeline: 'supervisor' });
-    blackboard.saveBudgets(SUPERVISOR_NODE_BUDGETS);
+    blackboard.saveBudgetPolicy(SUPERVISOR_NODE_BUDGETS);
     blackboard.writeFile('supervisor', 'final-response.md', '# 演示\n');
     blackboard.appendEvent({
       v: 1,
@@ -87,6 +87,12 @@ describe('panel 后端（M5-5）', () => {
     await new Promise<void>((resolve) => server.close(() => resolve()));
     fs.rmSync(rootDir, { recursive: true, force: true });
   });
+
+  /** 写入一轮真实业务会话：走生产路径 beginSessionTurn → commitSessionTurn（不绕过 pending）。 */
+  const seedSessionTurn = (sessionId: string, taskId: string, input: string, summary: string) => {
+    beginSessionTurn(rootDir, sessionId, { taskId, pipeline: 'rihua', input });
+    commitSessionTurn(rootDir, sessionId, { taskId, draft: { status: 'ok', summary } });
+  };
 
   it('任务列表与快照可用', async () => {
     const list = (await (await fetch(`${baseUrl}/api/tasks`)).json()) as { tasks: { taskId: string }[] };
@@ -474,13 +480,7 @@ describe('panel 后端（M5-5）', () => {
     const later = Blackboard.open(rootDir, 'task-2', LEGACY_RIHUA_LAYOUT, fakeClock());
     later.initState('task-2', { pipeline: 'rihua', sessionId: 'conversation-1' });
     // M7-5：只有会话 store 仍存在的任务才归到该会话，先造出真实 store。
-    appendSessionTurn(rootDir, {
-      taskId: 'task-2',
-      sessionId: 'conversation-1',
-      pipeline: 'rihua',
-      input: '第一个问题',
-      summary: '已处理',
-    });
+    seedSessionTurn('conversation-1', 'task-2', '第一个问题', '已处理');
     const list = async () => (await (await fetch(`${baseUrl}/api/tasks`)).json()) as {
       tasks: { taskId: string; conversationId: string; sessionId: string | null }[];
     };
@@ -733,7 +733,7 @@ describe('panel 后端（M5-5）', () => {
       // 每个任务都有节点 transcript（tasks/<id>/sessions/<node>/r1-*.jsonl）
       const { sessionFile } = task.sessionFileFor('scout', 1, 'r1');
       fs.writeFileSync(sessionFile, '{"role":"user","content":"原文"}\n', 'utf8');
-      appendSessionTurn(rootDir, { taskId, sessionId, pipeline: 'rihua', input: taskId, summary: '已完成' });
+      seedSessionTurn(sessionId, taskId, taskId, '已完成');
     }
     // 另一段对话（任务 + store）必须不受影响
     const other = Blackboard.open(rootDir, 'other-task', LEGACY_RIHUA_LAYOUT, fakeClock());
@@ -741,13 +741,7 @@ describe('panel 后端（M5-5）', () => {
       ...other.initState('other-task', { pipeline: 'rihua', sessionId: 'conversation-keep' }),
       state: 'DONE',
     });
-    appendSessionTurn(rootDir, {
-      taskId: 'other-task',
-      sessionId: 'conversation-keep',
-      pipeline: 'rihua',
-      input: '保留',
-      summary: '保留',
-    });
+    seedSessionTurn('conversation-keep', 'other-task', '保留', '保留');
 
     const response = await fetch(`${baseUrl}/api/conversations/${sessionId}`, { method: 'DELETE' });
     expect(response.status).toBe(200);
@@ -779,13 +773,7 @@ describe('panel 后端（M5-5）', () => {
       task.saveState({ ...task.initState(taskId, { pipeline: 'rihua', sessionId }), state });
     }
     // M7-5：分组以 store 是否存在为准，先造出 store 才能命中该对话。
-    appendSessionTurn(rootDir, {
-      taskId: 'completed',
-      sessionId,
-      pipeline: 'rihua',
-      input: '已完成',
-      summary: '已完成',
-    });
+    seedSessionTurn(sessionId, 'completed', '已完成', '已完成');
     const response = await fetch(`${baseUrl}/api/conversations/${sessionId}`, { method: 'DELETE' });
     expect(response.status).toBe(409);
     expect(fs.existsSync(path.join(rootDir, 'completed'))).toBe(true);
@@ -797,13 +785,7 @@ describe('panel 后端（M5-5）', () => {
     const sessionId = 'conversation-locked';
     const task = Blackboard.open(rootDir, 'locked-task', LEGACY_RIHUA_LAYOUT, fakeClock());
     task.saveState({ ...task.initState('locked-task', { pipeline: 'rihua', sessionId }), state: 'DONE' });
-    appendSessionTurn(rootDir, {
-      taskId: 'locked-task',
-      sessionId,
-      pipeline: 'rihua',
-      input: '锁定中',
-      summary: '已完成',
-    });
+    seedSessionTurn(sessionId, 'locked-task', '锁定中', '已完成');
 
     const scope = acquireSessionLockSync(rootDir, sessionId);
     try {
@@ -828,7 +810,7 @@ describe('panel 后端（M5-5）', () => {
     for (const taskId of ['run-free', 'run-busy']) {
       const task = Blackboard.open(rootDir, taskId, LEGACY_RIHUA_LAYOUT, fakeClock());
       task.saveState({ ...task.initState(taskId, { pipeline: 'rihua', sessionId }), state: 'DONE' });
-      appendSessionTurn(rootDir, { taskId, sessionId, pipeline: 'rihua', input: taskId, summary: '已完成' });
+      seedSessionTurn(sessionId, taskId, taskId, '已完成');
     }
     const lockHandle = acquireTaskRunLockSync(path.join(rootDir, 'run-busy'), { timeoutMs: 0 });
     try {
@@ -901,13 +883,7 @@ describe('panel 后端（M5-5）', () => {
     expect(reserved.status).toBe(400);
     expect(fs.existsSync(path.join(rootDir, '_memory'))).toBe(false);
 
-    appendSessionTurn(rootDir, {
-      taskId: 'turn-keep',
-      sessionId: 'keep-session',
-      pipeline: 'rihua',
-      input: '保留测试',
-      summary: '不能误删 _sessions',
-    });
+    seedSessionTurn('keep-session', 'turn-keep', '保留测试', '不能误删 _sessions');
     const reservedSessions = await fetch(`${baseUrl}/api/tasks/_sessions`, { method: 'DELETE' });
     expect(reservedSessions.status).toBe(400);
     expect(fs.existsSync(path.join(rootDir, '_sessions'))).toBe(true);

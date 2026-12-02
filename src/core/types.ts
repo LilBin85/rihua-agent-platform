@@ -45,9 +45,6 @@ export const BudgetSchema = z.object({
 });
 export type BudgetValue = z.infer<typeof BudgetSchema>;
 
-export const PlanBudgetSchema = z.record(NodeNameSchema, BudgetSchema.partial());
-export type PlanBudget = z.infer<typeof PlanBudgetSchema>;
-
 /** 预算水位的三个可累计维度（wallclock 由状态机单独守卫）。 */
 export interface BudgetUsage {
   tokens: number;

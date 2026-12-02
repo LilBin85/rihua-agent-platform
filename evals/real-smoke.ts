@@ -70,61 +70,6 @@ function select<T extends { id: string }>(samples: T[], ids?: string[]): T[] {
       });
 }
 
-export function meterProvider(base: LlmProvider, maxCalls: number) {
-  const usage = zeroUsage();
-  let stopReason: string | undefined;
-  const provider: LlmProvider = {
-    name: base.name,
-    // M9 Supervisor 与全部子 Agent 均走 Pi AgentSession（createHarnessRuntime）：
-    // 用量改由调用方从任务 ledger.jsonl 读取（见 ledgerUsage）。
-    ...(base.createHarnessRuntime === undefined
-      ? {}
-      : { createHarnessRuntime: (context) => base.createHarnessRuntime!(context) }),
-    async chat(request) {
-      if (stopReason === undefined && usage.calls >= maxCalls) {
-        stopReason = `Reached ${maxCalls} call attempts`;
-      }
-      if (stopReason !== undefined) throw new Error(stopReason);
-      usage.calls += 1;
-      try {
-        const completion = await base.chat(request);
-        const { input, output, cacheRead, totalTokens } = completion.message.usage;
-        if (
-          ![input, output, cacheRead, totalTokens, completion.costCNY].every(
-            (value) => Number.isFinite(value) && value >= 0,
-          ) ||
-          totalTokens === 0
-        ) {
-          throw new Error('Usage missing or invalid');
-        }
-        usage.inputTokens += input;
-        usage.outputTokens += output;
-        usage.cacheRead += cacheRead;
-        usage.costCNY += completion.costCNY;
-        if (usage.costCNY >= STOP_CNY) stopReason = `Observed cost reached ¥${STOP_CNY.toFixed(2)}`;
-        if (completion.message.stopReason === 'error' || completion.message.stopReason === 'aborted') {
-          throw new Error('Provider reported an interrupted request');
-        }
-        return completion;
-      } catch (error) {
-        stopReason = 'Provider request failed or usage was incomplete. Check the platform bill.';
-        throw error;
-      }
-    },
-  };
-  return { provider, usage: () => ({ ...usage }), stopReason: () => stopReason };
-}
-
-function difference(after: SmokeOutcome['usage'], before: SmokeOutcome['usage']): SmokeOutcome['usage'] {
-  return {
-    inputTokens: after.inputTokens - before.inputTokens,
-    outputTokens: after.outputTokens - before.outputTokens,
-    cacheRead: after.cacheRead - before.cacheRead,
-    costCNY: after.costCNY - before.costCNY,
-    calls: after.calls - before.calls,
-  };
-}
-
 export async function exerciseRoute(
   sample: RouteSmokeCase,
   provider?: LlmProvider,
@@ -243,9 +188,7 @@ export async function runSmoke(argv = process.argv.slice(2)) {
       : select(readJson<RouteSmokeCase[]>('evals/route/real-smoke.json'), real ? CANARY.route : undefined);
   const env = path.resolve('.env');
   if (real && fs.existsSync(env)) process.loadEnvFile(env);
-  const meter = real
-    ? meterProvider(createZhipuProvider(loadZhipuConfig(process.env)), suite === 'route' ? 3 : 15)
-    : undefined;
+  const realProvider = real ? createZhipuProvider(loadZhipuConfig(process.env)) : undefined;
   const source =
     chatbi.length > 0 || (route.length > 0 && fs.existsSync(DB_PATH))
       ? await DwDataSource.create()
@@ -257,7 +200,7 @@ export async function runSmoke(argv = process.argv.slice(2)) {
     fs.mkdirSync(runDir, { recursive: true });
     const rootDir = path.join(runDir, 'tasks');
     const catalog = source?.searchMetrics().metrics ?? [];
-    const supervisorProvider = meter?.provider ?? createSupervisorDryRunProvider();
+    const supervisorProvider = realProvider ?? createSupervisorDryRunProvider();
     for (const [kind, samples] of [
       ['chatbi', chatbi],
       ['route', route],
@@ -275,7 +218,6 @@ export async function runSmoke(argv = process.argv.slice(2)) {
           });
           continue;
         }
-        const before = meter?.usage() ?? zeroUsage();
         let actual: unknown;
         let reasons: string[];
         let ledgerObserved: SmokeOutcome['usage'] | undefined;
@@ -314,7 +256,7 @@ export async function runSmoke(argv = process.argv.slice(2)) {
             stopped = `Guardrail check failed in ${sample.id}`;
           }
         } else if ('expectedIntent' in sample) {
-          ({ actual, reasons } = await exerciseRoute(sample, meter?.provider, {
+          ({ actual, reasons } = await exerciseRoute(sample, realProvider, {
             tasksDir: rootDir,
             ...(source !== undefined ? { dwDataSource: source } : {}),
           }));
@@ -322,16 +264,14 @@ export async function runSmoke(argv = process.argv.slice(2)) {
         } else {
           throw new Error(`Missing data source for ${kind}`);
         }
-        const usage = ledgerObserved ?? difference(meter?.usage() ?? zeroUsage(), before);
+        // 用量一律从任务 ledger.jsonl 读取（M9 起 Supervisor 与子 Agent 全走 Pi AgentSession）。
+        const usage = ledgerObserved ?? zeroUsage();
         if (ledgerObserved !== undefined) {
           observedLedgerCostCNY += ledgerObserved.costCNY;
           if (real && observedLedgerCostCNY >= STOP_CNY) {
             stopped ??= `Observed ledger cost reached ¥${STOP_CNY.toFixed(2)}`;
           }
         }
-        const budgetStop = meter?.stopReason();
-        if (budgetStop !== undefined) reasons.push(budgetStop);
-        stopped ??= budgetStop;
         outcomes.push({
           ...sample,
           expected,

@@ -41,27 +41,6 @@ export class RequestJournalTransitionError extends Error {
   }
 }
 
-export type CallType = 'llm' | 'tool';
-
-export interface ReservationInput {
-  node: NodeName;
-  type: CallType;
-  name: string;
-  tokens: number;
-  costCNY: number;
-  /**
-   * 真实调用开始时刻（毫秒）。调用方在**发起调用前**预扣时传入，
-   * 这样 commit 记的 latencyMs 才是这次调用的真实耗时；
-   * 缺省则退化为预扣时刻。
-   */
-  startedMs?: number;
-}
-
-/** 预扣凭据：reserve 返回，commit 或 rollback 必须二选一（R-BUD-03）。 */
-export interface Reservation extends ReservationInput {
-  startedMs: number;
-}
-
 export interface NodeAccounting {
   node: NodeName;
   /** 已知实际耗用 token（未知用量的失败行保持 0，不混入保守估算值）。 */
@@ -663,11 +642,6 @@ export class Ledger {
     return this.nodeAccountingOf(node).overrun;
   }
 
-  /** 中途可刷新节点预算上限（R-BUD-06：已由 resolveBudgets 钳制）。 */
-  updateBudgets(budgets: Readonly<Record<NodeName, Budget>>): void {
-    this.budgetsRef = budgets;
-  }
-
   /** 该节点的预算上限。 */
   limitOf(node: NodeName): Budget {
     const budget = this.budgetsRef[node];
@@ -1087,88 +1061,6 @@ export class Ledger {
     );
 
     return settledLine;
-  }
-
-  /**
-   * Legacy 同步预扣（供尚未迁移的节点与旧回归单测使用）：先检查后执行，不通过即抛错。
-   */
-  reserve(input: ReservationInput): Reservation {
-    const used = this.nodeAccountingOf(input.node);
-    const limit = this.limitOf(input.node);
-
-    if (used.overrun || used.budgetTokens + input.tokens > limit.tokens) {
-      throw new BudgetExceededError(input.node, 'tokens', limit.tokens);
-    }
-    if (this.projection.global.budgetTokens + input.tokens > GLOBAL_BUDGET.tokens) {
-      throw new BudgetExceededError(input.node, 'tokens', GLOBAL_BUDGET.tokens);
-    }
-
-    const isTool = input.type === 'tool';
-    const nodeCalls = isTool ? used.budgetToolCalls : used.budgetLlmCalls;
-    const nodeLimit = isTool ? limit.toolCalls : limit.llmCalls;
-    if (nodeCalls + 1 > nodeLimit) {
-      throw new BudgetExceededError(input.node, isTool ? 'toolCalls' : 'llmCalls', nodeLimit);
-    }
-
-    const globalCalls = isTool
-      ? this.projection.global.budgetToolCalls
-      : this.projection.global.budgetLlmCalls;
-    const globalLimit = isTool ? GLOBAL_BUDGET.toolCalls : GLOBAL_BUDGET.llmCalls;
-    if (globalCalls + 1 > globalLimit) {
-      throw new BudgetExceededError(input.node, isTool ? 'toolCalls' : 'llmCalls', globalLimit);
-    }
-
-    return { ...input, startedMs: input.startedMs ?? this.clock.now() };
-  }
-
-  /**
-   * Legacy 同步提交：落一行 status=ok，并刷新账本投影。
-   */
-  commit(
-    reservation: Reservation,
-    actual?: {
-      tokens: number;
-      costCNY: number;
-      cacheRead?: number;
-      inputTokens?: number;
-      outputTokens?: number;
-    },
-  ): void {
-    const settled: Reservation =
-      actual === undefined
-        ? reservation
-        : { ...reservation, tokens: actual.tokens, costCNY: actual.costCNY };
-    this.blackboard.appendLedgerLine({
-      ...this.buildLine(settled, 'ok'),
-      // 可选字段缺省不写：旧调用方（tool 调用）不产生这些键，保持账本行形态不变
-      ...(actual?.cacheRead !== undefined ? { cacheRead: actual.cacheRead } : {}),
-      ...(actual?.inputTokens !== undefined ? { inputTokens: actual.inputTokens } : {}),
-      ...(actual?.outputTokens !== undefined ? { outputTokens: actual.outputTokens } : {}),
-    });
-    this.refreshProjection();
-  }
-
-  /** Legacy 同步回滚：不带 budgetTokens，投影中按旧语义占 0 预算，仍留一行 status=failed 作为审计事实。 */
-  rollback(reservation: Reservation): void {
-    this.blackboard.appendLedgerLine({
-      ...this.buildLine(reservation, 'failed'),
-      tokens: 0,
-      costCNY: 0,
-    });
-    this.refreshProjection();
-  }
-
-  private buildLine(reservation: Reservation, status: 'ok' | 'failed'): LedgerLine {
-    return {
-      ts: new Date(this.clock.now()).toISOString(),
-      node: reservation.node,
-      type: reservation.type,
-      name: reservation.name,
-      tokens: reservation.tokens,
-      costCNY: reservation.costCNY,
-      latencyMs: this.clock.now() - reservation.startedMs,
-      status,
-    };
   }
 
   /** 节点信封里的 usage 由账本已知实际用量派生，不混入保守估算值（R-BUD-02）。 */

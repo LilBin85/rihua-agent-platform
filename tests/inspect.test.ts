@@ -107,7 +107,7 @@ describe('任务观测读模型（core/inspect）', () => {
 
   it('预算余量可算：state.budgets 提供上限，ledger 提供用量', () => {
     blackboard.initState('task-1', { pipeline: 'rihua' });
-    blackboard.saveBudgets(NODE_BUDGETS);
+    blackboard.saveBudgetPolicy(NODE_BUDGETS);
     blackboard.appendLedgerLine({
       ts: new Date(0).toISOString(),
       node: 'scout',
@@ -200,7 +200,7 @@ describe('任务观测读模型（core/inspect）', () => {
 
   it('M7-1 分栏投影：区分实际 tokens/costCNY 与保守预扣 budgetTokens/estimatedCostCNY，兼容历史无预扣行', () => {
     blackboard.initState('task-1', { pipeline: 'rihua' });
-    blackboard.saveBudgets(NODE_BUDGETS);
+    blackboard.saveBudgetPolicy(NODE_BUDGETS);
 
     // 1. 历史失败行（无 budgetTokens）：预算占用计 0
     blackboard.appendLedgerLine({
@@ -411,7 +411,7 @@ describe('任务观测读模型（core/inspect）', () => {
   it('M7-8：review-scout Codemode 落盘经 inspect 与 buildRuntimeTimeline 保留嵌套深度', async () => {
     const clock = fakeClock();
     const state = blackboard.initState('task-1', { pipeline: 'supervisor' });
-    blackboard.saveBudgets(NODE_BUDGETS);
+    blackboard.saveBudgetPolicy(NODE_BUDGETS);
     blackboard.appendEvent({
       v: 1,
       ts: state.startedAt,
@@ -544,7 +544,7 @@ describe('任务观测读模型（core/inspect）', () => {
   it('M7-8：structured-turn node_budget_gate 零账本拦截，readTaskSnapshot 与账本投影口径一致', async () => {
     const clock = fakeClock();
     blackboard.initState('task-1', { pipeline: 'rihua' });
-    blackboard.saveBudgets(NODE_BUDGETS);
+    blackboard.saveBudgetPolicy(NODE_BUDGETS);
     blackboard.appendLedgerLine({
       ts: new Date(1).toISOString(),
       node: 'plan',

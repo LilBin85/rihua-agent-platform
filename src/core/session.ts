@@ -26,7 +26,7 @@ import {
  * - 新文件先写一条固定 synthetic user marker（不含用户/业务原文）触发 Pi 1.5.2 落盘，
  *   随后每轮只写经 Zod 校验的 `harness.turn.pending` / `harness.turn` custom entry；
  * - 该文件永不交给 `AgentSession`，也不使用会进入 prompt 的 custom message entry；
- * - 旧 `turns.jsonl` 只作只读回滚输入，首次写入时在会话锁内一次性迁移，不删除、不双写。
+ * - 旧 `turns.jsonl` 只作只读回滚输入：仅在没有任何 `conversation.jsonl` 时被宽容回读，不迁移、不写入。
  *
  * 边界：只存提炼摘要与结构化要点，不存原始正文/完整答案/密钥（R-MEM-01 同源）；
  * 存放 `tasks/_sessions/<sessionId>/`，属运行期产物（R-LAY-05）。
@@ -55,8 +55,6 @@ export const SessionTurnSchema = z.object({
   at: z.string().min(1),
   summary: z.string().min(1).max(400),
   facts: SessionFactsSchema.optional(),
-  /** 从旧 `turns.jsonl` 导入的历史轮次标记（不伪造旧 transcript）。 */
-  legacySummary: z.literal(true).optional(),
 });
 export type SessionTurn = z.infer<typeof SessionTurnSchema>;
 
@@ -348,26 +346,8 @@ export function readSessionTurns(rootDir: string, sessionId: string): SessionTur
   return [];
 }
 
-/**
- * 可见的未结算轮次：按 taskId 取最新 pending；已有 final turn 的视为已结算。
- * 供 usage/测试/排障看到 `pending` / `summary_unavailable`，不进入 prompt 历史。
- */
-export function readSessionPendings(rootDir: string, sessionId: string): SessionTurnPending[] {
-  const dir = sessionDirectoryOf(rootDir, sessionId);
-  const conversationFile = path.join(dir, SESSION_CONVERSATION_FILE);
-  if (lstatOrNull(conversationFile) === null) return [];
-  assertRegularFile(conversationFile, '会话文件');
-  const data = readConversation(conversationFile, sessionId);
-  const settled = new Set(data.turns.map((turn) => turn.taskId));
-  const latestByTask = new Map<string, SessionTurnPending>();
-  for (const pending of data.pendings) latestByTask.set(pending.taskId, pending);
-  return [...latestByTask.values()]
-    .filter((pending) => !settled.has(pending.taskId))
-    .sort((left, right) => left.turn - right.turn);
-}
-
 // ---------------------------------------------------------------------------
-// 写入：marker 落盘 / 一次性迁移 / pending → turn
+// 写入：marker 落盘 / pending → turn
 // ---------------------------------------------------------------------------
 
 function markerMessage(): { role: 'user'; content: string; timestamp: number } {
@@ -391,32 +371,15 @@ function cleanupStaleTempFiles(dir: string): void {
   }
 }
 
-function assertSameLegacyTurn(source: SessionTurn, migrated: SessionTurn): void {
-  const same =
-    source.turn === migrated.turn &&
-    source.taskId === migrated.taskId &&
-    source.pipeline === migrated.pipeline &&
-    source.input === migrated.input &&
-    source.at === migrated.at &&
-    source.summary === migrated.summary &&
-    JSON.stringify(source.facts ?? {}) === JSON.stringify(migrated.facts ?? {});
-  if (!same) {
-    throw new Error(
-      `会话迁移校验失败（turn=${source.turn}）：导入内容与旧 turns.jsonl 不一致，拒绝发布`,
-    );
-  }
-}
-
 /**
- * 在会话目录内生成临时 Pi v3 文件（固定 marker + 旧轮次 custom entries），
- * 重开校验条数/轮次/facts 后原子 rename 到固定路径；目标已存在绝不覆写。
+ * 在会话目录内生成临时 Pi v3 文件（固定 marker），重开校验后原子 rename 到固定路径；
+ * 目标已存在绝不覆写。
  */
 function materializeConversationFile(
   dir: string,
   file: string,
   rootDir: string,
   sessionId: string,
-  legacy: readonly SessionTurn[],
 ): void {
   fs.mkdirSync(dir, { recursive: true });
   cleanupStaleTempFiles(dir);
@@ -428,30 +391,12 @@ function materializeConversationFile(
     if (!fs.existsSync(temp)) {
       throw new Error(`Pi 未写出 synthetic marker，拒绝继续写入会话：${temp}`);
     }
-    for (const turn of legacy) {
-      manager.appendCustomEntry(
-        SESSION_CUSTOM_TYPE_TURN,
-        SessionTurnSchema.parse({ ...turn, legacySummary: true }),
-      );
-    }
 
-    const parsed = readConversation(temp, sessionId);
-    if (parsed.turns.length !== legacy.length) {
-      throw new Error(
-        `会话迁移校验失败：旧轮次 ${legacy.length} 条，临时文件可读 ${parsed.turns.length} 条`,
-      );
-    }
-    for (let index = 0; index < legacy.length; index += 1) {
-      const source = legacy[index];
-      const migrated = parsed.turns[index];
-      if (source === undefined || migrated === undefined) {
-        throw new Error(`会话迁移校验失败：turn 索引 ${index} 缺失`);
-      }
-      assertSameLegacyTurn(source, migrated);
-    }
+    // 重开校验：marker 数量/契约不合时显式失败，绝不发布半截文件。
+    readConversation(temp, sessionId);
 
     if (lstatOrNull(file) !== null) {
-      throw new Error(`会话文件已存在，拒绝覆盖（迁移不可重入）：${file}`);
+      throw new Error(`会话文件已存在，拒绝覆盖：${file}`);
     }
     fs.renameSync(temp, file);
   } catch (error) {
@@ -493,7 +438,7 @@ function repairTrailingPartialLine(file: string): void {
   fs.truncateSync(file, Buffer.byteLength(raw.slice(0, lastBreak + 1), 'utf8'));
 }
 
-/** 确保固定 conversation 文件存在：新文件写 marker；旧格式首次写入时一次性迁移。 */
+/** 确保固定 conversation 文件存在：新文件写 marker；旧 `turns.jsonl` 只读回退，不迁移。 */
 function ensureConversation(rootDir: string, sessionId: string): ConversationHandle {
   const dir = sessionDirectoryOf(rootDir, sessionId);
   const file = path.join(dir, SESSION_CONVERSATION_FILE);
@@ -505,15 +450,7 @@ function ensureConversation(rootDir: string, sessionId: string): ConversationHan
     return { dir, file, data };
   }
 
-  const legacyFile = path.join(dir, SESSION_TURNS_FILE);
-  if (lstatOrNull(legacyFile) !== null) {
-    assertRegularFile(legacyFile, '旧会话文件');
-    const legacy = readLegacyTurns(legacyFile, sessionId);
-    materializeConversationFile(dir, file, rootDir, sessionId, legacy);
-    return { dir, file, data: readConversation(file, sessionId) };
-  }
-
-  materializeConversationFile(dir, file, rootDir, sessionId, []);
+  materializeConversationFile(dir, file, rootDir, sessionId);
   return { dir, file, data: { turns: [], pendings: [] } };
 }
 
@@ -636,37 +573,6 @@ export function commitSessionTurn(
   return { written: true, turn: record.turn };
 }
 
-/**
- * 兼容旧调用（测试/种子数据）：先 begin 再 commit，不绕过 pending 与 Zod。
- * 生产执行路径必须显式使用 beginSessionTurn / commitSessionTurn。
- */
-export function appendSessionTurn(
-  rootDir: string,
-  turn: Omit<SessionTurn, 'v' | 'turn' | 'at'> & { at?: string },
-): SessionTurn {
-  beginSessionTurn(rootDir, turn.sessionId, {
-    taskId: turn.taskId,
-    pipeline: turn.pipeline,
-    input: turn.input,
-    ...(turn.at === undefined ? {} : { at: turn.at }),
-  });
-  const committed = commitSessionTurn(rootDir, turn.sessionId, {
-    taskId: turn.taskId,
-    draft: {
-      status: 'ok',
-      summary: turn.summary,
-      ...(turn.facts === undefined ? {} : { facts: turn.facts }),
-    },
-  });
-  const record = readSessionTurns(rootDir, turn.sessionId).find(
-    (item) => item.taskId === turn.taskId && item.turn === committed.turn,
-  );
-  if (record === undefined) {
-    throw new Error(`会话轮次写入后不可读：${turn.sessionId}/turn=${committed.turn}`);
-  }
-  return record;
-}
-
 // ---------------------------------------------------------------------------
 // 单写者跨进程锁（复用 task-lock 的 fail-closed 语义）
 // ---------------------------------------------------------------------------
@@ -770,11 +676,6 @@ export function renderSessionBlock(
     block.push(`${SESSION_FACTS_MARKER}${JSON.stringify(facts)}`);
   }
   return block.join('\n');
-}
-
-/** 取最近一轮的要点（装配层决定是否作为"分类提示"等确定性输入）。 */
-export function latestSessionFacts(turns: readonly SessionTurn[]): Record<string, string | number> {
-  return turns.at(-1)?.facts ?? {};
 }
 
 /** 从 prompt 文本里取要点（dry-run 与测试用；生产路径直接用 facts 对象）。 */

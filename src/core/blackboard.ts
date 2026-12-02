@@ -257,16 +257,6 @@ export class Blackboard {
     return state;
   }
 
-  /**
-   * 落本任务生效的节点预算表（M5-1）：面板要显示「预算余量」，就必须能从任务目录
-   * 读到与账本同源的上限。幂等覆盖，不改其它字段；已有 state 才可写。
-   */
-  saveBudgets(budgets: Readonly<Record<NodeName, Budget>>): void {
-    const current = this.loadState();
-    if (current === null) throw new Error('state.json 缺失：预算表必须在 initState 之后落盘');
-    this.saveState({ ...current, budgets, updatedAt: new Date(this.clock.now()).toISOString() });
-  }
-
   /** M7-1：原子持久化有效预算表与策略版本号（v2）。 */
   saveBudgetPolicy(budgets: Readonly<Record<NodeName, Budget>>, version: 2 = 2): TaskState {
     const current = this.loadState();

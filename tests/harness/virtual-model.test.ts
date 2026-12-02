@@ -45,6 +45,23 @@ function createDummyProvider(name = 'virtual-test'): LlmProvider {
   };
 }
 
+/** 预置一条已结算历史用量：走现行 attempt 三段式（reserve → dispatching → settle）。 */
+async function seedLedgerUsage(ledger: Ledger, tokens: number, costCNY: number): Promise<void> {
+  const reservation = await ledger.reserveAttempt({
+    node: 'plan',
+    runId: 'seed',
+    requestId: 'seed',
+    attemptId: 'seed',
+    modelId: 'glm-5.3-flash',
+    estimatedInputTokens: tokens,
+    requestedMaxOutputTokens: 1,
+    modelMaxOutputTokens: tokens,
+    estimatedCostCNY: costCNY,
+  });
+  await ledger.markAttemptDispatching(reservation);
+  await ledger.settleAttempt(reservation, { status: 'ok', actualUsage: { tokens, costCNY } });
+}
+
 describe('M7-1 VirtualModel 物理路由、异常安全、80% 降档保持与显式 Schema 纠错合约测试', () => {
   let rootDir: string;
 
@@ -213,14 +230,7 @@ describe('M7-1 VirtualModel 物理路由、异常安全、80% 降档保持与显
       wallclockMs: 60_000,
     };
     const ledger = new Ledger(bb, clock, { plan: planBudget });
-    const seedRes = ledger.reserve({
-      node: 'plan',
-      type: 'llm',
-      name: 'plan.seed',
-      tokens: 0,
-      costCNY: 0,
-    });
-    ledger.commit(seedRes, { tokens: 8_200, costCNY: 0.01 });
+    await seedLedgerUsage(ledger, 8_200, 0.01);
 
     const captured: DeterministicStreamRequest[] = [];
     let warningTriggered = true;
@@ -284,14 +294,7 @@ describe('M7-1 VirtualModel 物理路由、异常安全、80% 降档保持与显
       wallclockMs: 60_000,
     };
     const ledger = new Ledger(bb, clock, { plan: planBudget });
-    const seedRes = ledger.reserve({
-      node: 'plan',
-      type: 'llm',
-      name: 'plan.seed',
-      tokens: 0,
-      costCNY: 0,
-    });
-    ledger.commit(seedRes, { tokens: 4_000, costCNY: 0.01 });
+    await seedLedgerUsage(ledger, 4_000, 0.01);
 
     const routeHistory: VirtualRouteHookContext[] = [];
     const captured: DeterministicStreamRequest[] = [];

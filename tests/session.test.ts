@@ -9,15 +9,12 @@ import {
   SESSION_TURNS_FILE,
   SessionBusyError,
   acquireSessionLockSync,
-  appendSessionTurn,
   beginSessionTurn,
   commitSessionTurn,
   hasSessionStore,
   isValidSessionId,
-  latestSessionFacts,
   listSessionIds,
   parseSessionFacts,
-  readSessionPendings,
   readSessionTurns,
   releaseSessionScope,
   renderSessionBlock,
@@ -57,15 +54,18 @@ function readRaw(file: string): RawLine[] {
     .map((line) => JSON.parse(line) as RawLine);
 }
 
-function turn(overrides: Partial<Omit<SessionTurn, 'v' | 'turn' | 'at'>> = {}) {
-  return {
-    sessionId: 's1',
-    taskId: 'task-1',
-    pipeline: 'chatbi',
-    input: '2025年销量是多少',
-    summary: '销量：760,567',
-    ...overrides,
-  };
+interface RawCustomData {
+  taskId?: string;
+  turn?: number;
+  status?: string;
+  gaps?: string[];
+}
+
+/** 直接读 conversation.jsonl 的 custom entry，等价于旧 `readSessionPendings` 断言口径。 */
+function rawCustomData(file: string, customType: string): RawCustomData[] {
+  return readRaw(file)
+    .filter((line) => line.customType === customType)
+    .map((line) => (line.data ?? {}) as RawCustomData);
 }
 
 function seedLegacyTurns(rootDir: string, sessionId: string, turns: readonly SessionTurn[]): void {
@@ -129,7 +129,7 @@ describe('业务会话 Pi v3 存储（M7-5）', () => {
     const turns = readSessionTurns(rootDir, 's1');
     expect(turns.map((item) => item.turn)).toEqual([1, 2]);
     expect(turns[0]?.facts).toEqual({ metric: 'units_sold' });
-    expect(latestSessionFacts(turns)).toEqual({});
+    expect(turns.at(-1)?.facts).toBeUndefined();
   });
 
   it('同一 taskId 重入：续跑不重复追加、不重分配 turn', () => {
@@ -158,15 +158,26 @@ describe('业务会话 Pi v3 存储（M7-5）', () => {
     ).toEqual({ written: false, turn: 1 });
 
     expect(readSessionTurns(rootDir, 's1')).toEqual([]);
-    const pendings = readSessionPendings(rootDir, 's1');
-    expect(pendings).toHaveLength(1);
-    expect(pendings[0]).toMatchObject({ turn: 1, status: 'summary_unavailable', gaps: ['缺少 analyst/insights.md'] });
+    const pending = rawCustomData(conversationFile(rootDir, 's1'), 'harness.turn.pending');
+    expect(pending.at(-1)).toMatchObject({
+      turn: 1,
+      status: 'summary_unavailable',
+      gaps: ['缺少 analyst/insights.md'],
+    });
 
     expect(
       commitSessionTurn(rootDir, 's1', { taskId: 'task-1', draft: { status: 'ok', summary: '调研完成' } }),
     ).toEqual({ written: true, turn: 1 });
     expect(readSessionTurns(rootDir, 's1').map((item) => item.summary)).toEqual(['调研完成']);
-    expect(readSessionPendings(rootDir, 's1')).toEqual([]);
+    // 等价断言：所有 pending 的 taskId 都已有 final turn（即没有未结算轮次）
+    const settledTaskIds = new Set(
+      rawCustomData(conversationFile(rootDir, 's1'), 'harness.turn').map((item) => item.taskId),
+    );
+    expect(
+      rawCustomData(conversationFile(rootDir, 's1'), 'harness.turn.pending').filter(
+        (item) => !settledTaskIds.has(item.taskId ?? ''),
+      ),
+    ).toEqual([]);
   });
 
   it('没有执行前 pending 时拒绝写成功轮（不绕过挂起直接提交）', () => {
@@ -178,35 +189,24 @@ describe('业务会话 Pi v3 存储（M7-5）', () => {
     expect(readSessionTurns(rootDir, 's1')).toEqual([]);
   });
 
-  it('只有旧 turns.jsonl 时宽容回读，且读路径不迁移', () => {
-    seedLegacyTurns(rootDir, 's1', [
-      { v: 1, sessionId: 's1', turn: 1, taskId: 'task-1', pipeline: 'chatbi', input: '一', at: 't1', summary: '一' },
-      { v: 1, sessionId: 's1', turn: 2, taskId: 'task-2', pipeline: 'chatbi', input: '二', at: 't2', summary: '二' },
-    ]);
-    expect(readSessionTurns(rootDir, 's1').map((item) => item.turn)).toEqual([1, 2]);
+  it('只有旧 turns.jsonl 时宽容回读（坏行/异构 sessionId 只过滤不迁移）', () => {
+    const file = legacyFile(rootDir, 's1');
+    fs.mkdirSync(path.dirname(file), { recursive: true });
+    fs.writeFileSync(
+      file,
+      [
+        '{"broken-json":',
+        JSON.stringify({ v: 1, sessionId: 'other-session', turn: 9, taskId: 'task-other', pipeline: 'chatbi', input: '误混入', at: 't0', summary: '误混入' }),
+        JSON.stringify({ v: 1, sessionId: 's1', turn: 1, taskId: 'task-1', pipeline: 'chatbi', input: '一', at: 't1', summary: '一' }),
+        JSON.stringify({ v: 1, sessionId: 's1', turn: 2, taskId: 'task-2', pipeline: 'chatbi', input: '二', at: 't2', summary: '二' }),
+      ].join('\n') + '\n',
+      'utf8',
+    );
+    const legacyBefore = fs.readFileSync(file);
+
+    expect(readSessionTurns(rootDir, 's1').map((item) => item.taskId)).toEqual(['task-1', 'task-2']);
     expect(fs.existsSync(conversationFile(rootDir, 's1'))).toBe(false);
-  });
-
-  it('首次写入旧会话：一次性迁移并保留旧文件字节不变', () => {
-    const legacyTurns: SessionTurn[] = [
-      { v: 1, sessionId: 's1', turn: 1, taskId: 'task-a', pipeline: 'chatbi', input: '一', at: 't1', summary: '一', facts: { metric: 'units_sold' } },
-      { v: 1, sessionId: 's1', turn: 2, taskId: 'task-b', pipeline: 'rihua', input: '二', at: 't2', summary: '二' },
-    ];
-    seedLegacyTurns(rootDir, 's1', legacyTurns);
-    const legacyBefore = fs.readFileSync(legacyFile(rootDir, 's1'));
-
-    beginSessionTurn(rootDir, 's1', { taskId: 'task-c', pipeline: 'chatbi', input: '三' });
-    commitSessionTurn(rootDir, 's1', { taskId: 'task-c', draft: { status: 'ok', summary: '三' } });
-
-    expect(fs.readFileSync(legacyFile(rootDir, 's1'))).toEqual(legacyBefore);
-    const turns = readSessionTurns(rootDir, 's1');
-    expect(turns.map((item) => item.turn)).toEqual([1, 2, 3]);
-    expect(turns[0]).toMatchObject({ taskId: 'task-a', legacySummary: true, facts: { metric: 'units_sold' } });
-    expect(turns[1]).toMatchObject({ taskId: 'task-b', legacySummary: true });
-
-    // 第二次写入不重复导入：新 taskId 继续分配下一轮，旧轮次数量不变
-    expect(beginSessionTurn(rootDir, 's1', { taskId: 'task-d', pipeline: 'chatbi', input: '四' }).turn).toBe(4);
-    expect(readSessionTurns(rootDir, 's1')).toHaveLength(3);
+    expect(fs.readFileSync(file)).toEqual(legacyBefore);
   });
 
   it('末尾在途半行在下一次写入前被修剪（否则会话永久不可读）', () => {
@@ -239,19 +239,17 @@ describe('业务会话 Pi v3 存储（M7-5）', () => {
     expect(readSessionTurns(rootDir, 's1').map((item) => item.turn)).toEqual([1]);
   });
 
-  it('迁移中断可重试：清理同目录残留临时文件', () => {
-    seedLegacyTurns(rootDir, 's1', [
-      { v: 1, sessionId: 's1', turn: 1, taskId: 'task-a', pipeline: 'chatbi', input: '一', at: 't1', summary: '一' },
-    ]);
+  it('新会话初始化清理同目录残留临时文件（中断后可重试）', () => {
     const dir = path.join(rootDir, SESSIONS_DIR, 's1');
+    fs.mkdirSync(dir, { recursive: true });
     const stale = path.join(dir, `${SESSION_CONVERSATION_FILE}.tmp-stale`);
     fs.writeFileSync(stale, '{"half":', 'utf8');
 
     const allocated = beginSessionTurn(rootDir, 's1', { taskId: 'task-b', pipeline: 'chatbi', input: '二' });
 
-    expect(allocated.turn).toBe(2);
+    expect(allocated.turn).toBe(1);
     expect(fs.existsSync(stale)).toBe(false);
-    expect(readSessionTurns(rootDir, 's1').map((item) => item.turn)).toEqual([1]);
+    expect(readSessionTurns(rootDir, 's1')).toEqual([]);
   });
 
   it('新格式存在但不可校验时显式报错，绝不回读旧数据', () => {
@@ -282,43 +280,6 @@ describe('业务会话 Pi v3 存储（M7-5）', () => {
     expect(() => readSessionTurns(rootDir, 's1')).toThrow(/harness\.turn 数据不合契约/);
   });
 
-  it('迁移校验失败不发布：重复 turn 号必须显式失败且旧文件保留', () => {
-    seedLegacyTurns(rootDir, 's1', [
-      { v: 1, sessionId: 's1', turn: 1, taskId: 'task-a', pipeline: 'chatbi', input: '一', at: 't1', summary: '一' },
-      { v: 1, sessionId: 's1', turn: 1, taskId: 'task-b', pipeline: 'chatbi', input: '二', at: 't2', summary: '二' },
-    ]);
-    expect(() => beginSessionTurn(rootDir, 's1', { taskId: 'task-c', pipeline: 'chatbi', input: '三' })).toThrow(
-      /不可校验/,
-    );
-    expect(fs.existsSync(conversationFile(rootDir, 's1'))).toBe(false);
-    expect(fs.existsSync(legacyFile(rootDir, 's1'))).toBe(true);
-  });
-
-  it('旧 turns.jsonl 含坏 JSON 行与异构 sessionId 时只读过滤，懒迁移仅导入合法行且原文件字节不变', () => {
-    const file = legacyFile(rootDir, 's1');
-    fs.mkdirSync(path.dirname(file), { recursive: true });
-    const rawContent = [
-      '{"broken-json":',
-      JSON.stringify({ v: 1, sessionId: 'other-session', turn: 9, taskId: 'task-other', pipeline: 'chatbi', input: '误混入', at: 't0', summary: '误混入' }),
-      JSON.stringify({ v: 1, sessionId: 's1', turn: 1, taskId: 'task-a', pipeline: 'chatbi', input: '一', at: 't1', summary: '一' }),
-      JSON.stringify({ v: 1, sessionId: 's1', turn: 2, taskId: 'task-b', pipeline: 'rihua', input: '二', at: 't2', summary: '二' }),
-    ].join('\n') + '\n';
-    fs.writeFileSync(file, rawContent, 'utf8');
-    const legacyBefore = fs.readFileSync(file);
-
-    const readonlyTurns = readSessionTurns(rootDir, 's1');
-    expect(readonlyTurns.map((item) => item.taskId)).toEqual(['task-a', 'task-b']);
-    expect(fs.existsSync(conversationFile(rootDir, 's1'))).toBe(false);
-
-    const allocated = beginSessionTurn(rootDir, 's1', { taskId: 'task-c', pipeline: 'chatbi', input: '三' });
-    expect(allocated.turn).toBe(3);
-    expect(fs.readFileSync(file)).toEqual(legacyBefore);
-
-    const migrated = readSessionTurns(rootDir, 's1');
-    expect(migrated.map((item) => item.taskId)).toEqual(['task-a', 'task-b']);
-    expect(migrated.every((item) => item.legacySummary === true)).toBe(true);
-  });
-
   it('会话标识白名单与路径校验', () => {
     expect(isValidSessionId('s1')).toBe(true);
     expect(isValidSessionId('session-2026_11')).toBe(true);
@@ -326,7 +287,9 @@ describe('业务会话 Pi v3 存储（M7-5）', () => {
     expect(isValidSessionId('a/b')).toBe(false);
     expect(isValidSessionId('')).toBe(false);
     expect(() => readSessionTurns(rootDir, '../x')).toThrow(/非法/);
-    expect(() => appendSessionTurn(rootDir, turn({ sessionId: '../x' }))).toThrow(/非法/);
+    expect(() =>
+      beginSessionTurn(rootDir, '../x', { taskId: 'task-1', pipeline: 'chatbi', input: '一' }),
+    ).toThrow(/非法/);
 
     fs.mkdirSync(path.join(rootDir, SESSIONS_DIR), { recursive: true });
     fs.writeFileSync(path.join(rootDir, SESSIONS_DIR, 'not-a-dir'), 'x', 'utf8');
@@ -343,16 +306,6 @@ describe('业务会话 Pi v3 存储（M7-5）', () => {
     expect(listSessionIds(rootDir)).toEqual(['s1', 's2']);
     expect(hasSessionStore(rootDir, 's1')).toBe(true);
     expect(hasSessionStore(rootDir, 's3')).toBe(false);
-  });
-
-  it('appendSessionTurn 兼容：按新存储写轮次，同 taskId 幂等', () => {
-    const first = appendSessionTurn(rootDir, turn());
-    const second = appendSessionTurn(rootDir, turn({ taskId: 'task-2', input: '那华南呢', summary: '销量（华南）：201,334' }));
-    const duplicate = appendSessionTurn(rootDir, turn());
-    expect(first.turn).toBe(1);
-    expect(second.turn).toBe(2);
-    expect(duplicate.turn).toBe(1);
-    expect(readSessionTurns(rootDir, 's1')).toHaveLength(2);
   });
 });
 
@@ -463,7 +416,7 @@ describe('会话上下文渲染（确定性、带上限）', () => {
     const block = renderSessionBlock(turns) ?? '';
     expect(block).toContain(SESSION_FACTS_MARKER);
     expect(parseSessionFacts(block)).toEqual({ metric: 'units_sold', region: '华南' });
-    expect(latestSessionFacts(turns)).toEqual({ metric: 'units_sold', region: '华南' });
+    expect(turns.at(-1)?.facts).toEqual({ metric: 'units_sold', region: '华南' });
   });
 
   it('没有要点行时解析得到空对象（不抛错）', () => {

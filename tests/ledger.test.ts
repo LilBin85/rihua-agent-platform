@@ -33,140 +33,6 @@ const NODE_BUDGETS = {
 /** 几乎不可能存在的 pid：用来模拟「已崩溃的进程」，而不真的结束当前进程。 */
 const DEAD_PID = 0x7ffffff;
 
-describe('ledger 预扣式核算（R-BUD-03）', () => {
-  let rootDir: string;
-  let blackboard: Blackboard;
-  let ledger: Ledger;
-
-  beforeEach(() => {
-    rootDir = fs.mkdtempSync(path.join(os.tmpdir(), 'rihua-ledger-'));
-    blackboard = Blackboard.open(rootDir, 'task-1', TEST_LAYOUT, fakeClock());
-    ledger = new Ledger(blackboard, fakeClock(), NODE_BUDGETS);
-  });
-
-  afterEach(() => {
-    fs.rmSync(rootDir, { recursive: true, force: true });
-  });
-
-  it('提交后账本多一行，且用量计入预算', () => {
-    const reservation = ledger.reserve({
-      node: 'scout',
-      type: 'tool',
-      name: 'save_batch',
-      tokens: 1_000,
-      costCNY: 0.5,
-    });
-    ledger.commit(reservation);
-
-    const lines = blackboard.readLedgerLines();
-    expect(lines).toHaveLength(1);
-    expect(lines[0]?.status).toBe('ok');
-    expect(lines[0]?.tokens).toBe(1_000);
-    expect(ledger.usageOf('scout', 0)).toEqual({
-      tokens: 1_000,
-      toolCalls: 1,
-      costCNY: 0.5,
-      wallclockMs: 0,
-    });
-  });
-
-  it('超预算时 reserve 直接抛错，不产生调用', () => {
-    expect(() =>
-      ledger.reserve({
-        node: 'plan',
-        type: 'llm',
-        name: 'plan.complete',
-        tokens: 500_000, // plan 档 tokens 上限 100k
-        costCNY: 0,
-      }),
-    ).toThrow(BudgetExceededError);
-    expect(blackboard.readLedgerLines()).toHaveLength(0);
-  });
-
-  it('失败回滚：预算恢复，账本仍留一行 status=failed 作为审计', () => {
-    const reservation = ledger.reserve({
-      node: 'scout',
-      type: 'tool',
-      name: 'save_batch',
-      tokens: 2_000,
-      costCNY: 1,
-    });
-    ledger.rollback(reservation);
-
-    const lines = blackboard.readLedgerLines();
-    expect(lines).toHaveLength(1);
-    expect(lines[0]?.status).toBe('failed');
-    // 回滚后不占预算：同样的预扣可以再次通过
-    expect(ledger.usageOf('scout', 0)).toEqual({
-      tokens: 0,
-      toolCalls: 0,
-      costCNY: 0,
-      wallclockMs: 0,
-    });
-    expect(() =>
-      ledger.reserve({
-        node: 'scout',
-        type: 'tool',
-        name: 'save_batch',
-        tokens: 2_000,
-        costCNY: 1,
-      }),
-    ).not.toThrow();
-  });
-
-  it('计数器由既有 ledger.jsonl 派生（续跑不丢账）', () => {
-    const reservation = ledger.reserve({
-      node: 'scout',
-      type: 'llm',
-      name: 'scout.turn',
-      tokens: 3_000,
-      costCNY: 2,
-    });
-    ledger.commit(reservation);
-
-    const reopened = new Ledger(blackboard, fakeClock(), NODE_BUDGETS);
-    expect(reopened.usageOf('scout', 0).tokens).toBe(3_000);
-  });
-
-  it('commit 的 actual 携带 inputTokens/outputTokens 时落进账本行', () => {
-    const reservation = ledger.reserve({
-      node: 'scout',
-      type: 'llm',
-      name: 'scout.turn',
-      tokens: 0,
-      costCNY: 0,
-    });
-    ledger.commit(reservation, {
-      tokens: 1_000,
-      costCNY: 0.5,
-      cacheRead: 120,
-      inputTokens: 680,
-      outputTokens: 200,
-    });
-
-    const lines = blackboard.readLedgerLines();
-    expect(lines[0]?.inputTokens).toBe(680);
-    expect(lines[0]?.outputTokens).toBe(200);
-    expect(lines[0]?.cacheRead).toBe(120);
-    expect(lines[0]?.tokens).toBe(1_000);
-  });
-
-  it('commit 不带 inputTokens/outputTokens 时不写这两个键（tool 调用账本形态不变）', () => {
-    const reservation = ledger.reserve({
-      node: 'scout',
-      type: 'tool',
-      name: 'list_reviews',
-      tokens: 0,
-      costCNY: 0,
-    });
-    ledger.commit(reservation);
-
-    const lines = blackboard.readLedgerLines();
-    expect(lines[0]).not.toHaveProperty('inputTokens');
-    expect(lines[0]).not.toHaveProperty('outputTokens');
-  });
-});
-
 describe('M7-1 请求预扣日志、四态流转、三点崩溃恢复与分栏投影', () => {
   let rootDir: string;
   let blackboard: Blackboard;
@@ -219,6 +85,13 @@ describe('M7-1 请求预扣日志、四态流转、三点崩溃恢复与分栏�
     });
 
     expect(line2).toEqual(line1);
+    // 结算行的实际用量分栏落账（原 legacy commit(actual) 用例的门禁）
+    expect(line1).toMatchObject({
+      tokens: 1_250,
+      inputTokens: 950,
+      outputTokens: 300,
+      cacheRead: 100,
+    });
     expect(blackboard.readLedgerLines()).toHaveLength(1);
     expect(blackboard.readRequestJournalEntries().map((e) => e.state)).toEqual([
       'reserved',
@@ -457,7 +330,7 @@ describe('M7-1 请求预扣日志、四态流转、三点崩溃恢复与分栏�
   });
 
   it('并发争抢最后一个额度：短锁串行化后仅放行 1 个请求', async () => {
-    ledger.updateBudgets({
+    ledger = new Ledger(blackboard, fakeClock(), {
       ...NODE_BUDGETS,
       plan: { tokens: 1_500, toolCalls: 1, llmCalls: 3, wallclockMs: 60_000 },
     });
@@ -558,7 +431,7 @@ describe('M7-1 请求预扣日志、四态流转、三点崩溃恢复与分栏�
         });
       }
     }
-    ledger.updateBudgets(budgets);
+    ledger = new Ledger(blackboard, fakeClock(), budgets);
     const peer = new Ledger(blackboard, fakeClock(), budgets);
     const input = { node: 'scout', runId: 'run', name: 'lookup' };
     const results = await Promise.allSettled([
@@ -585,6 +458,9 @@ describe('M7-1 请求预扣日志、四态流转、三点崩溃恢复与分栏�
     const line = await ledger.settleAttempt(reservation, { status: 'failed' });
     expect(line).toMatchObject({ type: 'tool', name: 'lookup', tokens: 0, costCNY: 0, status: 'failed', toolDispatch: 'dispatched' });
     expect(line).not.toHaveProperty('budgetTokens');
+    // tool 账本行不写 llm 专有分栏（原 legacy commit 无 actual 用例的门禁）
+    expect(line).not.toHaveProperty('inputTokens');
+    expect(line).not.toHaveProperty('outputTokens');
     await expect(ledger.settleAttempt(reservation, { status: 'ok' })).resolves.toEqual(line);
     expect(ledger.usedOf('scout')).toEqual({ tokens: 0, toolCalls: 1, llmCalls: 0 });
   });

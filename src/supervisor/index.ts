@@ -959,7 +959,6 @@ export async function runSupervisorTask(
           const memoryWriter = createMemoryWriter({ provider, store: effectiveStore });
           memoryResult = await memoryWriter({
             taskId,
-            round: FIRST_ROUND,
             blackboard,
             ledger,
             clock,

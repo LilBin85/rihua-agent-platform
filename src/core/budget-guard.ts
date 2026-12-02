@@ -1,11 +1,10 @@
 import {
   BUDGET_WARNING_RATIO,
   CONTEXT_MAX_CHARS,
-  GLOBAL_BUDGET,
   SCOPE_MAX_ITEMS,
   type Budget,
 } from './constants.js';
-import type { BudgetUsage, ModelTier, NodeName, PlanBudget } from './types.js';
+import type { BudgetUsage, ModelTier } from './types.js';
 
 /** 预算用量维度复用 core 契约切片；re-export 保持既有公开 API（R-TYP-06）。 */
 export type { BudgetUsage };
@@ -154,34 +153,4 @@ export function describeDegradation(step: DegradationStep): string {
     case 'immediate-finish':
       return '降级阶梯 4：预算耗尽，立即收尾（不再发起新的模型调用）';
   }
-}
-
-function clampToGlobal(value: number, globalLimit: number): number {
-  return Math.min(value, globalLimit);
-}
-
-/**
- * 合并 plan.json 的节点预算覆盖（R-BUD-06）：
- * - 只覆盖节点上限，且每个维度都被全局硬上限钳制；
- * - 全局上限本身永远来自常量，plan.json 无法改动。
- */
-export function resolveBudgets(
-  planBudget: PlanBudget | undefined,
-  defaults: Readonly<Record<NodeName, Budget>>,
-): Record<NodeName, Budget> {
-  const resolved: Record<NodeName, Budget> = { ...defaults };
-  if (planBudget === undefined) return resolved;
-
-  for (const [rawNode, override] of Object.entries(planBudget)) {
-    const node = rawNode as NodeName;
-    const base = resolved[node];
-    if (base === undefined || override === undefined) continue;
-    resolved[node] = {
-      tokens: clampToGlobal(override.tokens ?? base.tokens, GLOBAL_BUDGET.tokens),
-      toolCalls: clampToGlobal(override.toolCalls ?? base.toolCalls, GLOBAL_BUDGET.toolCalls),
-      llmCalls: clampToGlobal(override.llmCalls ?? base.llmCalls, GLOBAL_BUDGET.llmCalls),
-      wallclockMs: clampToGlobal(override.wallclockMs ?? base.wallclockMs, GLOBAL_BUDGET.wallclockMs),
-    };
-  }
-  return resolved;
 }

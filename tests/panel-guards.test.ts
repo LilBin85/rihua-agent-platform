@@ -36,7 +36,7 @@ describe('panel 入参守卫（M7-12）', () => {
 
     const blackboard = Blackboard.open(rootDir, 'task-1', SUPERVISOR_LAYOUT, fakeClock());
     blackboard.initState('task-1', { pipeline: 'supervisor' });
-    blackboard.saveBudgets(SUPERVISOR_NODE_BUDGETS);
+    blackboard.saveBudgetPolicy(SUPERVISOR_NODE_BUDGETS);
     blackboard.writeFile('supervisor', 'final-response.md', '# 演示\n');
 
     server = createPanelServer({

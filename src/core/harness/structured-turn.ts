@@ -86,7 +86,7 @@ export interface HarnessStructuredTurnOptions<T> {
 }
 
 /**
- * 构造注入 JSON Schema 约束的系统提示词（与 legacy `runLlmNode` 保持 100% 字节级格式兼容）。
+ * 构造注入 JSON Schema 约束的系统提示词（提示词措辞是模型侧契约，保持字节级不变）。
  */
 export function buildStructuredSystemPrompt(system: string, schema: z.ZodType<unknown>): string {
   return [
@@ -521,7 +521,7 @@ export async function runHarnessStructuredTurn<T>(
       `LLM 输出连续 ${HARNESS_SELF_CORRECT_MAX} 次未通过 schema 校验（最后一次：${lastFailure}）`,
     ]);
   } catch (error) {
-    // runLlmNode 的契约是「异常也返回失败信封 + gaps」：抛出去会把整个任务打成 FAILED，
+    // 本模块契约是「异常也返回失败信封 + gaps」：抛出去会把整个任务打成 FAILED，
     // 而这类失败（扩展绑定、会话创建、setModel、prompt）本来是可降级的。
     const message = error instanceof Error ? error.message : String(error);
     return envelope(failureStatus, undefined, [...retryGaps, `模型会话执行失败：${message}`]);

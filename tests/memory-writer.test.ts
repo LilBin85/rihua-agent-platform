@@ -7,40 +7,30 @@ import { MINUTE_MS } from '../src/core/constants.js';
 import { Ledger } from '../src/core/ledger.js';
 import type { NodeBudgets, PipelineLayout } from '../src/core/pipeline.js';
 import { memoryIdOf, MemoryStore } from '../src/memory/store.js';
-import { createMemoryWriter } from '../src/memory/writer.js';
+import { createMemoryWriter, type MemoryWriterContext } from '../src/memory/writer.js';
 import type { MemoryEntry } from '../src/memory/types.js';
 import { fakeClock } from './helpers/clock.js';
 import { createScriptedProvider, type ScriptedProvider } from './helpers/fake-llm-provider.js';
 
-const REVIEWS_FILE = 'reviews.jsonl';
-const INSIGHTS_FILE = 'insights.md';
-
-const LEGACY_LAYOUT: PipelineLayout = {
-  taskSubdirs: ['raw', 'analysis', 'design', 'review', 'memory'],
-  nodeWriteDir: {
-    plan: '.',
-    scout: 'raw',
-    analyst: 'analysis',
-    designer: 'design',
-    critic: 'review',
-    finalize: '.',
-    memory: 'memory',
-  },
+const TEST_LAYOUT: PipelineLayout = {
+  taskSubdirs: ['memory'],
+  nodeWriteDir: { memory: 'memory' },
   initialState: 'INIT',
   terminalStates: ['DONE', 'FAILED'],
 };
 
 const NODE_BUDGETS = {
-  plan: { tokens: 60_000, toolCalls: 1, llmCalls: 3, wallclockMs: 2 * MINUTE_MS },
-  scout: { tokens: 300_000, toolCalls: 50, llmCalls: 20, wallclockMs: 6 * MINUTE_MS },
-  analyst: { tokens: 100_000, toolCalls: 10, llmCalls: 3, wallclockMs: 3 * MINUTE_MS },
-  designer: { tokens: 150_000, toolCalls: 5, llmCalls: 6, wallclockMs: 4 * MINUTE_MS },
-  critic: { tokens: 80_000, toolCalls: 5, llmCalls: 4, wallclockMs: 3 * MINUTE_MS },
-  finalize: { tokens: 0, toolCalls: 0, llmCalls: 0, wallclockMs: MINUTE_MS },
   memory: { tokens: 20_000, toolCalls: 1, llmCalls: 2, wallclockMs: MINUTE_MS },
 } satisfies NodeBudgets;
 
 const TASK = 'task-mem';
+
+const SCOPE = { category: '洗衣凝珠', region: '全国', audience: '年轻家庭' };
+const TOPIC = '洗衣凝珠在年轻家庭市场的产品机会';
+const INSIGHTS_ARTIFACT = {
+  path: 'analysis/insights.md',
+  content: '## 洞察\n- 外膜溶解是差评第一归因\n',
+};
 
 function candidatesJson(candidates: unknown[]): string {
   return JSON.stringify({ candidates });
@@ -67,34 +57,30 @@ describe('MemoryWriter（M2.5-3 / 架构 §8.3 写入路径）', () => {
   beforeEach(() => {
     rootDir = fs.mkdtempSync(path.join(os.tmpdir(), 'rihua-mem-writer-'));
     clock = fakeClock();
-    board = Blackboard.open(rootDir, TASK, LEGACY_LAYOUT, clock);
+    board = Blackboard.open(rootDir, TASK, TEST_LAYOUT, clock);
     board.initState(TASK);
     ledger = new Ledger(board, clock, NODE_BUDGETS);
     store = new MemoryStore(rootDir, 'rihua');
-    board.writeJson('plan', 'plan.json', {
-      topic: '洗衣凝珠在年轻家庭市场的产品机会',
-      scope: { category: '洗衣凝珠', region: '全国', audience: '年轻家庭' },
-      dataSources: ['dataset'],
-      targetReviewCount: 200,
-      deliverables: ['insights'],
-    });
-    board.writeJsonl('scout', REVIEWS_FILE, [
-      { sourceId: 'jd-0001', platform: 'jd', category: '洗衣凝珠', rating: 2, text: '外膜没化' },
-    ]);
-    board.writeFile('analyst', INSIGHTS_FILE, '## 洞察\n- 外膜溶解是差评第一归因\n');
   });
 
   afterEach(() => {
     fs.rmSync(rootDir, { recursive: true, force: true });
   });
 
-  function runWriter(provider: ScriptedProvider) {
+  function runWriter(
+    provider: ScriptedProvider,
+    overrides: Partial<MemoryWriterContext> = {},
+  ) {
     return createMemoryWriter({ provider, store })({
       taskId: TASK,
-      round: 1,
       blackboard: board,
       ledger,
       clock,
+      scope: SCOPE,
+      topic: TOPIC,
+      artifacts: [INSIGHTS_ARTIFACT],
+      reviewSourceIds: new Set(['jd-0001']),
+      ...overrides,
     });
   }
 
@@ -143,20 +129,8 @@ describe('MemoryWriter（M2.5-3 / 架构 §8.3 写入路径）', () => {
     expect(store.readEntries().entries).toHaveLength(1);
   });
 
-  it('无可抽取产物：failed reason=no-artifacts，不调用模型（R-MEM-06：只记失败不改终态）', async () => {
-    board.writeFile('analyst', INSIGHTS_FILE, '');
-    const provider = createScriptedProvider(() => candidatesJson([VALID_CANDIDATE]));
-    const output = await runWriter(provider);
-
-    expect(output.status).toBe('failed');
-    expect(output.data?.reason).toContain('no-artifacts');
-    expect(provider.calls).toBe(0);
-    expect(provider.requests).toHaveLength(0);
-    expect(JSON.parse(board.readFile('memory', 'result.json')!)).toMatchObject({ status: 'failed' });
-  });
-
   it('预算耗尽（llmCalls=2）：failed reason=budget-exhausted，不抛异常', async () => {
-    // 每次输出都非法 → runLlmNode 用掉 2 次额度，第 3 次预扣被拒
+    // 每次输出都非法 → 结构化回合用掉 2 次额度，第 3 次预扣被拒
     const provider = createScriptedProvider(() => '不是 JSON');
     const output = await runWriter(provider);
 
@@ -175,46 +149,6 @@ describe('MemoryWriter（M2.5-3 / 架构 §8.3 写入路径）', () => {
     expect(second.data?.skipped).toBe(1);
     expect(second.data?.writtenIds).toHaveLength(0);
     expect(store.readEntries().entries).toHaveLength(1);
-  });
-
-  it('round>1：features.json 按自身文件名装配（不被 prd-r{n}.md 顶替），其来源候选能通过白名单', async () => {
-    board.writeFile('designer', 'prd-r2.md', '# PRD r2\n\n冷水速溶外膜方案\n');
-    board.writeJson('designer', 'features.json', {
-      features: [
-        {
-          id: 'F-1',
-          name: '冷水速溶外膜',
-          description: '改进外膜配方',
-          priority: 'P0',
-          userStory: '作为用户，我希望快洗也溶解',
-          acceptanceCriteria: ['残留率低于 1%'],
-          insightIds: ['I-1'],
-        },
-      ],
-    });
-    const featureCandidate = {
-      ...VALID_CANDIDATE,
-      key: '冷水速溶',
-      text: '需求清单把冷水速溶列为 P0',
-      sourcePath: 'design/features.json',
-    };
-    const provider = createScriptedProvider(() => candidatesJson([featureCandidate]));
-
-    const output = await createMemoryWriter({ provider, store })({
-      taskId: TASK,
-      round: 2,
-      blackboard: board,
-      ledger,
-      clock,
-    });
-
-    expect(output.status).toBe('ok');
-    expect(output.data?.writtenIds).toHaveLength(1);
-    const prompt = JSON.stringify(provider.requests[0]?.messages);
-    expect(prompt).toContain('[sourcePath=design/features.json]');
-    expect(prompt).toContain('[sourcePath=design/prd-r2.md]');
-    // 旧缺陷会把 prd-r2 同时当 features 装两次：这里必须只出现一次
-    expect(prompt.split('[sourcePath=design/prd-r2.md]')).toHaveLength(2);
   });
 
   function seedExisting(
@@ -313,14 +247,16 @@ describe('MemoryWriter（M2.5-3 / 架构 §8.3 写入路径）', () => {
 
   it('装配均分预算：insights 再长也不挤掉 review / final-report，截断写进 gaps（M8-3）', async () => {
     const long = (label: string): string => `${label}\n${'占'.repeat(4000)}`;
-    board.writeFile('analyst', INSIGHTS_FILE, long('## 洞察'));
-    board.writeFile('designer', 'features.json', JSON.stringify({ note: '占'.repeat(4000) }));
-    board.writeFile('designer', 'prd.md', long('# PRD'));
-    board.writeFile('critic', 'review-r1.md', long('## 评审'));
-    board.writeFile('finalize', 'final-report.md', long('# 最终报告'));
-
     const provider = createScriptedProvider(() => candidatesJson([VALID_CANDIDATE]));
-    const output = await runWriter(provider);
+    const output = await runWriter(provider, {
+      artifacts: [
+        { path: 'analysis/insights.md', content: long('## 洞察') },
+        { path: 'design/features.json', content: JSON.stringify({ note: '占'.repeat(4000) }) },
+        { path: 'design/prd.md', content: long('# PRD') },
+        { path: 'review/review-r1.md', content: long('## 评审') },
+        { path: 'final-report.md', content: long('# 最终报告') },
+      ],
+    });
 
     expect(output.status).toBe('ok');
     const prompt = JSON.stringify(provider.requests[0]?.messages);
@@ -392,7 +328,6 @@ describe('MemoryWriter（M9 直传 scope + topic + artifacts，无 plan.json）'
 
     const output = await createMemoryWriter({ provider, store })({
       taskId: M9_TASK,
-      round: 1,
       blackboard: board,
       ledger,
       clock,
@@ -433,7 +368,6 @@ describe('MemoryWriter（M9 直传 scope + topic + artifacts，无 plan.json）'
 
     const blankOut = await createMemoryWriter({ provider, store })({
       taskId: M9_TASK,
-      round: 1,
       blackboard: board,
       ledger,
       clock,
@@ -451,7 +385,6 @@ describe('MemoryWriter（M9 直传 scope + topic + artifacts，无 plan.json）'
 
     const emptyOut = await createMemoryWriter({ provider, store })({
       taskId: M9_TASK,
-      round: 1,
       blackboard: board,
       ledger,
       clock,
@@ -493,7 +426,6 @@ describe('MemoryWriter（M9 直传 scope + topic + artifacts，无 plan.json）'
 
     const output = await createMemoryWriter({ provider, store })({
       taskId: M9_TASK,
-      round: 1,
       blackboard: board,
       ledger,
       clock,

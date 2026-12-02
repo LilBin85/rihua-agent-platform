@@ -267,8 +267,3 @@ export function newRunId(now = new Date(), random = Math.random()): string {
   const stamp = now.toISOString().replace(/[-:.TZ]/g, '').slice(0, 14);
   return `${stamp}-${random.toString(36).slice(2, 8).padEnd(6, '0')}`;
 }
-
-export function safeCostCny(input: { inputTokens: number; outputTokens: number; cacheRead: number }): number {
-  const uncachedInput = Math.max(0, input.inputTokens - input.cacheRead);
-  return uncachedInput * 0.8 / 1_000_000 + input.outputTokens * 2.8 / 1_000_000 + input.cacheRead * 0.23 / 1_000_000;
-}
